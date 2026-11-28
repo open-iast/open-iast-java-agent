@@ -2,14 +2,67 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
-    <parent>
-        <artifactId>open-iast-java-agent</artifactId>
-        <groupId>com.github.java.sec</groupId>
-        <version>1.0-SNAPSHOT</version>
-    </parent>
     <modelVersion>4.0.0</modelVersion>
 
-    <artifactId>core</artifactId>
+    <parent>
+        <groupId>com.github.java.sec</groupId>
+        <artifactId>open-iast-java-agent</artifactId>
+        <version>1.0-SNAPSHOT</version>
+    </parent>
 
+    <artifactId>open-iast-core</artifactId>
+    <packaging>jar</packaging>
+    <name>Open IAST - core</name>
+    <description>The WeaverPlugin that is this product: it loads the rule pack, registers the
+        source/sink/sanitiser interceptors on top of the base's taint engine, grades the findings
+        the base emits and reports the product's own findings. No bytecode is woven here — the
+        base's transformer does that from the definitions this plugin registers.</description>
 
+    <dependencies>
+        <dependency>
+            <groupId>com.github.java.sec</groupId>
+            <artifactId>open-iast-api</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.github.java.sec</groupId>
+            <artifactId>common</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <!-- the contract only; the agent jar supplies it at runtime -->
+        <dependency>
+            <groupId>io.github.cc11001100</groupId>
+            <artifactId>weaver-girl-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.yaml</groupId>
+            <artifactId>snakeyaml</artifactId>
+            <version>2.3</version>
+        </dependency>
+        <!-- Bytecode for the sensor transformer, the base's supported escape hatch. Shaded into
+             the plugin jar so the transformer does not depend on the host's ASM version. -->
+        <dependency>
+            <groupId>org.ow2.asm</groupId>
+            <artifactId>asm</artifactId>
+            <version>9.7.1</version>
+        </dependency>
+        <!-- test harness: attaches the engine in-process and weaves only the classes a test names -->
+        <dependency>
+            <groupId>io.github.cc11001100</groupId>
+            <artifactId>weaver-girl-testkit</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
 </project>

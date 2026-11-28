@@ -1,0 +1,243 @@
+package com.github.java.sec.openiast.collector;
+
+import com.github.cc11001100.weavergirl.api.plugin.PluginContext;
+import com.github.cc11001100.weavergirl.api.plugin.WeaverPlugin;
+import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
+import com.github.cc11001100.weavergirl.api.taint.TaintBridge;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * Ships the product's findings to a JSON-lines file by observing the base's taint engine.
+ *
+ * <p>It is a second plugin, separate from the core, because export policy is a product decision
+ * that changes independently of the rules. It does not tag, check or weave anything.
+ *
+ * <p>It registers on {@link TaintBridge}, the object the base appends to the bootstrap loader and
+ * therefore the one instance every class loader shares. That is why it sees every finding the
+ * engine fires, without depending on the event publisher (which each loader can hold its own copy
+ * of) or on the core plugin's classes (a separate plugin jar cannot see them).
+ *
+ * <p>Grading is a small table carried here, keyed by the sink label, so this jar has no dependency
+ * beyond {@code weaver-girl-api}. An operator can override an entry with
+ * {@code sinks.<kind>.severity}. Each line carries the sink, source, argument, slice, the
+ * application call site and the trace ids.
+ */
+public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObserver {
+
+  public static final String NAME = "open-iast-collector";
+
+  private static final Map<String, String[]> DEFAULT_GRADES = new LinkedHashMap<String, String[]>();
+
+  static {
+    DEFAULT_GRADES.put("sql", new String[] {"sql-injection", "CRITICAL"});
+    DEFAULT_GRADES.put("command-execution", new String[] {"command-injection", "CRITICAL"});
+    DEFAULT_GRADES.put("xss", new String[] {"xss", "HIGH"});
+    DEFAULT_GRADES.put("ssrf", new String[] {"ssrf", "HIGH"});
+    DEFAULT_GRADES.put("template", new String[] {"template-injection", "HIGH"});
+    DEFAULT_GRADES.put("ldap", new String[] {"ldap-injection", "HIGH"});
+    DEFAULT_GRADES.put("deserialization", new String[] {"unsafe-deserialization", "CRITICAL"});
+    DEFAULT_GRADES.put("path-traversal", new String[] {"path-traversal", "HIGH"});
+    DEFAULT_GRADES.put("redirect", new String[] {"open-redirect", "MEDIUM"});
+  }
+
+  private Writer writer;
+  private final Object writeLock = new Object();
+  private volatile boolean enabled;
+
+  @Override
+  public String name() {
+    return NAME;
+  }
+
+  @Override
+  public boolean isEnabled(PluginContext context) {
+    return context.getConfigBoolean("findingExportEnabled", true);
+  }
+
+  @Override
+  public void init(PluginContext context) {
+    // init runs before isEnabled: read config, open the file only when the capability is on.
+    this.enabled = context.getConfigBoolean("findingExportEnabled", true);
+    if (!enabled) {
+      return;
+    }
+    try {
+      String path = context.getConfig("findingFile", "open-iast-findings.jsonl");
+      writer =
+          new BufferedWriter(
+              new OutputStreamWriter(new FileOutputStream(new File(path), true), "UTF-8"));
+      TaintBridge.addObserver(this);
+      context.getLogger().info("exporting findings to " + path);
+    } catch (Exception e) {
+      writer = null;
+      context.getLogger().error("could not open the finding file", e);
+    }
+  }
+
+  @Override
+  public void onFinding(String sourceLabel, String sinkKind, String argument, int start, int end) {
+    try {
+      emit(sourceLabel, sinkKind, argument, start, end);
+    } catch (Throwable e) {
+      System.err.println("[open-iast-collector] finding dropped: " + e);
+    }
+  }
+
+  private void emit(String sourceLabel, String sinkKind, String argument, int start, int end) {
+    if (!enabled || writer == null || sinkKind == null) {
+      return;
+    }
+    String[] grade = DEFAULT_GRADES.get(sinkKind);
+    String ruleId = grade == null ? sinkKind : grade[0];
+    String severity = grade == null ? "MEDIUM" : grade[1];
+
+    StackTraceElement caller = callerFrame();
+    String callerClass = caller == null ? null : caller.getClassName();
+    String callerMethod = caller == null ? null : caller.getMethodName();
+    int line = caller == null ? -1 : caller.getLineNumber();
+
+    String traceId = null;
+    String spanId = null;
+    try {
+      com.github.cc11001100.weavergirl.api.tracing.SpanContext span =
+          com.github.cc11001100.weavergirl.api.tracing.Tracer.getCurrentSpan();
+      if (span != null) {
+        traceId = span.getTraceId();
+        spanId = span.getSpanId();
+      }
+    } catch (Throwable ignored) {
+      // Trace correlation is best-effort.
+    }
+
+    String json =
+        json(ruleId, severity, sinkKind, sourceLabel, argument, start, end,
+            callerClass, callerMethod, line, traceId, spanId);
+    synchronized (writeLock) {
+      if (writer == null) {
+        return;
+      }
+      try {
+        writer.write(json);
+        writer.write('\n');
+        writer.flush();
+      } catch (Exception e) {
+        System.err.println("[open-iast-collector] write failed: " + e);
+      }
+    }
+  }
+
+  /** The first non-engine, non-library frame: the application code that reached the sink. */
+  private static StackTraceElement callerFrame() {
+    StackTraceElement[] frames = new Throwable().getStackTrace();
+    for (StackTraceElement frame : frames) {
+      String className = frame.getClassName();
+      if (className.startsWith("com.github.cc11001100.weavergirl.api.taint.")
+          || className.startsWith("com.github.java.sec.openiast.")) {
+        continue;
+      }
+      if (className.startsWith("java.")
+          || className.startsWith("javax.")
+          || className.startsWith("jdk.")
+          || className.startsWith("sun.")
+          || className.startsWith("com.sun.")
+          || className.startsWith("net.bytebuddy.")
+          || className.startsWith("org.eclipse.jetty.")
+          || className.startsWith("org.h2.")) {
+        continue;
+      }
+      return frame;
+    }
+    return null;
+  }
+
+  private static String json(
+      String ruleId, String severity, String sink, String source, String argument,
+      int start, int end, String callerClass, String callerMethod, int line,
+      String traceId, String spanId) {
+    StringBuilder out = new StringBuilder(256);
+    out.append('{');
+    field(out, "ruleId", ruleId).append(',');
+    field(out, "severity", severity).append(',');
+    field(out, "sink", sink).append(',');
+    field(out, "source", source).append(',');
+    field(out, "argument", argument).append(',');
+    out.append("\"start\":").append(start).append(',');
+    out.append("\"end\":").append(end).append(',');
+    field(out, "className", callerClass).append(',');
+    field(out, "methodName", callerMethod).append(',');
+    out.append("\"line\":").append(line).append(',');
+    field(out, "traceId", traceId).append(',');
+    field(out, "spanId", spanId).append(',');
+    out.append("\"timestamp\":").append(System.currentTimeMillis());
+    out.append('}');
+    return out.toString();
+  }
+
+  private static StringBuilder field(StringBuilder out, String key, String value) {
+    out.append('"').append(key).append("\":");
+    if (value == null) {
+      out.append("null");
+      return out;
+    }
+    out.append('"');
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      switch (c) {
+        case '"':
+          out.append("\\\"");
+          break;
+        case '\\':
+          out.append("\\\\");
+          break;
+        case '\n':
+          out.append("\\n");
+          break;
+        case '\r':
+          out.append("\\r");
+          break;
+        case '\t':
+          out.append("\\t");
+          break;
+        default:
+          if (c < 0x20) {
+            out.append(String.format("\\u%04x", (int) c));
+          } else {
+            out.append(c);
+          }
+      }
+    }
+    out.append('"');
+    return out;
+  }
+
+  @Override
+  public void registerInterceptors(InterceptorRegistry registry) {
+    // Nothing to weave: the core plugin owns all hooks.
+  }
+
+  @Override
+  public void destroy() {
+    try {
+      TaintBridge.removeObserver(this);
+    } catch (Throwable ignored) {
+      // The bridge is a bootstrap singleton; removal is safe even at shutdown.
+    }
+    synchronized (writeLock) {
+      if (writer != null) {
+        try {
+          writer.flush();
+          writer.close();
+        } catch (Exception ignored) {
+          // Closing a writer that is already broken.
+        }
+        writer = null;
+      }
+    }
+  }
+}

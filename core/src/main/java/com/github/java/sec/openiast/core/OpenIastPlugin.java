@@ -1,0 +1,243 @@
+package com.github.java.sec.openiast.core;
+
+import com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition;
+import com.github.cc11001100.weavergirl.api.matcher.ClassMatcher;
+import com.github.cc11001100.weavergirl.api.matcher.MethodMatcher;
+import com.github.cc11001100.weavergirl.api.plugin.AbstractPlugin;
+import com.github.cc11001100.weavergirl.api.plugin.PluginContext;
+import com.github.cc11001100.weavergirl.api.pointcut.Pointcut;
+import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
+import com.github.cc11001100.weavergirl.api.taint.TaintFindings;
+import com.github.cc11001100.weavergirl.api.taint.TaintSanitizerInterceptor;
+import com.github.java.sec.openiast.api.OpenIAST;
+import com.github.java.sec.openiast.common.FindingStore;
+import com.github.java.sec.openiast.common.Rule;
+import com.github.java.sec.openiast.common.RuleKind;
+import com.github.java.sec.openiast.common.RulePackLoader;
+import com.github.java.sec.openiast.common.RuleSet;
+import com.github.java.sec.openiast.common.SinkCatalog;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * The product plugin. It adds no interception machinery of its own: every hook it needs is an
+ * {@link InterceptorDefinition} the base's registry accepts, and every value it tags or checks
+ * goes through the base's taint API. What the plugin contributes is the mapping from declarative
+ * {@link Rule}s to those definitions, and the grading of the findings the base emits.
+ *
+ * <p>Wiring, in order:
+ * <ol>
+ *   <li>{@code init} — read the rule pack and the switches; do nothing that touches the JVM.
+ *   <li>{@code isEnabled} — {@code plugins.open-iast.enabled}, default true.
+ *   <li>{@code registerInterceptors} — for each class-scoped source, sink and sanitiser rule,
+ *       register one definition; then install the sensor transformer for any rule that opts into
+ *       it (a sink whose payload must be checked before the call body runs).
+ *   <li>{@code destroy} — withdraw the listener and the transformer.
+ * </ol>
+ *
+ * <p>The plugin name is {@code open-iast}; all its configuration is read through
+ * {@code plugins.open-iast.*} in YAML or {@code weavergirl.plugin.open-iast.*} as a system
+ * property.
+ */
+public final class OpenIastPlugin extends AbstractPlugin {
+
+  public static final String NAME = "open-iast";
+
+  private volatile RuleSet rules = RuleSet.empty();
+  private volatile SinkCatalog sinks = SinkCatalog.defaults();
+  private volatile FindingReporter reporter;
+  private final FindingStore store = new FindingStore();
+  private BaseFindingListener listener;
+  private com.github.cc11001100.weavergirl.api.plugin.InstrumentationHandle.Retransformation
+      sensorRegistration;
+  private PluginContext context;
+
+  @Override
+  public String name() {
+    return NAME;
+  }
+
+  @Override
+  public void init(PluginContext context) {
+    this.context = context;
+    // init runs before isEnabled, and may run while the plugin ends up disabled: read config only.
+    RulePackLoader.Loaded loaded = FindingReporter.loadRulePack(context);
+    this.rules = FindingReporter.effectiveRules(loaded);
+    this.sinks = FindingReporter.effectiveSinks(loaded);
+    this.reporter = new FindingReporter(rules, sinks, loaded.getSources(), store);
+
+    // Publish the product surface for other plugins: they call OpenIAST.tag / OpenIAST.sink.
+    OpenIAST.installRules(rules, sinks);
+
+    // Grade the base's own findings (SQL, command execution, and any product sink) by listening
+    // on its publisher.
+    this.listener = BaseFindingListener.install(reporter);
+    // TaintFindings.install() is idempotent and makes the base publish iast-finding at all. The
+    // servlet plugin calls it in openScope, but a JDBC-only application may never open a scope, so
+    // the product installs it here too.
+    TaintFindings.install();
+    OpenIAST.activate();
+  }
+
+  @Override
+  public boolean isEnabled(PluginContext context) {
+    return context.getConfigBoolean("enabled", true);
+  }
+
+  @Override
+  public void registerInterceptors(InterceptorRegistry registry) {
+    if (reporter == null) {
+      return;
+    }
+    registerRules(registry);
+    installSensorTransformer();
+  }
+
+  /** Turns each class-scoped rule into one definition and hands it to the base's registry. */
+  private void registerRules(InterceptorRegistry registry) {
+    int registered = 0;
+    for (Rule rule : rules.all()) {
+      if (rule.getKind() == null || !rule.isEnabled()) {
+        continue;
+      }
+      if (!rule.getMatcher().hasClass()) {
+        // A rule with no pointcut only fixes grading; the catalogue already carries it.
+        continue;
+      }
+      InterceptorDefinition definition = definitionFor(rule);
+      if (definition == null) {
+        continue;
+      }
+      registry.register(definition);
+      registered++;
+    }
+    if (registered > 0 && context != null) {
+      context.getLogger().info("registered " + registered + " interceptor definition(s) from rules");
+    }
+  }
+
+  private InterceptorDefinition definitionFor(Rule rule) {
+    ClassMatcher classMatcher =
+        rule.getMatcher().getClassName() != null
+            ? ClassMatcher.byName(rule.getMatcher().getClassName())
+            : ClassMatcher.byNamePattern(rule.getMatcher().getClassPattern());
+    MethodMatcher methodMatcher = methodMatcher(rule);
+    Pointcut pointcut = new Pointcut(classMatcher, methodMatcher);
+    String name = NAME + "-" + rule.getId();
+
+    switch (rule.getKind()) {
+      case SOURCE:
+        return new InterceptorDefinition(name, pointcut, new SourceInterceptor(rule));
+      case SINK:
+        {
+          if (!rule.getMatcher().hasMethod()) {
+            // A class-only sink rule would need every method; leave it to the sensor path or a
+            // method name in the rule, rather than weaving the whole class.
+            return null;
+          }
+          int[] argumentIndexes = resolveArguments(rule);
+          return new InterceptorDefinition(
+              name,
+              pointcut,
+              new SinkInterceptor(rule.getId(), sinkKindOf(rule), argumentIndexes, sinks, reporter));
+        }
+      case SANITIZER:
+        return new InterceptorDefinition(name, pointcut, TaintSanitizerInterceptor.returnValue());
+      default:
+        return null;
+    }
+  }
+
+  private static MethodMatcher methodMatcher(Rule rule) {
+    if (rule.getMatcher().getMethodName() != null) {
+      return MethodMatcher.byName(rule.getMatcher().getMethodName());
+    }
+    if (rule.getMatcher().getMethodPattern() != null) {
+      return MethodMatcher.byNamePattern(rule.getMatcher().getMethodPattern());
+    }
+    return MethodMatcher.any();
+  }
+
+  private static String sinkKindOf(Rule rule) {
+    String sinkKind = rule.getSinkKind();
+    return sinkKind == null || sinkKind.isEmpty() ? rule.getId() : sinkKind;
+  }
+
+  /** Parses the rule's {@code arguments} into indexes; an empty list means every argument. */
+  private static int[] resolveArguments(Rule rule) {
+    List<Integer> indexes = new ArrayList<Integer>();
+    for (String raw : rule.getArguments()) {
+      try {
+        indexes.add(Integer.valueOf(raw.trim()));
+      } catch (NumberFormatException ignored) {
+        // A non-numeric argument name is not a parameter index; skip it.
+      }
+    }
+    int[] out = new int[indexes.size()];
+    for (int i = 0; i < out.length; i++) {
+      out[i] = indexes.get(i);
+    }
+    return out;
+  }
+
+  /**
+   * Sink rules whose target must be checked before the call body runs (a response writer flushes,
+   * a URL open connects, a template evaluates). Such a rule sets {@code sensor: true}; the sink
+   * kind selects the check. This half is independent of the interceptor half: a rule may be
+   * registered both ways if it wants.
+   */
+  private void installSensorTransformer() {
+    List<SensorTransformer.SensorSpec> specs = new ArrayList<SensorTransformer.SensorSpec>();
+    for (Rule rule : rules.all()) {
+      if (rule.getKind() != RuleKind.SINK || !rule.isEnabled() || !rule.isSensor()) {
+        continue;
+      }
+      if (rule.getMatcher().getClassName() == null || rule.getMatcher().getMethodName() == null) {
+        continue;
+      }
+      int[] arguments = resolveArguments(rule);
+      for (int index : arguments.length == 0 ? new int[] {0} : arguments) {
+        specs.add(
+            new SensorTransformer.SensorSpec(
+                rule.getMatcher().getClassName(),
+                rule.getMatcher().getMethodName(),
+                index,
+                sinkKindOf(rule)));
+      }
+    }
+    if (specs.isEmpty()) {
+      return;
+    }
+    if (context == null || context.getInstrumentation() == null) {
+      return; // no handle: the interceptor half still runs if the rule names a method
+    }
+    try {
+      sensorRegistration = context.registerTransformer(SensorTransformer.fromSpecs(specs));
+    } catch (Throwable e) {
+      context.getLogger().warn("could not register the sensor transformer: " + e);
+    }
+  }
+
+  @Override
+  public void destroy() {
+    OpenIAST.deactivate();
+    if (listener != null) {
+      BaseFindingListener.uninstall(listener);
+      listener = null;
+    }
+    if (sensorRegistration != null) {
+      sensorRegistration.close();
+      sensorRegistration = null;
+    }
+  }
+
+  // --- accessors for tests and exporters ---
+
+  public FindingStore store() {
+    return store;
+  }
+
+  public FindingReporter reporter() {
+    return reporter;
+  }
+}
