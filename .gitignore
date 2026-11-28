@@ -1,0 +1,18 @@
+# Maven
+target/
+*.class
+
+# The demo stages/launches produce these under target/, but guard the root too.
+open-iast-findings.jsonl
+*.log
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.settings/
+.classpath
+.project
+
+# OS
+.DS_Store

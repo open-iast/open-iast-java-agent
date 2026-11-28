@@ -1,0 +1,33 @@
+# Open IAST demo rule pack.
+#
+# Every rule is data: a kind, a matcher, and a behaviour. The core plugin turns each into the
+# interceptor the weaver-girl base understands; the sensor: true ones also get a pre-call check.
+
+sinks:
+  # XSS: the demo's own response writer. The argument index 1 is the attacker text.
+  - id: xss
+    className: com.example.openiast.demo.ResponseWriterBean
+    methodName: write
+    sinkKind: xss
+    severity: HIGH
+    arguments: [1]
+    sensor: true
+    description: "Attacker text written to the response unchanged (reflected XSS)."
+
+sanitizers:
+  # A correctly encoded value is safe: the rule registers TaintSanitizerInterceptor on it.
+  - id: html-escape
+    className: com.example.openiast.demo.Encoder
+    methodName: escapeHtml
+
+grader:
+  # Override the base's default grading for its own sinks; anything not listed keeps the built-in
+  # catalogue's severity.
+  sql:
+    ruleId: sql-injection
+    severity: CRITICAL
+    description: "Attacker data concatenated into a SQL statement."
+  command-execution:
+    ruleId: command-injection
+    severity: CRITICAL
+    description: "Attacker data used as a process argument."

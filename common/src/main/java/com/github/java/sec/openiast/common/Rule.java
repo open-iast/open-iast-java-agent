@@ -1,0 +1,208 @@
+package com.github.java.sec.openiast.common;
+
+/**
+ * One declarative rule, loaded from {@code rules.yml} or built by a plugin in code.
+ *
+ * <p>The base models everything as an interceptor; the product models it as data. One rule says
+ * <em>what kind</em> of hook it is ({@link RuleKind}), <em>where</em> it applies
+ * ({@link RuleMatcher}), and <em>what it does</em>: a source tags an argument, a sink asks the
+ * engine whether a tainted value reached it, a sanitiser clears the mark. Keeping the decision in
+ * a rule file, not in interceptor code, is what lets a rule pack ship separately from the plugin.
+ *
+ * <p>All fields are optional except {@code id} and {@code kind}; a rule that omits a field falls
+ * back to the kind's default (a source tags the arguments named by {@code arguments}, a sink
+ * checks the arguments named by {@code arguments}, a sanitiser clears its return value).
+ */
+public final class Rule {
+
+  private final String id;
+  private final RuleKind kind;
+  private final RuleMatcher matcher;
+  private final String sinkKind;
+  private final String sourceLabel;
+  private final String severity;
+  private final String description;
+  private final String[] arguments;
+  private final boolean fromArgument;
+  private final boolean fromReturnValue;
+  private final boolean sensor;
+  private final boolean enabled;
+
+  Rule(Builder builder) {
+    this.id = builder.id;
+    this.kind = builder.kind;
+    this.matcher = builder.matcher == null ? RuleMatcher.any() : builder.matcher;
+    this.sinkKind = builder.sinkKind;
+    this.sourceLabel = builder.sourceLabel;
+    this.severity = builder.severity;
+    this.description = builder.description;
+    this.arguments = builder.arguments == null ? new String[0] : builder.arguments.clone();
+    this.fromArgument = builder.fromArgument;
+    this.fromReturnValue = builder.fromReturnValue;
+    this.sensor = builder.sensor;
+    this.enabled = builder.enabled;
+  }
+
+  public static Builder builder() {
+    return new Builder();
+  }
+
+  public String getId() {
+    return id;
+  }
+
+  public RuleKind getKind() {
+    return kind;
+  }
+
+  public RuleMatcher getMatcher() {
+    return matcher;
+  }
+
+  /**
+   * For a {@link RuleKind#SINK} rule: the engine's sink label recorded on the finding
+   * ({@code sql}, {@code command-execution}, or a product label such as {@code xss}).
+   */
+  public String getSinkKind() {
+    return sinkKind;
+  }
+
+  /**
+   * For a {@link RuleKind#SOURCE} rule: the taint label written on the tagged value. When null the
+   * label is derived from the rule id and the matched method, so a rule need not repeat itself.
+   */
+  public String getSourceLabel() {
+    return sourceLabel;
+  }
+
+  /** Severity as declared in rules.yml; parsed by the reporter with a kind-specific default. */
+  public String getSeverity() {
+    return severity;
+  }
+
+  public String getDescription() {
+    return description;
+  }
+
+  /**
+   * Zero-based argument indexes this rule reads, as strings the plugin resolves lazily. Empty means
+   * "all arguments" for a sink and "the single String argument whose value is attacker data" for a
+   * source.
+   */
+  public String[] getArguments() {
+    return arguments.clone();
+  }
+
+  /** True when a source's label should be copied from a tainted argument onto its return value. */
+  public boolean isFromArgument() {
+    return fromArgument;
+  }
+
+  /** True when a source also tags its own return value (a function that reads attacker input). */
+  public boolean isFromReturnValue() {
+    return fromReturnValue;
+  }
+
+  /**
+   * True when this sink rule is best wired by the sensor transformer (a check of an argument
+   * before the call body runs) rather than by a registry interceptor (an after-the-fact check).
+   * Both can be set; the transformer half is independent of the interceptor half.
+   */
+  public boolean isSensor() {
+    return sensor;
+  }
+
+  public boolean isEnabled() {
+    return enabled;
+  }
+
+  @Override
+  public String toString() {
+    return id + "[" + kind + " " + matcher + "]";
+  }
+
+  public static final class Builder {
+    private String id;
+    private RuleKind kind;
+    private RuleMatcher matcher;
+    private String sinkKind;
+    private String sourceLabel;
+    private String severity;
+    private String description;
+    private String[] arguments;
+    private boolean fromArgument;
+    private boolean fromReturnValue;
+    private boolean sensor;
+    private boolean enabled = true;
+
+    public Builder id(String id) {
+      this.id = id;
+      return this;
+    }
+
+    public Builder kind(RuleKind kind) {
+      this.kind = kind;
+      return this;
+    }
+
+    public Builder matcher(RuleMatcher matcher) {
+      this.matcher = matcher;
+      return this;
+    }
+
+    public Builder sinkKind(String sinkKind) {
+      this.sinkKind = sinkKind;
+      return this;
+    }
+
+    public Builder sourceLabel(String sourceLabel) {
+      this.sourceLabel = sourceLabel;
+      return this;
+    }
+
+    public Builder severity(String severity) {
+      this.severity = severity;
+      return this;
+    }
+
+    public Builder description(String description) {
+      this.description = description;
+      return this;
+    }
+
+    public Builder arguments(String... arguments) {
+      this.arguments = arguments;
+      return this;
+    }
+
+    public Builder fromArgument(boolean fromArgument) {
+      this.fromArgument = fromArgument;
+      return this;
+    }
+
+    public Builder fromReturnValue(boolean fromReturnValue) {
+      this.fromReturnValue = fromReturnValue;
+      return this;
+    }
+
+    public Builder sensor(boolean sensor) {
+      this.sensor = sensor;
+      return this;
+    }
+
+    public Builder enabled(boolean enabled) {
+      this.enabled = enabled;
+      return this;
+    }
+
+    public Rule build() {
+      if (id == null || id.trim().isEmpty()) {
+        throw new IllegalArgumentException("rule id is required");
+      }
+      if (kind == null) {
+        throw new IllegalArgumentException("rule " + id + " has no kind");
+      }
+      return new Rule(this);
+    }
+  }
+}
