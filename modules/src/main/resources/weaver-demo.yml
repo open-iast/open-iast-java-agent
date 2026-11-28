@@ -1,0 +1,16 @@
+# The demo's agent configuration, used by run-demo.sh.
+#
+# The base's servlet plugin opens a taint scope and captures HTTP parameters, headers, cookies and
+# the URL; jdbc observes SQL; taint=true instruments String/StringBuilder/ProcessBuilder/Runtime.
+# The product's open-iast plugin adds the rules below and grades the findings.
+
+plugins:
+  open-iast:
+    enabled: true
+    rulesPath: DEMO_ROOT/config/demo-rules.yml
+  open-iast-collector:
+    enabled: true
+    findingFile: DEMO_ROOT/target/open-iast-findings.jsonl
+
+# Keep the base's built-in plugins that matter here and drop nothing: the default set instruments
+# the servlet and JDBC layers the demo relies on.

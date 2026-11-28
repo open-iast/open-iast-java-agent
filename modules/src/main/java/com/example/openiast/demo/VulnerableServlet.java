@@ -1,0 +1,62 @@
+package com.example.openiast.demo;
+
+import javax.servlet.ServletException;
+import javax.servlet.http.HttpServlet;
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
+import java.io.IOException;
+
+/**
+ * The vulnerable servlet. It overrides {@link HttpServlet#service(HttpServletRequest,
+ * HttpServletResponse)} explicitly, because the base's servlet plugin opens the taint scope on
+ * {@code service} and {@code doFilter}; a class that only implements {@code doGet} needs the
+ * container's inherited {@code service} to be the woven one, which an embedded container may not
+ * route through.
+ */
+public final class VulnerableServlet extends HttpServlet {
+
+  private static final long serialVersionUID = 1L;
+
+  @Override
+  public void service(HttpServletRequest request, HttpServletResponse response)
+      throws ServletException, IOException {
+    String path = request.getPathInfo();
+    if (path == null) {
+      path = "/";
+    }
+    response.setContentType("text/plain;charset=UTF-8");
+    java.io.PrintWriter out = response.getWriter();
+    try {
+      if ("/search".equals(path)) {
+        String q = request.getParameter("q");
+        // SQL injection: the parameter is concatenated into the statement. The base's JDBC plugin
+        // observes the statement; the parameter was tainted by the base's servlet capture.
+        out.print("search result:\n" + Database.findUser(q == null ? "" : q));
+        return;
+      }
+      if ("/greet".equals(path)) {
+        String name = request.getParameter("name");
+        // XSS: attacker text goes to the response writer unchanged. The product's xss rule names
+        // ResponseWriterBean.write, so the sensor checks its text argument before the body runs.
+        new ResponseWriterBean().write(response, "hello, " + name + "!");
+        return;
+      }
+      if ("/exec".equals(path)) {
+        String cmd = request.getParameter("cmd");
+        // Command injection: attacker text becomes a process argument. The base's taint advice
+        // observes Runtime.exec / ProcessBuilder.start.
+        Process process = Runtime.getRuntime().exec(new String[] {"/bin/echo", cmd == null ? "" : cmd});
+        process.waitFor();
+        out.print("ran: " + cmd);
+        return;
+      }
+      out.print("GET /search?q=admin' OR '1'='1\nGET /greet?name=<script>x</script>\nGET /exec?cmd=hi\n");
+    } catch (Exception e) {
+      response.setStatus(500);
+      out.print("error: " + e);
+    } finally {
+      out.flush();
+    }
+  }
+
+}
