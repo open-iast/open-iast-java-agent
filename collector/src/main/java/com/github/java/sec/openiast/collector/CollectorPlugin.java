@@ -24,9 +24,12 @@ import java.util.Map;
  * of) or on the core plugin's classes (a separate plugin jar cannot see them).
  *
  * <p>Grading is a small table carried here, keyed by the sink label, so this jar has no dependency
- * beyond {@code weaver-girl-api}. An operator can override an entry with
- * {@code sinks.<kind>.severity}. Each line carries the sink, source, argument, slice, the
- * application call site and the trace ids.
+ * beyond {@code weaver-girl-api}. It is a deliberate copy of the core plugin's
+ * {@code SinkCatalog.defaults()}: the two jars load in different class loaders, so the collector
+ * cannot read the core's catalogue. When a sink kind is added to the core catalogue it must be
+ * added to {@link #DEFAULT_GRADES} too; the sink table in {@code docs/rules.md} is the shared
+ * source of truth. Each line carries the sink, source, argument, slice, the application call site
+ * and the trace ids.
  */
 public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObserver {
 
