@@ -88,6 +88,30 @@ class LlmTriageModelTest {
   }
 
   @Test
+  void theCachedModelDedupesARequestBuiltLikeThePlugin() throws Exception {
+    // Exactly TriagePlugin.buildRequest's shape: no call site fields set.
+    TriageRequest raw =
+        TriageRequest.builder()
+            .ruleId("sql")
+            .kind(RuleKind.SINK)
+            .sinkKind("sql")
+            .source("http.parameter:q")
+            .argument("SELECT id, name FROM users WHERE name = '1' OR '1'='1'")
+            .slice(41, 53)
+            .build();
+    LlmTriageModel model =
+        LlmTriageModel.withCache(
+            new LlmClient(
+                new LlmClient.Config(
+                    "http://127.0.0.1:" + port + "/v1/chat/completions", "k", "m", 3000)),
+            16,
+            60_000);
+    model.evaluate(raw);
+    model.evaluate(raw);
+    assertEquals(1, requests.get());
+  }
+
+  @Test
   void theCachedModelCallsTheProviderOnceForARepeatedFinding() throws Exception {
     LlmTriageModel model =
         LlmTriageModel.withCache(
