@@ -8,11 +8,11 @@ plugins:
   open-iast:
     enabled: true
     rulesPath: DEMO_ROOT/config/demo-rules.yml
-    # The demo identifies a caller by a "uid" cookie (see /order). Report the weaker missing-check
-    # signal too, so /order with no authorizer is visible even before two identities collide.
+    # The demo identifies a caller by a "uid" cookie (used only for the optional cross-identity
+    # signal; the primary IDOR judgement is the taint one — a request id reaching an object access
+    # without an authorizer having sanitised it).
     idor:
       identityCookie: uid
-      reportMissingCheck: true
   open-iast-collector:
     findingExportEnabled: true
     findingFile: DEMO_ROOT/target/open-iast-findings.jsonl

@@ -71,8 +71,7 @@ public final class OpenIastPlugin extends AbstractPlugin {
     this.idorEngine =
         new com.github.java.sec.openiast.idor.IdorEngine(
             idorIdentityConfig(context),
-            idorReporter(reporter),
-            context.getConfigBoolean("idor.reportMissingCheck", false))
+            idorReporter(reporter))
             .start();
 
     // Publish the product surface for other plugins: they call OpenIAST.tag / OpenIAST.sink.
@@ -156,20 +155,34 @@ public final class OpenIastPlugin extends AbstractPlugin {
       public void report(
           String ruleId, String kind, String resourceKey, String identity, String otherIdentity,
           String className, String methodName) {
-        // IDOR is not a taint flow, so there is no tainted value to hand the base sink. To land on
-        // the same emit path every other finding uses (the collector's TaintBridge observer), tag
-        // the resource key with a synthetic IDOR label and emit it — the collector then writes it,
-        // and the core reporter grades the same emit into the store.
+        // IDOR is a taint flow judged here: resourceKey was built from the request id, so the base's
+        // string engine copied the id's source (http.parameter:id) onto it. Keep that source for
+        // the finding (it names the taint origin) but add the IDOR label and emit on the shared
+        // sink path the collector reads.
         if (isActiveScope()) {
-          // resourceKey is built by concatenating the (already tainted) id, so the base's string
-          // engine has copied http.parameter:id onto it. Drop that inherited taint first, so only
-          // the IDOR label travels and the finding reports one source, not the id's.
-          com.github.cc11001100.weavergirl.api.taint.Taint.untaint(resourceKey);
-          com.github.cc11001100.weavergirl.api.taint.Taint.tag(resourceKey, "idor:" + kind);
+          java.util.List<String> idSources =
+              new java.util.ArrayList<String>(com.github.cc11001100.weavergirl.api.taint.Taint.sources(resourceKey));
+          boolean hasRequestSource = false;
+          for (String s : idSources) {
+            if (s != null && s.startsWith("http.")) {
+              hasRequestSource = true;
+              break;
+            }
+          }
+          if (!hasRequestSource) {
+            // The id carried no request source (an identity-only cross-identity signal): emit on
+            // a synthetic IDOR label so the finding still says what it is.
+            com.github.cc11001100.weavergirl.api.taint.Taint.tag(resourceKey, "idor:" + kind);
+          }
+          // Emit on the shared sink path. When the id carried http.parameter:id, that is the one
+          // source the finding reports — the true taint origin, the IAST reading of the flow.
           com.github.cc11001100.weavergirl.api.taint.Taint.sink("idor", resourceKey);
+          recordIdor(reporter, ruleId, kind, resourceKey, identity, otherIdentity, className, methodName,
+              idSources);
         } else {
           // No scope (a scheduled job or a unit test): record straight into the store.
-          recordIdor(reporter, ruleId, kind, resourceKey, identity, otherIdentity, className, methodName);
+          recordIdor(reporter, ruleId, kind, resourceKey, identity, otherIdentity, className, methodName,
+              java.util.Collections.<String>emptyList());
         }
       }
     };
@@ -185,7 +198,21 @@ public final class OpenIastPlugin extends AbstractPlugin {
 
   private static void recordIdor(
       FindingReporter reporter, String ruleId, String kind, String resourceKey,
-      String identity, String otherIdentity, String className, String methodName) {
+      String identity, String otherIdentity, String className, String methodName,
+      java.util.List<String> idSources) {
+    // The source is the id's real taint origin (http.parameter:id ...) when known — this is the
+    // IAST reading: the tainted request input reached the sink. Falls back to the identity label
+    // for a purely identity-driven cross-identity finding.
+    String source = null;
+    for (String s : idSources) {
+      if (s != null && s.startsWith("http.")) {
+        source = s;
+        break;
+      }
+    }
+    if (source == null) {
+      source = identity == null ? "idor" : identity;
+    }
     reporter.record(
         com.github.java.sec.openiast.common.Finding.builder()
             .ruleId(ruleId)
@@ -193,15 +220,15 @@ public final class OpenIastPlugin extends AbstractPlugin {
             .severity(
                 "cross-identity".equals(kind)
                     ? com.github.java.sec.openiast.common.Severity.HIGH
-                    : com.github.java.sec.openiast.common.Severity.MEDIUM)
+                    : com.github.java.sec.openiast.common.Severity.HIGH)
             .sinkKind("idor")
-            .source(identity == null ? "anonymous" : identity)
+            .source(source)
             .argument(resourceKey)
             .callSite(className, methodName, -1)
             .description(
                 "cross-identity".equals(kind)
                     ? "resource " + resourceKey + " also accessed by " + otherIdentity
-                    : "object reached by id with no authorization check")
+                    : "request-supplied id reached object access un-sanitised (no authorizer)")
             .timestampMs(System.currentTimeMillis())
             .build());
   }
@@ -316,12 +343,13 @@ public final class OpenIastPlugin extends AbstractPlugin {
                   rule.getId(),
                   rule.getPositions(),
                   idorEngine.registry(),
-                  idorEngine.reporter(),
-                  idorEngine.reportMissingCheck()));
+                  idorEngine.reporter()));
         }
       case AUTHORIZER:
         return new InterceptorDefinition(
-            name, pointcut, new com.github.java.sec.openiast.idor.AuthorizerInterceptor());
+            name,
+            pointcut,
+            new com.github.java.sec.openiast.idor.AuthorizerInterceptor(rule.getPositions()));
       default:
         return null;
     }

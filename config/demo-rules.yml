@@ -39,23 +39,24 @@ propagators:
     targets: [R]
 
 authorizers:
-  # A request that calls OwnershipGuard.checkOwner has proved the caller may act; an IDOR rule then
-  # treats the object access as legitimate for the rest of this request.
+  # An authorizer is the IDOR sanitiser: calling OwnershipGuard.checkOwner clears the taint on the
+  # id it validated (positions: the id argument), exactly as a sanitiser clears a source. A later
+  # object access by that id then sees an untainted value and does not fire.
   - id: ownership-check
     className: com.example.openiast.demo.OwnershipGuard
     methodName: checkOwner
+    positions: [P0]
     description: "Checks that the caller owns the requested order."
 
 idor:
-  # An object access by an id. Two signals: a cross-identity access (the strong one — a different
-  # identity already touched this resource in this process) is always reported; a "missing check"
-  # (no authorizer ran, identity unknown) is reported only because the demo enables
-  # idor.reportMissingCheck. The demo identifies a caller by a "uid" cookie.
+  # The IAST judgement: a request-tainted id reaching this object access without an authorizer
+  # having sanitised it is the finding. /order passes the raw request id (fires); /order-checked
+  # runs checkOwner first, which clears the id's taint (does not fire).
   - id: order-access
     className: com.example.openiast.demo.OrderDao
     methodName: findById
     positions: [P0]
-    description: "An order is fetched by a request-supplied id."
+    description: "An object is fetched by a request-supplied id with no ownership check."
 
 grader:
   # Override the base's default grading for its own sinks; anything not listed keeps the built-in

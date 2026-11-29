@@ -82,31 +82,34 @@ authorization"。自动化检测的抽象模型普遍是三种之一：
 所以「IDOR 是否要单独增强、单独成模块」的答案是：**是**。它需要一套自己的"身份-资源"引擎，
 与污点传播正交。
 
-## 五、已落地的方案（`idor/` 模块，独立成模块）
+## 五、已落地的方案（`idor/` 模块，按 IAST 语义重构）
 
 **为什么独立成模块**：IDOR 与污点传播正交——没有 source/sink 链、没有 taint 值、不需要字节码
-（只用到和别的 interceptor 一样的方法拦截）。把它塞进 `core` 会腐蚀"传播引擎"的纯粹性，也让
-它无法独立演进/关闭。所以新建 `idor` 模块（`common` 之前、`core` 依赖它）。
+（只用到和别的 interceptor 一样的方法拦截）。把它塞进 `core` 会腐蚀"传播引擎"的纯粹性。
 
-模块内容：
+**判定重构为 IAST 语义（核心）**：IDOR 本质就是污点流——**请求 taint 的 id 到达对象访问 sink
+时，中间有没有被"净化"（鉴权校验）**。所以：
 
-- `IdentityResolver`：从请求属性 / `X-User-Id` 头 / 会话 Cookie / `Authorization` token（指纹）
-  依次解析身份键；raw token **只取指纹**，不进 finding。
-- `RequestContext`：请求级上下文（身份 + 是否已鉴权），servlet 入口新建、每请求重置（防止池化
-  线程串味）。
-- `ResourceRegistry`：进程级 `resourceKey → 身份集合` 的有界表（上限 1 万 + TTL 10 分钟），
-  **同资源被不同身份访问**即返回"另一个身份"→ 强信号。
-- `ObjectAccessInterceptor`（idor 规则）：按 id 采集 `resourceKey = 类#方法:id`，记录身份，
-  - 跨身份（不同身份访问同资源）→ **cross-identity（HIGH）**；
-  - 无鉴权且身份未知 → **missing-check（MEDIUM，默认关，规则/配置开启）**。
-- `AuthorizerInterceptor`（authorizers 规则）：标记本请求已鉴权。
-- `RequestEntryInterceptor`：servlet 入口解析身份 + 重置上下文。
-- `IdorEngine`：装配以上，宿主（core）一次构建。
-- `IdorReporter`：接缝接口——idor 不依赖 core；core 实现它，把 finding 送进产品的统一出口。
+- `authorizers` 规则 → `AuthorizerInterceptor` 是**净化器**：它在校验方法里 `Taint.untaint(id 参数)`，
+  把这个 id 的污点清掉（和 base 的 sanitizer 同一语义）。
+- `idor` 规则 → `ObjectAccessInterceptor` 判定：**id 仍带请求污点（`http.*` 源）就是漏洞**
+  （`unsanitised-id`）；id 已被净化（无污点）则不报。
+- finding 的 source 就是 **`http.parameter:id`**——真实的污点入口，正是"taint 输入到 sink"的读法。
 
-实测（demo）：`alice` 访问 `OrderDao#findById:7` → `idor:missing-check`；`bob` 再访问同一资源 →
-`idor:cross-identity`；`/order-checked`（先调 `OwnershipGuard.checkOwner`）**不再报** missing-check。
-生产默认只开强信号（cross-identity），missing-check 需显式开启（噪音大）。
+模块组成：
+
+- `IdentityResolver`：从请求属性 / `X-User-Id` 头 / 会话 Cookie / `Authorization`（指纹）解析身份
+  （仅用于**可选的强信号**，非主判定）。
+- `RequestContext`：请求级身份，servlet 入口重置。
+- `ResourceRegistry`：有界 TTL 的 `resourceKey → 身份集合`，提供**可选**的 cross-identity 强信号
+  （同一个已被净化的 id，却被两个不同身份访问 → 鉴权逻辑仍有洞）。
+- `ObjectAccessInterceptor`（主判定=污点未净化；次判定=cross-identity）。
+- `AuthorizerInterceptor`（净化器：清 id 污点）。
+- `RequestEntryInterceptor`、`IdorEngine`、`IdorReporter` 接缝。
+
+实测（demo）：`/order?id=7`（请求 id 未净化）→ 报 `idor`，source=`http.parameter:id`；
+`/order-checked?id=7`（先调 `OwnershipGuard.checkOwner`，净化了 id）→ **不报**。这就是"看 taint
+输入有没有被净化就到了 sink"。
 
 ## 六、局限（诚实记录）
 

@@ -5,34 +5,26 @@ package com.github.java.sec.openiast.idor;
  * configuration, the cross-request {@link ResourceRegistry}, and the one reporter every IDOR
  * finding goes through.
  *
- * <p>Usage from the core plugin:
- * <pre>
- * IdorEngine idor = new IdorEngine(config, reporter).start();
- * // on an `idor:` rule:     new ObjectAccessInterceptor(id, positions, idor.registry(), idor.reporter(), idor.reportMissingCheck())
- * // on an `authorizers:`:   new AuthorizerInterceptor()
- * // on HttpServlet.service: new RequestEntryInterceptor(idor.config())
- * </pre>
+ * <p>The judgement itself is the general taint rule applied to object access: a request-tainted
+ * id reaching an object access without an authorizer having sanitised it is the finding. An
+ * authorizer rule registered as {@link AuthorizerInterceptor} clears the taint, exactly as a
+ * sanitiser clears a source. See {@link ObjectAccessInterceptor}.
  */
 public final class IdorEngine {
 
   private final IdentityResolver.Config config;
   private final ResourceRegistry registry;
   private final IdorReporter reporter;
-  private final boolean reportMissingCheck;
 
-  public IdorEngine(IdentityResolver.Config config, IdorReporter reporter, boolean reportMissingCheck) {
-    this(config, new ResourceRegistry(10000, 600_000L), reporter, reportMissingCheck);
+  public IdorEngine(IdentityResolver.Config config, IdorReporter reporter) {
+    this(config, new ResourceRegistry(10000, 600_000L), reporter);
   }
 
   public IdorEngine(
-      IdentityResolver.Config config,
-      ResourceRegistry registry,
-      IdorReporter reporter,
-      boolean reportMissingCheck) {
+      IdentityResolver.Config config, ResourceRegistry registry, IdorReporter reporter) {
     this.config = config == null ? new IdentityResolver.Config() : config;
     this.registry = registry == null ? new ResourceRegistry(10000, 600_000L) : registry;
     this.reporter = reporter;
-    this.reportMissingCheck = reportMissingCheck;
   }
 
   public IdorEngine start() {
@@ -55,9 +47,5 @@ public final class IdorEngine {
 
   public IdorReporter reporter() {
     return reporter;
-  }
-
-  public boolean reportMissingCheck() {
-    return reportMissingCheck;
   }
 }

@@ -2,23 +2,25 @@ package com.github.java.sec.openiast.idor;
 
 import com.github.cc11001100.weavergirl.api.interceptor.Interceptor;
 import com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation;
+import com.github.cc11001100.weavergirl.api.taint.Taint;
 import com.github.java.sec.openiast.common.TaintPosition;
 import java.util.List;
 
 /**
- * The IDOR object-access hook. On a rule-named "access an object by id" method it:
+ * The IDOR object-access hook, judged the IAST way: <b>a request-tainted id reaching an object
+ * access without having been sanitised is the finding</b>. That is the general taint rule — the
+ * id is a taint source (it came from the request), the object access is the sink, and an
+ * authorizer ({@link AuthorizerInterceptor}) is the sanitiser that clears the mark.
  *
- * <ol>
- *   <li>derives a {@code resourceKey} from the method's class, method and the id argument;
- *   <li>looks up the current identity ({@link RequestContext});
- *   <li>records the identity against the resource in {@link ResourceRegistry};
- *   <li>reports <b>cross-identity</b> (a different identity already touched this resource — the
- *       strong signal) or <b>missing-check</b> (no authorizer ran and the identity is unknown —
- *       the weak fallback).
- * </ol>
+ * <p>So the primary judgement is: is the id argument still tainted here?
+ * <ul>
+ *   <li>yes → it reached the object access un-sanitised → report <b>unsanitised-id</b>;
+ *   <li>no → an authorizer cleared it (or it never came from the request) → nothing to report.
+ * </ul>
  *
- * <p>It reports through {@link IdorReporter}, never directly, so a finding lands on the product's
- * one emit path.
+ * <p>On top of that primary rule it keeps the optional stronger signal from
+ * {@link ResourceRegistry}: the same resource touched by a different identity is a cross-identity
+ * contradiction even if the id was sanitised (the check passed but the binding says otherwise).
  */
 public final class ObjectAccessInterceptor implements Interceptor {
 
@@ -26,19 +28,16 @@ public final class ObjectAccessInterceptor implements Interceptor {
   private final List<TaintPosition> idPositions;
   private final ResourceRegistry registry;
   private final IdorReporter reporter;
-  private final boolean reportMissingCheck;
 
   public ObjectAccessInterceptor(
       String ruleId,
       List<TaintPosition> idPositions,
       ResourceRegistry registry,
-      IdorReporter reporter,
-      boolean reportMissingCheck) {
+      IdorReporter reporter) {
     this.ruleId = ruleId;
     this.idPositions = idPositions == null ? java.util.Collections.<TaintPosition>emptyList() : idPositions;
     this.registry = registry;
     this.reporter = reporter;
-    this.reportMissingCheck = reportMissingCheck;
   }
 
   @Override
@@ -52,23 +51,37 @@ public final class ObjectAccessInterceptor implements Interceptor {
       String resourceKey = className + "#" + inv.getMethodName() + ":" + id;
       String identity = RequestContext.currentIdentity();
 
-      // No servlet request on this thread (a scheduled job, a test): still record identity-aware
-      // access, but only report when an identity is known — an anonymous access means nothing.
+      // Primary IAST judgement: a request id that still carries taint reached the object access,
+      // i.e. it was never sanitised by an authorizer along the way.
+      boolean unsanitised = isRequestTaint(id);
+
+      // Optional stronger signal: the same resource touched by a different identity.
       String other = registry.record(resourceKey, identity);
-      if (other != null && identity != null) {
+
+      if (unsanitised) {
         reporter.report(
-            ruleId, "cross-identity", resourceKey, identity, other, className, inv.getMethodName());
+            ruleId, "unsanitised-id", resourceKey, identity, other, className, inv.getMethodName());
         return;
       }
-      if (reportMissingCheck && !RequestContext.isAuthorized()) {
-        // Weaker signal: the object was reached by an id and nothing proved the caller may access
-        // it. Reported only when the rule pack opted in; it is noisy on its own.
+      if (other != null && identity != null) {
+        // The id was sanitised, yet two identities touched the same object: the authorizer's answer
+        // contradicts the binding, which is itself an authorization hole.
         reporter.report(
-            ruleId, "missing-check", resourceKey, identity, null, className, inv.getMethodName());
+            ruleId, "cross-identity", resourceKey, identity, other, className, inv.getMethodName());
       }
     } catch (Throwable ignored) {
       // An IDOR hook must never fail the call it observes.
     }
+  }
+
+  /** Whether this id still carries taint: a request value that no authorizer has cleared. */
+  private static boolean isRequestTaint(Object id) {
+    for (String source : Taint.sources(id)) {
+      if (source != null && source.startsWith("http.")) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private Object firstId(MethodInvocation inv) {
