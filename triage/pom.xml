@@ -27,6 +27,11 @@
             <version>${project.version}</version>
         </dependency>
         <dependency>
+            <groupId>com.github.java.sec</groupId>
+            <artifactId>open-iast-ai</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
             <groupId>io.github.cc11001100</groupId>
             <artifactId>weaver-girl-api</artifactId>
         </dependency>
@@ -58,6 +63,7 @@
                             <artifactSet>
                                 <includes>
                                     <include>com.github.java.sec:common</include>
+                                    <include>com.github.java.sec:open-iast-ai</include>
                                 </includes>
                             </artifactSet>
                             <filters>

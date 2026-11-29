@@ -53,6 +53,7 @@ Each request produces a graded finding. Full deployment instructions:
 | Taint propagation engine: layers, coverage, remaining gaps | [docs/taint-engine.md](docs/taint-engine.md) |
 | IDOR detection: taint semantics, value tracking, bench repo | [docs/idor.md](docs/idor.md) |
 | Triage: the decision layer over plain taint (heuristic + LLM) | [docs/triage.md](docs/triage.md) |
+| `ai`: the generic AI foundation (LLM client + JEV-style decision engine) | [docs/ai.md](docs/ai.md) |
 
 ## Modules
 
@@ -60,11 +61,12 @@ Each request produces a graded finding. Full deployment instructions:
 | --- | --- |
 | `common` | Rule model, `Finding`, YAML rule loader, taint-tag/position models — plain Java |
 | `iast-api` | `OpenIAST` facade other plugins call to tag/check |
+| `ai` | Generic AI foundation: OpenAI-compatible `LlmClient` + JEV-style decision engine (signal rules, LLM engine, fallback pipeline). No IAST knowledge — every AI feature builds on it |
 | `idor` | The IDOR engine: identity-resource correlation (orthogonal to taint) |
 | `core` | The `open-iast` WeaverPlugin: rules → interceptors, finding grading |
 | `agent` | The packaged plugin jar (SPI + shaded ASM/SnakeYAML) |
 | `collector` | Second plugin: JSONL exporter (self-contained) |
-| `triage` | Decision layer: heuristic / LLM judgement of exploitability + false-positive + remediation |
+| `triage` | Decision layer over `ai`: heuristic / LLM judgement of exploitability + false-positive + remediation |
 | `modules` | The vulnerable demo application |
 
 ## Requirements

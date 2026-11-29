@@ -1,21 +1,30 @@
 package com.github.java.sec.openiast.triage;
 
+import com.github.java.sec.openiast.ai.decision.Decision;
+import com.github.java.sec.openiast.ai.decision.SignalRuleEngine;
+import com.github.java.sec.openiast.ai.decision.Subject;
+import com.github.java.sec.openiast.ai.decision.Verdict;
 import com.github.java.sec.openiast.common.TriageRequest;
 import com.github.java.sec.openiast.common.TriageResult;
 import java.util.ArrayList;
 import java.util.List;
 
 /**
- * A deterministic, offline decision model. It scores a finding on the signals an experienced
- * reviewer uses, keyed by sink kind: does the value carry that sink's typical payload, is it a
- * plain number/identifier the sink cannot be driven by, does the attacker control the whole value,
- * how strong is the source. No network, no training corpus — reproducible and auditable, which is
- * the JEV "discriminator" idea reduced to rules over a taint flow.
+ * The IAST-domain adapter over the generic {@link SignalRuleEngine} in the AI module. It supplies
+ * the vulnerability-specific signal rules (exploit payload per sink kind, harmless-scalar penalty,
+ * slice coverage, source strength) and the remediation text; the scoring-and-verdict logic is the
+ * generic engine's.
  *
- * <p>The output is a {@link TriageResult}: verdict, confidence, the signals that fired (rationale),
- * and the standard remediation for that vulnerability class.
+ * <p>This is where the AI foundation becomes IAST knowledge: the AI module knows "a subject scored
+ * on signals", this knows "a SQL finding whose value is `' OR 1=1` is exploitable".
  */
 public final class HeuristicTriageModel implements TriageModel {
+
+  private final SignalRuleEngine engine;
+
+  public HeuristicTriageModel() {
+    this.engine = new SignalRuleEngine("heuristic", 0.50, 0.75, 0.45, rules());
+  }
 
   @Override
   public String name() {
@@ -29,69 +38,108 @@ public final class HeuristicTriageModel implements TriageModel {
 
   @Override
   public TriageResult evaluate(TriageRequest request) {
-    List<String> signals = new ArrayList<String>();
-    double score = baseScore(request.getKind(), signals);
-
-    String sink = request.getSinkKind() == null ? "" : request.getSinkKind();
-
-    // 1. Does the value carry the sink's typical payload?
-    boolean idor = request.getKind() == com.github.java.sec.openiast.common.RuleKind.IDOR;
-    if (idor) {
-      // An IDOR's id is expected to be a scalar; the value shape is irrelevant to the judgement
-      // (the missing authorization check is what makes it a bug). Keep the base confidence.
-    } else if (Payload.matches(sink, request.getArgument())) {
-      score += 0.35;
-      signals.add("value carries a " + sink + " payload");
-    } else if (Payload.isHarmlessScalar(request.getArgument())) {
-      score -= 0.30;
-      signals.add("value is a plain scalar, unlikely to drive this sink");
-    }
-
-    // 2. Does the attacker control the whole value?
-    if (request.sliceCoversWholeValue()) {
-      score += 0.10;
-      signals.add("taint covers the whole value");
-    } else {
-      signals.add("taint covers only a slice of the value");
-    }
-
-    // 3. Source strength: a request parameter/header is attacker data; a header like Host is noise.
-    String source = request.getSource() == null ? "" : request.getSource();
-    if (source.startsWith("http.parameter:") || source.startsWith("http.cookie:")) {
-      score += 0.10;
-      signals.add("source is direct request input");
-    } else if (source.startsWith("http.header:")) {
-      score += 0.02;
-      signals.add("source is a request header");
-    }
-
-    // 4. IDOR rests on the missing check, not on the value shape; keep its base confidence.
-    TriageResult.Verdict verdict;
-    if (score >= 0.75) {
-      verdict = TriageResult.Verdict.CONFIRMED;
-    } else if (score >= 0.45) {
-      verdict = TriageResult.Verdict.SUSPICIOUS;
-    } else {
-      verdict = TriageResult.Verdict.FALSE_POSITIVE;
-    }
-    boolean exploitable = verdict != TriageResult.Verdict.FALSE_POSITIVE;
+    Decision d = engine.evaluate(toSubject(request));
     return new TriageResult(
         request.getRuleId(),
-        verdict,
-        score,
-        exploitable,
-        String.join("; ", signals),
-        Remediation.forSink(sink),
+        toVerdict(d.getVerdict()),
+        d.getConfidence(),
+        d.isActionable(),
+        d.getRationale(),
+        Remediation.forSink(request.getSinkKind()),
         name());
   }
 
-  private static double baseScore(com.github.java.sec.openiast.common.RuleKind kind, List<String> signals) {
-    if (kind == com.github.java.sec.openiast.common.RuleKind.IDOR) {
-      // An un-sanitised request id reaching an object access is a strong IDOR by construction.
-      signals.add("request id reached an object access without an authorization check");
-      return 0.80;
+  /** IAST finding -> generic subject for the AI engine. */
+  private static Subject toSubject(TriageRequest r) {
+    java.util.Map<String, Object> signals = new java.util.LinkedHashMap<String, Object>();
+    signals.put("kind", r.getKind() == null ? "" : r.getKind().name());
+    signals.put("wholeValue", r.sliceCoversWholeValue());
+    signals.put("source", r.getSource());
+    return Subject.builder()
+        .id(r.getRuleId())
+        .category(r.getSinkKind())
+        .description(r.getDescription())
+        .payload(r.getArgument())
+        .signals(signals)
+        .build();
+  }
+
+  private static TriageResult.Verdict toVerdict(Verdict v) {
+    switch (v) {
+      case CONFIRMED: return TriageResult.Verdict.CONFIRMED;
+      case SUSPICIOUS: return TriageResult.Verdict.SUSPICIOUS;
+      default: return TriageResult.Verdict.FALSE_POSITIVE;
     }
-    // A tainted value reaching a sink is a plausible injection before content is considered.
-    return 0.50;
+  }
+
+  /** The IAST signal rules, expressed against a generic subject. */
+  private static List<SignalRuleEngine.SignalRule> rules() {
+    List<SignalRuleEngine.SignalRule> rules = new ArrayList<SignalRuleEngine.SignalRule>();
+
+    // IDOR: an un-sanitised request id at an object access is strong by construction.
+    rules.add(new SimpleRule() {
+      @Override public double weight(Subject s) { return isIdor(s) ? 0.30 : 0.0; }
+      @Override public String reason(Subject s) {
+        return isIdor(s) ? "request id reached an object access without an authorization check" : null;
+      }
+    });
+
+    // Exploit payload in the value.
+    rules.add(new SimpleRule() {
+      @Override public double weight(Subject s) {
+        return (!isIdor(s) && Payload.matches(s.getCategory(), s.getPayload())) ? 0.35 : 0.0;
+      }
+      @Override public String reason(Subject s) {
+        return (!isIdor(s) && Payload.matches(s.getCategory(), s.getPayload()))
+            ? "value carries a " + s.getCategory() + " payload" : null;
+      }
+    });
+
+    // Harmless scalar penalty (not for IDOR: an id is expected to be a scalar).
+    rules.add(new SimpleRule() {
+      @Override public double weight(Subject s) {
+        return (!isIdor(s) && Payload.isHarmlessScalar(s.getPayload())) ? -0.30 : 0.0;
+      }
+      @Override public String reason(Subject s) {
+        return (!isIdor(s) && Payload.isHarmlessScalar(s.getPayload()))
+            ? "value is a plain scalar, unlikely to drive this sink" : null;
+      }
+    });
+
+    // Slice coverage.
+    rules.add(new SimpleRule() {
+      @Override public double weight(Subject s) {
+        return Boolean.TRUE.equals(s.getSignals().get("wholeValue")) ? 0.10 : 0.0;
+      }
+      @Override public String reason(Subject s) {
+        return Boolean.TRUE.equals(s.getSignals().get("wholeValue"))
+            ? "taint covers the whole value" : null;
+      }
+    });
+
+    // Source strength.
+    rules.add(new SimpleRule() {
+      @Override public double weight(Subject s) {
+        String src = String.valueOf(s.getSignals().get("source"));
+        if (src.startsWith("http.parameter:") || src.startsWith("http.cookie:")) return 0.10;
+        if (src.startsWith("http.header:")) return 0.02;
+        return 0.0;
+      }
+      @Override public String reason(Subject s) {
+        String src = String.valueOf(s.getSignals().get("source"));
+        if (src.startsWith("http.parameter:") || src.startsWith("http.cookie:")) return "source is direct request input";
+        if (src.startsWith("http.header:")) return "source is a request header";
+        return null;
+      }
+    });
+    return rules;
+  }
+
+  private static boolean isIdor(Subject s) {
+    return "IDOR".equals(String.valueOf(s.getSignals().get("kind")));
+  }
+
+  /** A no-penalty default so a rule can be written without repeating reason/weight boilerplate. */
+  private abstract static class SimpleRule implements SignalRuleEngine.SignalRule {
   }
 }

@@ -27,6 +27,8 @@
         <!-- compiled against weaver-girl-api only; no engine dependency -->
         <module>common</module>
         <module>iast-api</module>
+        <!-- the generic AI foundation: LLM client + JEV-style decision engine -->
+        <module>ai</module>
         <!-- IDOR engine: identity-resource correlation, orthogonal to taint propagation -->
         <module>idor</module>
         <module>core</module>

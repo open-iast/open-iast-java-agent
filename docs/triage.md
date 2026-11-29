@@ -23,6 +23,11 @@
 
 两者用一个 SPI `TriageModel` 统一，可切换、可组合（LLM 不可用时回退启发式）。
 
+> 打分机制、LLM 传输、JSON 信封、兜底顺序**不在本模块**，而在通用底座
+> [`ai`](ai.md)（`SignalRuleEngine` / `LlmDecisionEngine` / `DecisionPipeline` / `LlmClient`）。
+> `triage` 只写"IAST 信号规则 + IAST 提示词"，把 finding 映射成通用 subject。下一个 AI 能力
+> 也复用它。
+
 ## 二、架构（保持"产品层"边界）
 
 ```
@@ -60,7 +65,8 @@ public interface TriageModel {
 
 ## 四、启发式决策模型（`HeuristicTriageModel`）
 
-确定性、离线、可审计。它按"漏洞类型 × 值内容 × 源类型 × 切片"打分：
+它是 `ai` 模块 `SignalRuleEngine` 的 IAST 适配器：引擎负责打分/阈值/结论，本模块提供"IAST
+信号规则"。规则按"漏洞类型 × 值内容 × 源类型 × 切片"打分：
 
 | 信号 | 举例 | 影响 |
 | --- | --- | --- |
@@ -74,6 +80,8 @@ public interface TriageModel {
 （按漏洞类型的标准修复：参数化查询、输出编码、命令白名单、`new File(canonical)` 校验…）。
 
 ## 五、大模型研判（`LlmTriageModel`）
+
+它是 `ai` 模块 `LlmDecisionEngine` 的 IAST 适配器：传输和解析在 `ai`，本模块给 IAST 提示词。
 
 - **协议**：OpenAI 兼容的 `POST /chat/completions`（Java 8 `HttpURLConnection`，不引入新依赖）。
 - **配置**（`plugins.open-iast-triage.*` 或 `-Dweavergirl.plugin.open-iast-triage.*`）：
