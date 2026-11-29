@@ -40,6 +40,15 @@ weaver-girl 把插件装进独立 `PluginClassLoader`、把 `TaintBridge`/`Taint
    （`plugin.exports` + `PluginServices`），或者干脆各自携带所需数据。
    织入进应用类的字节码只能调 `Taint`（bootstrap/父加载器可见），**不能调产品自己的类**。
 
+## 二·五、与参考实现 DongTai 的关系（2026-11-29 审计）
+
+HXSecurity 的 `DongTai-agent-java` 是同目标 IAST，但**自建切面引擎**（自写
+`IastClassFileTransformer`、`SpyDispatcherImpl`、`PluginRegister`）——正是本仓库禁止的做法。
+它的**产品层**值得对标并借鉴模型（不是代码）：`policy` 的 `SourceNode/SinkNode/PropagatorNode/
+ValidatorNode`、`TaintPosition`（`O`/`R`/`P<n>`）、`VulnType`（22 种，17 种 tracked）。
+我们已经落地了 `TaintPosition` 与对齐的 sink catalogue；其余 gap 见
+`docs/capability-audit.md`。**审计任何"新切面"时先问：DongTai 是自建还是用它的底座？我们只学它的产品层模型，绝不学它自建引擎。**
+
 ## 三、规则是数据，不是拦截器代码
 
 新的源/汇/净化能力优先写成 `config/*.yml` 里的一条规则（`rules.md` 有全部字段），让
