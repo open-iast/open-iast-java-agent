@@ -105,6 +105,25 @@ The sink labels the product understands out of the box (catalogue defaults):
 A `sinks:` entry also registers itself in the catalogue, so its `ruleId`/`severity` apply to
 findings it raises.
 
+### Tag rules (`tags` / `untags`)
+
+Taken from DongTai's `TAINT_TAG_CHECKS`: a sink fires only when the value carries every
+**required** tag and none of the **exempt** tags. A raw request value is implicitly
+`untrusted` (the base's taint is that signal); a sanitiser adds an encoding tag, and an
+encoding in the sink's `untags` set exempts the value.
+
+```yaml
+sinks:
+  - id: xss
+    ...
+    tags: [untrusted]
+    untags: [html-encoded, xss-encoded, url-encoded]
+```
+
+A rule that declares no `tags`/`untags` uses the built-in table for its `sinkKind` (see
+`VulnTagTable.defaults()` and the sink table above). Override it only to narrow or widen a
+specific rule.
+
 ## Sanitisers
 
 ```yaml
@@ -112,10 +131,26 @@ sanitizers:
   - id: html-escape
     className: com.example.web.Encoder
     methodName: escapeHtml
+    tag: html-encoded        # optional; omit for a plain untaint
 ```
 
-The interceptor clears the return value's taint marks. A request whose only path to the sink
-goes through the sanitiser produces no finding.
+- With `tag:`, the interceptor **stamps** that encoding on the sanitiser's return value. The
+  value stays tainted, so a SQL sink still sees it — but the XSS sink, whose `untags` include
+  `html-encoded`, exempts it. This is the "safe for one sink, dangerous for another" behaviour
+  a plain untaint cannot express.
+- Without `tag:`, the interceptor **clears** the return value's taint (the base's behaviour):
+  every downstream sink sees a clean value.
+
+### Statement checkers (`sinkKind`)
+
+Some sink kinds also run a value-level check on top of taint and tags (`SinkChecker`), the
+product's copy of DongTai's `SinkSourceChecker`:
+
+| sinkKind | extra check |
+| --- | --- |
+| `path-traversal`, `file-write` | the tainted slice reaches the end of the path (attacker controls the suffix) |
+| `ssrf` | the URL's host is inside a tainted slice (attacker picks where to connect) |
+| `redirect` | the target is an absolute or scheme-relative URL (`http://`, `//`) |
 
 ## Grader
 

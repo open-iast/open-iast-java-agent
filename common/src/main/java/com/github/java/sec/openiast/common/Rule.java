@@ -28,6 +28,9 @@ public final class Rule {
   private final boolean sensor;
   private final boolean enabled;
   private final java.util.List<TaintPosition> positions;
+  private final java.util.List<TaintTag> tags;
+  private final java.util.List<TaintTag> untags;
+  private final String tag; // for a sanitiser: the encoding tag it proves
 
   Rule(Builder builder) {
     this.id = builder.id;
@@ -43,6 +46,28 @@ public final class Rule {
     this.sensor = builder.sensor;
     this.enabled = builder.enabled;
     this.positions = positionsOf(builder);
+    this.tags = builder.tags == null
+        ? java.util.Collections.<TaintTag>emptyList()
+        : java.util.Collections.unmodifiableList(new java.util.ArrayList<TaintTag>(builder.tags));
+    this.untags = builder.untags == null
+        ? java.util.Collections.<TaintTag>emptyList()
+        : java.util.Collections.unmodifiableList(new java.util.ArrayList<TaintTag>(builder.untags));
+    this.tag = builder.tag;
+  }
+
+  /** Tags a value must carry for this sink to fire (the vuln type's required tags). */
+  public java.util.List<TaintTag> getTags() {
+    return tags;
+  }
+
+  /** Tags that exempt a value from this sink (the vuln type's disallowed tags). */
+  public java.util.List<TaintTag> getUntags() {
+    return untags;
+  }
+
+  /** For a sanitiser: the encoding tag it proves (e.g. {@code html-encoded}), or null. */
+  public String getTag() {
+    return tag;
   }
 
   /**
@@ -182,6 +207,9 @@ public final class Rule {
     private boolean sensor;
     private boolean enabled = true;
     private java.util.List<TaintPosition> positions;
+    private java.util.List<TaintTag> tags;
+    private java.util.List<TaintTag> untags;
+    private String tag;
 
     public Builder id(String id) {
       this.id = id;
@@ -250,6 +278,21 @@ public final class Rule {
 
     public Builder enabled(boolean enabled) {
       this.enabled = enabled;
+      return this;
+    }
+
+    public Builder tags(java.util.List<TaintTag> tags) {
+      this.tags = tags;
+      return this;
+    }
+
+    public Builder untags(java.util.List<TaintTag> untags) {
+      this.untags = untags;
+      return this;
+    }
+
+    public Builder tag(String tag) {
+      this.tag = tag;
       return this;
     }
 

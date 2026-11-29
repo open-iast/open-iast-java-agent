@@ -7,20 +7,26 @@ sinks:
   # XSS: the demo's own response writer. `positions` names the exact call slots to check:
   # P1 is the second parameter (the text). O would be the receiver, P0 the first parameter.
   # The older `arguments: [1]` form means the same thing; positions is the precise spelling.
+  # No `sensor` here: the registry interceptor runs after write() and sees the value with its
+  # encoding tag, so the sanitiser's html-encoded tag can exempt it. (The sensor path weaves a
+  # bare Taint.sink call into the app loader, which cannot see the product's tag store.)
   - id: xss
     className: com.example.openiast.demo.ResponseWriterBean
     methodName: write
     sinkKind: xss
     severity: HIGH
     positions: [P1]
-    sensor: true
     description: "Attacker text written to the response unchanged (reflected XSS)."
 
 sanitizers:
-  # A correctly encoded value is safe: the rule registers TaintSanitizerInterceptor on it.
+  # A correctly encoded value is safe for the XSS sink: the `tag` names the encoding this
+  # sanitiser proves, so the sink's tag check exempts it (html-encoded is in xss's disallowed
+  # set) without clearing taint that would still matter to a SQL sink. Without a `tag`, the
+  # sanitiser would simply clear the source (the base's behaviour).
   - id: html-escape
     className: com.example.openiast.demo.Encoder
     methodName: escapeHtml
+    tag: html-encoded
 
 grader:
   # Override the base's default grading for its own sinks; anything not listed keeps the built-in

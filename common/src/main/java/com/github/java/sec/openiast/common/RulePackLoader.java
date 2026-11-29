@@ -229,6 +229,8 @@ public final class RulePackLoader {
         .description(str(map.get("description"), null))
         .arguments(parseArguments(map))
         .positions(parsePositions(map))
+        .tags(parseTags(map.get("tags")))
+        .untags(parseTags(map.get("untags")))
         .sensor("true".equalsIgnoreCase(str(map.get("sensor"), "false")))
         .build();
   }
@@ -243,7 +245,24 @@ public final class RulePackLoader {
         .kind(RuleKind.SANITIZER)
         .matcher(parseMatcher(map))
         .description(str(map.get("description"), null))
+        .tag(str(map.get("tag"), null))
         .build();
+  }
+
+  /** Parses a {@code tags:}/{@code untags:} list of tag keys; unknown keys are skipped. */
+  private static List<TaintTag> parseTags(Object raw) {
+    List<TaintTag> out = new ArrayList<TaintTag>();
+    if (raw instanceof List) {
+      for (Object item : (List<Object>) raw) {
+        if (item != null) {
+          TaintTag tag = TaintTag.parse(String.valueOf(item));
+          if (tag != null) {
+            out.add(tag);
+          }
+        }
+      }
+    }
+    return out;
   }
 
   private static RuleMatcher parseMatcher(Map<String, Object> map) {

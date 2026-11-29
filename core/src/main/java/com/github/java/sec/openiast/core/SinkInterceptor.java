@@ -32,6 +32,8 @@ final class SinkInterceptor implements Interceptor {
   private final java.util.List<TaintPosition> positions; // empty means every argument
   private final SinkCatalog catalogue;
   private final FindingReporter reporter;
+  private final com.github.java.sec.openiast.common.TaintTag[] tags;
+  private final com.github.java.sec.openiast.common.TaintTag[] untags;
 
   SinkInterceptor(
       String ruleId,
@@ -39,11 +41,28 @@ final class SinkInterceptor implements Interceptor {
       java.util.List<TaintPosition> positions,
       SinkCatalog catalogue,
       FindingReporter reporter) {
+    this(ruleId, sinkKind, positions, catalogue, reporter, null, null);
+  }
+
+  SinkInterceptor(
+      String ruleId,
+      String sinkKind,
+      java.util.List<TaintPosition> positions,
+      SinkCatalog catalogue,
+      FindingReporter reporter,
+      java.util.List<com.github.java.sec.openiast.common.TaintTag> tags,
+      java.util.List<com.github.java.sec.openiast.common.TaintTag> untags) {
     this.ruleId = ruleId;
     this.sinkKind = sinkKind;
     this.positions = positions == null ? java.util.Collections.<TaintPosition>emptyList() : positions;
     this.catalogue = catalogue;
     this.reporter = reporter;
+    this.tags = tags == null
+        ? null
+        : tags.toArray(new com.github.java.sec.openiast.common.TaintTag[0]);
+    this.untags = untags == null
+        ? null
+        : untags.toArray(new com.github.java.sec.openiast.common.TaintTag[0]);
   }
 
   @Override
@@ -56,14 +75,14 @@ final class SinkInterceptor implements Interceptor {
   }
 
   private void reportIfTainted(MethodInvocation inv) {
-    Object tainted = firstTaintedPosition(inv);
+    Object tainted = firstExploitablePosition(inv);
     if (tainted != null) {
       report(tainted, inv);
     }
   }
 
-  /** The value at the first named position that carries taint, or null. */
-  private Object firstTaintedPosition(MethodInvocation inv) {
+  /** The value at the first named position that is tainted AND passes the tag and content checks. */
+  private Object firstExploitablePosition(MethodInvocation inv) {
     if (positions.isEmpty()) {
       // Every argument: the default sink shape.
       Object[] arguments = inv.getArguments();
@@ -71,7 +90,7 @@ final class SinkInterceptor implements Interceptor {
         return null;
       }
       for (Object argument : arguments) {
-        if (Taint.isTainted(argument)) {
+        if (isExploitable(argument)) {
           return argument;
         }
       }
@@ -79,11 +98,69 @@ final class SinkInterceptor implements Interceptor {
     }
     for (TaintPosition position : positions) {
       Object value = position.isObject() ? inv.getTarget() : argumentAt(inv, position);
-      if (Taint.isTainted(value)) {
+      if (isExploitable(value)) {
         return value;
       }
     }
     return null;
+  }
+
+  /**
+   * A value is exploitable at this sink when it is tainted, its tag set passes the rule's
+   * required/disallowed tags (or the vuln table's defaults), and any value-level content check
+   * for the sink kind agrees.
+   */
+  private boolean isExploitable(Object value) {
+    if (!Taint.isTainted(value)) {
+      return false;
+    }
+    if (!passesTags(value)) {
+      return false;
+    }
+    return SinkChecker.isExploitable(sinkKind, value);
+  }
+
+  private boolean passesTags(Object value) {
+    // The base's taint IS the "untrusted" signal: a value reaching here is already tainted, so the
+    // required UNTRUSTED tag is satisfied by that fact unless the value explicitly carries a
+    // disallowed encoding tag. This is why a raw parameter (no TaintTagStore entry) still fires,
+    // and an HTML-encoded one (stamped by a sanitiser) does not.
+    java.util.Set<com.github.java.sec.openiast.common.TaintTag> valueTags =
+        new java.util.HashSet<com.github.java.sec.openiast.common.TaintTag>(TaintTagStore.tagsOf(value));
+    valueTags.add(com.github.java.sec.openiast.common.TaintTag.UNTRUSTED);
+    // A rule can carry its own tags/untags; otherwise the sink kind's default tag check applies.
+    // An empty array means the rule declared none, so the table decides.
+    boolean ruleDeclaresTags =
+        (tags != null && tags.length > 0) || (untags != null && untags.length > 0);
+    java.util.List<com.github.java.sec.openiast.common.TaintTag> required;
+    java.util.List<com.github.java.sec.openiast.common.TaintTag> disallowed;
+    if (ruleDeclaresTags) {
+      required = tags == null
+          ? java.util.Collections.<com.github.java.sec.openiast.common.TaintTag>emptyList()
+          : java.util.Arrays.asList(tags);
+      disallowed = untags == null
+          ? java.util.Collections.<com.github.java.sec.openiast.common.TaintTag>emptyList()
+          : java.util.Arrays.asList(untags);
+    } else {
+      com.github.java.sec.openiast.common.VulnTagTable.TagCheck check =
+          VulnTagTableHolder.get().get(sinkKind);
+      if (check == null) {
+        return true; // no tag rule: taint alone decides
+      }
+      required = check.required();
+      disallowed = check.disallowed();
+    }
+    for (com.github.java.sec.openiast.common.TaintTag need : required) {
+      if (!valueTags.contains(need)) {
+        return false;
+      }
+    }
+    for (com.github.java.sec.openiast.common.TaintTag bad : disallowed) {
+      if (valueTags.contains(bad)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private static Object argumentAt(MethodInvocation inv, TaintPosition position) {
@@ -102,26 +179,10 @@ final class SinkInterceptor implements Interceptor {
     if (reporter == null) {
       return;
     }
-    java.util.List<TaintRange> ranges = Taint.ranges(taintedValue);
-    String source = ranges.isEmpty() ? null : ranges.get(0).getSource();
-    int length = taintedValue instanceof CharSequence ? ((CharSequence) taintedValue).length() : 0;
-    SinkEntry entry = catalogue.grade(sinkKind);
-    Finding finding =
-        Finding.builder()
-            .ruleId(entry != null ? entry.getRuleId() : ruleId)
-            .kind(RuleKind.SINK)
-            .severity(entry != null ? entry.getSeverity() : Severity.HIGH)
-            .sinkKind(sinkKind)
-            .source(source)
-            .argument(String.valueOf(taintedValue))
-            .slice(0, length)
-            .callSite(
-                inv.getTargetClass() == null ? null : inv.getTargetClass().getName(),
-                inv.getMethodName(),
-                -1)
-            .timestampMs(System.currentTimeMillis())
-            .description(entry == null ? null : entry.getDescription())
-            .build();
-    reporter.record(finding);
+    // One emit, one path: Taint.sink asks the base to check and emit. The base publisher notifies
+    // the grading listener (which fills the product store) and the collector's observer (which
+    // writes the JSONL), so a product sink and the base's own sinks report identically. Building a
+    // Finding here and also recording it would double-report.
+    Taint.sink(sinkKind, taintedValue);
   }
 }

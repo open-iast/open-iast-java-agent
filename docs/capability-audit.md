@@ -81,12 +81,27 @@ DongTai 是同目标的 Java IAST 参考实现。它的**架构与我们的约�
 | **动态检查器** | 无（全走通用 `Taint.sink`） | 路径穿越/SSRF/重定向需要"看值内容"的检查器（`..`、URL 主机、目标域名白名单） | 中 |
 | **策略文件格式** | 自有 YAML，节点类型 `source/sink/sanitizer` | 保持 YAML；但补 `positions`（有序 TaintPosition）、`tags`、`inherit` 字段以对齐能力 | 低 |
 
-## 五、本次要落地的完善
+## 五、已落地的完善
 
 1. **sink 位置模型升级**：`TaintPosition`（`R`/`O`/`P<n>`），sink 规则可声明有序位置集合；
-   `SinkInterceptor` 按位置判定，不再只有全参数布尔。
-2. **catalogue 补齐**：加 hql/xpath/xxe/jndi/nosql/smtp/el/reflection/file-write/redos，给默认 ruleId/severity。
-3. **YAML 支持 `positions` 字段**：`arguments: [1]` 保持兼容，新增 `positions: [R]` / `[P1, P2]` / `[O]`。
-4. 全程不碰底座切面：位置判定在 `SinkInterceptor` 里用底座 `Taint.ranges`/`isTainted`，织入仍只 `Taint.sink`。
+   `SinkInterceptor` 按位置判定，不再只有全参数布尔。（`common/TaintPosition`，YAML `positions:`）
+2. **catalogue 补齐**：加 hql/xpath/xxe/jndi/nosql/smtp/el/reflection/file-write/redos，
+   给默认 ruleId/severity。
+3. **DongTai 漏洞审查机制（`TAINT_TAG_CHECKS`）**：落地为 `TaintTag` + `VulnTagTable`
+   （每种漏洞类型 `[必需标签, 豁免标签]`）+ `TaintTagStore`（per-thread 值标签，随 taint scope
+   滚动清理）+ `TaggingSanitizerInterceptor`（净化器打编码标签而非清污点，实现"对 XSS 安全、
+   对 SQL 仍危险"）。sink 判定：污点 && 标签通过 && 值级检查通过 才报。
+4. **值级检查器（`SinkChecker`，DongTai `SinkSourceChecker` 的产品版）**：path-traversal/file-write
+   判"污点切片到达末尾"，ssrf 判"URL 主机在污点切片内"，redirect 判"绝对/协议相对 URL"。
+5. 全程不碰底座切面：位置/标签/值级判定都在 `SinkInterceptor` 里用底座 `Taint`/`Taint.ranges`；
+   织入（sensor）仍只前置 `Taint.sink`；产品 sink 统一走 `Taint.sink` 一条 emit 路径（底座
+   publisher + collector observer 各自消费，store 去重防双报）。
 
-（第二、三、四部分的具体改动见提交记录与 `docs/rules.md` 的同步更新。）
+### 仍未做（下一轮）
+
+- **传播器（propagator）显式规则**：入参→返回值/字段的多位置传播，目前只有 source 的
+  `fromArgument` 隐式一条。
+- **策略下发**：DongTai 从服务端 `HOOK_PROFILE` 拉策略；我们只读本地 YAML。可加 `fetchFromServer`。
+- **dispatch 入口**：Spring MVC / Dubbo / Feign 的入口由底座对应插件负责，产品不重复
+  （这是有意的边界，不是缺口）。
+- **normal 检查**（Cookie flags、弱随机、弱加密）：不走污点，是独立的一类检查，可后续加。

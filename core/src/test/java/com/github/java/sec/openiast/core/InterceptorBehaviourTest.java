@@ -29,6 +29,7 @@ class InterceptorBehaviourTest {
 
   private FindingReporter reporter;
   private FindingStore store;
+  private BaseFindingListener listener;
 
   @BeforeEach
   void open() {
@@ -41,10 +42,17 @@ class InterceptorBehaviourTest {
             com.github.java.sec.openiast.common.SourceCatalog.of(java.util.Collections
                 .<com.github.java.sec.openiast.common.SourceEntry>emptyList()),
             store);
+    // The interceptor reports through the base's Taint.sink; the listener grades the emit into the
+    // store, the same path the plugin uses at run time.
+    listener = BaseFindingListener.install(reporter);
   }
 
   @AfterEach
   void close() {
+    if (listener != null) {
+      BaseFindingListener.uninstall(listener);
+      listener = null;
+    }
     Taint.closeScope();
   }
 

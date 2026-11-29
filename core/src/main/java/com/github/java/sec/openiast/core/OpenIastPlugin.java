@@ -8,7 +8,6 @@ import com.github.cc11001100.weavergirl.api.plugin.PluginContext;
 import com.github.cc11001100.weavergirl.api.pointcut.Pointcut;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
 import com.github.cc11001100.weavergirl.api.taint.TaintFindings;
-import com.github.cc11001100.weavergirl.api.taint.TaintSanitizerInterceptor;
 import com.github.java.sec.openiast.api.OpenIAST;
 import com.github.java.sec.openiast.common.FindingStore;
 import com.github.java.sec.openiast.common.Rule;
@@ -68,6 +67,10 @@ public final class OpenIastPlugin extends AbstractPlugin {
 
     // Publish the product surface for other plugins: they call OpenIAST.tag / OpenIAST.sink.
     OpenIAST.installRules(rules, sinks);
+
+    // The tag table the sink interceptor consults: the defaults, merged with any rule-declared
+    // tags/untags are applied per rule in SinkInterceptor itself.
+    VulnTagTableHolder.set(com.github.java.sec.openiast.common.VulnTagTable.defaults());
 
     // Grade the base's own findings (SQL, command execution, and any product sink) by listening
     // on its publisher.
@@ -139,10 +142,21 @@ public final class OpenIastPlugin extends AbstractPlugin {
               name,
               pointcut,
               new SinkInterceptor(
-                  rule.getId(), sinkKindOf(rule), rule.getPositions(), sinks, reporter));
+                  rule.getId(),
+                  sinkKindOf(rule),
+                  rule.getPositions(),
+                  sinks,
+                  reporter,
+                  rule.getTags(),
+                  rule.getUntags()));
         }
       case SANITIZER:
-        return new InterceptorDefinition(name, pointcut, TaintSanitizerInterceptor.returnValue());
+        {
+          com.github.java.sec.openiast.common.TaintTag sanitizerTag =
+              com.github.java.sec.openiast.common.TaintTag.parse(rule.getTag());
+          return new InterceptorDefinition(
+              name, pointcut, new TaggingSanitizerInterceptor(sanitizerTag));
+        }
       default:
         return null;
     }
