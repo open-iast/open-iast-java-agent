@@ -8,6 +8,11 @@ plugins:
   open-iast:
     enabled: true
     rulesPath: DEMO_ROOT/config/demo-rules.yml
+    # The demo identifies a caller by a "uid" cookie (see /order). Report the weaker missing-check
+    # signal too, so /order with no authorizer is visible even before two identities collide.
+    idor:
+      identityCookie: uid
+      reportMissingCheck: true
   open-iast-collector:
     findingExportEnabled: true
     findingFile: DEMO_ROOT/target/open-iast-findings.jsonl

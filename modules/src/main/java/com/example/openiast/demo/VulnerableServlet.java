@@ -26,6 +26,12 @@ public final class VulnerableServlet extends HttpServlet {
     }
     response.setContentType("text/plain;charset=UTF-8");
     java.io.PrintWriter out = response.getWriter();
+    // The demo identifies a caller by a "uid" cookie so IDOR can correlate identity vs resource.
+    // A request may set it with ?uid=alice (stored as a cookie) or carry it from a prior request.
+    String uidParam = request.getParameter("uid");
+    if (uidParam != null && !uidParam.isEmpty()) {
+      response.addCookie(new javax.servlet.http.Cookie("uid", uidParam));
+    }
     try {
       if ("/search".equals(path)) {
         String q = request.getParameter("q");

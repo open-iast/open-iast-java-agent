@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.github.java.sec</groupId>
+        <artifactId>open-iast-java-agent</artifactId>
+        <version>1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>open-iast-idor</artifactId>
+    <packaging>jar</packaging>
+    <name>Open IAST - idor</name>
+    <description>The IDOR / object-level-authorization engine. IDOR is not a taint flow: it needs the
+        identity of the caller and the resource being touched, then a cross-request comparison. It
+        is a separate module because it is orthogonal to the taint-propagation core — no sources,
+        no sinks, no bytecode beyond the same method interception every interceptor uses.</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.github.java.sec</groupId>
+            <artifactId>common</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.github.cc11001100</groupId>
+            <artifactId>weaver-girl-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>

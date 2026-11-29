@@ -29,6 +29,11 @@
             <artifactId>common</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <dependency>
+            <groupId>com.github.java.sec</groupId>
+            <artifactId>open-iast-idor</artifactId>
+            <version>${project.version}</version>
+        </dependency>
         <!-- the contract only; the agent jar supplies it at runtime -->
         <dependency>
             <groupId>io.github.cc11001100</groupId>

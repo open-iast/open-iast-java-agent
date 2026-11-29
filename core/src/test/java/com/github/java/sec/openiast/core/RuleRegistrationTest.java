@@ -67,13 +67,15 @@ class RuleRegistrationTest {
     assertEquals(0, ruleDefinitions(registry));
   }
 
-  /** Definitions that came from a rule (not the always-on cross-service capability hooks). */
+  /** Definitions that came from a rule (not the always-on capability hooks). */
   private int ruleDefinitions(RecordingRegistry registry) {
     int count = 0;
     for (InterceptorDefinition definition : registry.definitions) {
       String name = definition.getName();
       if (!name.equals("open-iast-cross-service")
-          && !name.equals("open-iast-cross-service-jakarta")) {
+          && !name.equals("open-iast-cross-service-jakarta")
+          && !name.equals("open-iast-idor-entry-javax")
+          && !name.equals("open-iast-idor-entry-jakarta")) {
         count++;
       }
     }

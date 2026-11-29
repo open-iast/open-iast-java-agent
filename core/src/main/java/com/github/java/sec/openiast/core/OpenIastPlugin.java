@@ -47,6 +47,7 @@ public final class OpenIastPlugin extends AbstractPlugin {
   private volatile FindingReporter reporter;
   private final FindingStore store = new FindingStore();
   private BaseFindingListener listener;
+  private com.github.java.sec.openiast.idor.IdorEngine idorEngine;
   private com.github.cc11001100.weavergirl.api.plugin.InstrumentationHandle.Retransformation
       sensorRegistration;
   private PluginContext context;
@@ -64,7 +65,15 @@ public final class OpenIastPlugin extends AbstractPlugin {
     this.rules = FindingReporter.effectiveRules(loaded);
     this.sinks = FindingReporter.effectiveSinks(loaded);
     this.reporter = new FindingReporter(rules, sinks, loaded.getSources(), store);
-    IdorReporterHolder.set(reporter);
+
+    // The IDOR engine: identity-resource correlation, orthogonal to taint. Its findings go through
+    // the same emit path as everything else (the IdorReporter bridge below).
+    this.idorEngine =
+        new com.github.java.sec.openiast.idor.IdorEngine(
+            idorIdentityConfig(context),
+            idorReporter(reporter),
+            context.getConfigBoolean("idor.reportMissingCheck", false))
+            .start();
 
     // Publish the product surface for other plugins: they call OpenIAST.tag / OpenIAST.sink.
     OpenIAST.installRules(rules, sinks);
@@ -103,7 +112,98 @@ public final class OpenIastPlugin extends AbstractPlugin {
     }
     registerRules(registry);
     registerCrossService(registry);
+    registerIdorRequestEntry(registry);
     installSensorTransformer();
+  }
+
+  /**
+   * The IDOR identity hook: on each servlet request entry it resolves the caller's identity and
+   * resets the per-request IDOR context (a pooled worker must not carry the previous request's
+   * identity or authorization flag). Same point as the cross-service hook; it only reads headers
+   * and cookies, so it is cheap.
+   */
+  private void registerIdorRequestEntry(InterceptorRegistry registry) {
+    if (idorEngine == null) {
+      return;
+    }
+    for (String servlet : new String[] {"javax.servlet.http.HttpServlet", "jakarta.servlet.http.HttpServlet"}) {
+      registry.register(
+          new InterceptorDefinition(
+              NAME + "-idor-entry-" + servlet.split("\\.")[0],
+              new Pointcut(
+                  com.github.cc11001100.weavergirl.api.matcher.ClassMatcher.bySuperClass(servlet),
+                  com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.byName("service")),
+              new com.github.java.sec.openiast.idor.RequestEntryInterceptor(idorEngine.config()),
+              /* priority */ 21));
+    }
+  }
+
+  /** The IDOR identity configuration, read from the plugin config with sensible defaults. */
+  private static com.github.java.sec.openiast.idor.IdentityResolver.Config idorIdentityConfig(
+      PluginContext context) {
+    return new com.github.java.sec.openiast.idor.IdentityResolver.Config()
+        .setCookieName(context.getConfig("idor.identityCookie", "JSESSIONID"))
+        .setHeaderName(context.getConfig("idor.identityHeader", "X-User-Id"))
+        .setAttributeName(context.getConfig("idor.identityAttribute", "openiast.user-id"))
+        .useAuthorization(context.getConfigBoolean("idor.identityAuthorization", true));
+  }
+
+  /** The IDOR reporter bridge: forwards each IDOR finding to the product's one emit path. */
+  private static com.github.java.sec.openiast.idor.IdorReporter idorReporter(
+      final FindingReporter reporter) {
+    return new com.github.java.sec.openiast.idor.IdorReporter() {
+      @Override
+      public void report(
+          String ruleId, String kind, String resourceKey, String identity, String otherIdentity,
+          String className, String methodName) {
+        // IDOR is not a taint flow, so there is no tainted value to hand the base sink. To land on
+        // the same emit path every other finding uses (the collector's TaintBridge observer), tag
+        // the resource key with a synthetic IDOR label and emit it — the collector then writes it,
+        // and the core reporter grades the same emit into the store.
+        if (isActiveScope()) {
+          // resourceKey is built by concatenating the (already tainted) id, so the base's string
+          // engine has copied http.parameter:id onto it. Drop that inherited taint first, so only
+          // the IDOR label travels and the finding reports one source, not the id's.
+          com.github.cc11001100.weavergirl.api.taint.Taint.untaint(resourceKey);
+          com.github.cc11001100.weavergirl.api.taint.Taint.tag(resourceKey, "idor:" + kind);
+          com.github.cc11001100.weavergirl.api.taint.Taint.sink("idor", resourceKey);
+        } else {
+          // No scope (a scheduled job or a unit test): record straight into the store.
+          recordIdor(reporter, ruleId, kind, resourceKey, identity, otherIdentity, className, methodName);
+        }
+      }
+    };
+  }
+
+  private static boolean isActiveScope() {
+    try {
+      return com.github.cc11001100.weavergirl.api.taint.Taint.hasScope();
+    } catch (Throwable ignored) {
+      return false;
+    }
+  }
+
+  private static void recordIdor(
+      FindingReporter reporter, String ruleId, String kind, String resourceKey,
+      String identity, String otherIdentity, String className, String methodName) {
+    reporter.record(
+        com.github.java.sec.openiast.common.Finding.builder()
+            .ruleId(ruleId)
+            .kind(com.github.java.sec.openiast.common.RuleKind.IDOR)
+            .severity(
+                "cross-identity".equals(kind)
+                    ? com.github.java.sec.openiast.common.Severity.HIGH
+                    : com.github.java.sec.openiast.common.Severity.MEDIUM)
+            .sinkKind("idor")
+            .source(identity == null ? "anonymous" : identity)
+            .argument(resourceKey)
+            .callSite(className, methodName, -1)
+            .description(
+                "cross-identity".equals(kind)
+                    ? "resource " + resourceKey + " also accessed by " + otherIdentity
+                    : "object reached by id with no authorization check")
+            .timestampMs(System.currentTimeMillis())
+            .build());
   }
 
   /**
@@ -206,14 +306,22 @@ public final class OpenIastPlugin extends AbstractPlugin {
         }
       case IDOR:
         {
-          if (!rule.getMatcher().hasMethod()) {
+          if (!rule.getMatcher().hasMethod() || idorEngine == null) {
             return null; // an object access the rule does not name is not one we can judge
           }
           return new InterceptorDefinition(
-              name, pointcut, new IdorInterceptor.Check(rule.getId(), rule.getPositions()));
+              name,
+              pointcut,
+              new com.github.java.sec.openiast.idor.ObjectAccessInterceptor(
+                  rule.getId(),
+                  rule.getPositions(),
+                  idorEngine.registry(),
+                  idorEngine.reporter(),
+                  idorEngine.reportMissingCheck()));
         }
       case AUTHORIZER:
-        return new InterceptorDefinition(name, pointcut, new IdorInterceptor.Authorizer());
+        return new InterceptorDefinition(
+            name, pointcut, new com.github.java.sec.openiast.idor.AuthorizerInterceptor());
       default:
         return null;
     }
@@ -286,7 +394,10 @@ public final class OpenIastPlugin extends AbstractPlugin {
   @Override
   public void destroy() {
     OpenIAST.deactivate();
-    IdorReporterHolder.set(null);
+    if (idorEngine != null) {
+      idorEngine.stop();
+      idorEngine = null;
+    }
     if (listener != null) {
       BaseFindingListener.uninstall(listener);
       listener = null;

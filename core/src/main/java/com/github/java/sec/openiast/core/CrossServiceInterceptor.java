@@ -28,9 +28,6 @@ final class CrossServiceInterceptor implements Interceptor {
       return;
     }
     try {
-      // A servlet entry is one call per request: reset the IDOR authorization flag so a pooled
-      // worker does not carry an authorization from the previous request.
-      IdorGuard.rollIfNewRequest(true);
       CrossServiceTaint.inbound(request);
     } catch (Throwable ignored) {
       // best-effort; never fail the request

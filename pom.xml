@@ -27,6 +27,8 @@
         <!-- compiled against weaver-girl-api only; no engine dependency -->
         <module>common</module>
         <module>iast-api</module>
+        <!-- IDOR engine: identity-resource correlation, orthogonal to taint propagation -->
+        <module>idor</module>
         <module>core</module>
         <!-- the single WeaverPlugin jar that ships in plugins/ next to the agent -->
         <module>agent</module>

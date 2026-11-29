@@ -47,13 +47,15 @@ authorizers:
     description: "Checks that the caller owns the requested order."
 
 idor:
-  # An object access by an id from the request. Fires only when no authorizer ran this request —
-  # /order has no check, /order-checked does.
+  # An object access by an id. Two signals: a cross-identity access (the strong one — a different
+  # identity already touched this resource in this process) is always reported; a "missing check"
+  # (no authorizer ran, identity unknown) is reported only because the demo enables
+  # idor.reportMissingCheck. The demo identifies a caller by a "uid" cookie.
   - id: order-access
     className: com.example.openiast.demo.OrderDao
     methodName: findById
     positions: [P0]
-    description: "An order is fetched by a request-supplied id with no ownership check."
+    description: "An order is fetched by a request-supplied id."
 
 grader:
   # Override the base's default grading for its own sinks; anything not listed keeps the built-in
