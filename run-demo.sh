@@ -40,6 +40,7 @@ cp "$BASE_PLUGINS"/weaver-girl-runtime-management-api-*.jar "$PLUGIN_DIR"/
 # The product: the core plugin and the collector.
 cp agent/target/open-iast-agent-*.jar "$PLUGIN_DIR"/
 cp collector/target/open-iast-collector-*.jar "$PLUGIN_DIR"/
+cp triage/target/open-iast-triage-*.jar "$PLUGIN_DIR"/
 
 echo "Resolving the demo's runtime dependencies..."
 mvn -q -o -pl modules dependency:copy-dependencies -DoutputDirectory=target/dependency -DincludeScope=runtime

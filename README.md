@@ -51,7 +51,8 @@ Each request produces a graded finding. Full deployment instructions:
 | Rule pack format (sources, sinks, sanitisers, positions, grader) | [docs/rules.md](docs/rules.md) |
 | Per-cut capability audit (every hook on Weaver-Girl) + DongTai gap analysis | [docs/capability-audit.md](docs/capability-audit.md) |
 | Taint propagation engine: layers, coverage, remaining gaps | [docs/taint-engine.md](docs/taint-engine.md) |
-| IDOR detection: model research and identity-resource design | [docs/idor.md](docs/idor.md) |
+| IDOR detection: taint semantics, value tracking, bench repo | [docs/idor.md](docs/idor.md) |
+| Triage: the decision layer over plain taint (heuristic + LLM) | [docs/triage.md](docs/triage.md) |
 
 ## Modules
 
@@ -63,6 +64,7 @@ Each request produces a graded finding. Full deployment instructions:
 | `core` | The `open-iast` WeaverPlugin: rules → interceptors, finding grading |
 | `agent` | The packaged plugin jar (SPI + shaded ASM/SnakeYAML) |
 | `collector` | Second plugin: JSONL exporter (self-contained) |
+| `triage` | Decision layer: heuristic / LLM judgement of exploitability + false-positive + remediation |
 | `modules` | The vulnerable demo application |
 
 ## Requirements

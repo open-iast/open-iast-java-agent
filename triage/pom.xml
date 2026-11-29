@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.github.java.sec</groupId>
+        <artifactId>open-iast-java-agent</artifactId>
+        <version>1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>open-iast-triage</artifactId>
+    <packaging>jar</packaging>
+    <name>Open IAST - triage</name>
+    <description>The decision layer above plain taint tracking: it judges each finding's
+        exploitability and false-positive likelihood, and suggests remediation. Ships a
+        deterministic heuristic model (the JEV-like discriminator reduced to signals over a taint
+        flow) and an LLM model (an OpenAI-compatible chat-completions judgement), with the
+        heuristic as the always-available floor. Self-contained: depends only on weaver-girl-api and
+        common, and consumes findings through the shared TaintBridge seam.</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.github.java.sec</groupId>
+            <artifactId>common</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>io.github.cc11001100</groupId>
+            <artifactId>weaver-girl-api</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <!-- Bundle `common` (the TriageRequest/TriageResult model) into this plugin jar. A
+                 drop-in plugin is loaded by its own child-first class loader and does NOT see the
+                 agent jar's shaded `common`, so referencing TriageRequest from onFinding threw
+                 NoClassDefFoundError. A plugin must carry the classes it needs; common is tiny and
+                 pure, and this loader's copy is used only inside this plugin. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-shade-plugin</artifactId>
+                <version>3.6.0</version>
+                <executions>
+                    <execution>
+                        <phase>package</phase>
+                        <goals>
+                            <goal>shade</goal>
+                        </goals>
+                        <configuration>
+                            <createDependencyReducedPom>false</createDependencyReducedPom>
+                            <artifactSet>
+                                <includes>
+                                    <include>com.github.java.sec:common</include>
+                                </includes>
+                            </artifactSet>
+                            <filters>
+                                <filter>
+                                    <artifact>*:*</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/*.SF</exclude>
+                                        <exclude>META-INF/*.DSA</exclude>
+                                        <exclude>META-INF/*.RSA</exclude>
+                                        <exclude>META-INF/MANIFEST.MF</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>

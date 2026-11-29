@@ -34,6 +34,8 @@
         <module>agent</module>
         <!-- optional exporters; loaded from plugins/ like agent -->
         <module>collector</module>
+        <!-- the decision layer: heuristic / LLM triage of findings (its own plugin jar) -->
+        <module>triage</module>
         <!-- runnable demonstration: vulnerable app + agent launch -->
         <module>modules</module>
     </modules>

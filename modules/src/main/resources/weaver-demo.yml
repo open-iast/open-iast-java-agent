@@ -16,3 +16,11 @@ plugins:
   open-iast-collector:
     findingExportEnabled: true
     findingFile: DEMO_ROOT/target/open-iast-findings.jsonl
+  # The decision layer above plain taint: judges each finding's exploitability and false-positive
+  # likelihood. Default mode is heuristic (offline, no key needed); set triage.mode=llm (or auto)
+  # plus triage.endpoint/apiKey to let a language model judge instead.
+  open-iast-triage:
+    triage:
+      enabled: true
+      mode: heuristic
+    triageFile: DEMO_ROOT/target/open-iast-triage.jsonl
