@@ -148,7 +148,10 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
           || className.startsWith("com.sun.")
           || className.startsWith("net.bytebuddy.")
           || className.startsWith("org.eclipse.jetty.")
-          || className.startsWith("org.h2.")) {
+          || className.startsWith("org.h2.")
+          // The base's own plugins sit between the application and the sink.
+          || className.startsWith("com.github.cc11001100.weavergirl.plugins.")
+          || className.startsWith("com.github.cc11001100.weavergirl.core.")) {
         continue;
       }
       return frame;

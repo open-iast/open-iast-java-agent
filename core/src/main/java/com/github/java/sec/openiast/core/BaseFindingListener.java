@@ -100,7 +100,12 @@ final class BaseFindingListener implements TaintBridge.SinkObserver {
         || className.startsWith("com.sun.")
         || className.startsWith("net.bytebuddy.")
         || className.startsWith("org.eclipse.jetty.")
-        || className.startsWith("org.h2.");
+        || className.startsWith("org.h2.")
+        // The base's own plugins sit between the application and the sink (the JDBC plugin's
+        // advice calls SqlExecutionSink). Skipping them here lets the finding point at the
+        // application frame instead of at the base's interceptor.
+        || className.startsWith("com.github.cc11001100.weavergirl.plugins.")
+        || className.startsWith("com.github.cc11001100.weavergirl.core.");
   }
 
   /** Registers this observer on the shared bridge; returns it so the plugin can remove it later. */

@@ -107,9 +107,10 @@ of the argument that is tainted, the application call site, and the trace/span i
 - `source` names where the attacker data entered (`http.parameter:q`, `http.header:x`,
   `http.cookie:sid`, `http.uri`, a product source label).
 - `argument` is the value that reached the sink; `start`/`end` mark the tainted slice inside it.
-- `className`/`methodName`/`line` are the application frame that reached the sink. For SQL the
-  engine's own advice sits between the application and the sink, so the frame is the JDBC
-  plugin; the argument's content and the trace id point back at the request.
+- `className`/`methodName`/`line` are the **application** frame that reached the sink. Frames
+  belonging to the JDK, the container and the Weaver-Girl base's own plugins are skipped, so
+  for SQL the location is the method that built the statement
+  (`Database.findUser:37`), not the JDBC plugin's internal advice.
 
 ## Switches
 
