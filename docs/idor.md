@@ -90,26 +90,36 @@ authorization"。自动化检测的抽象模型普遍是三种之一：
 **判定重构为 IAST 语义（核心）**：IDOR 本质就是污点流——**请求 taint 的 id 到达对象访问 sink
 时，中间有没有被"净化"（鉴权校验）**。所以：
 
-- `authorizers` 规则 → `AuthorizerInterceptor` 是**净化器**：它在校验方法里 `Taint.untaint(id 参数)`，
-  把这个 id 的污点清掉（和 base 的 sanitizer 同一语义）。
-- `idor` 规则 → `ObjectAccessInterceptor` 判定：**id 仍带请求污点（`http.*` 源）就是漏洞**
-  （`unsanitised-id`）；id 已被净化（无污点）则不报。
-- finding 的 source 就是 **`http.parameter:id`**——真实的污点入口，正是"taint 输入到 sink"的读法。
+- `authorizers` 规则 → `AuthorizerInterceptor` 是**净化器**：它在校验方法里 `Taint.untaint(id 参数)`
+  并清掉值追踪，把这个 id 的污点清掉（和 base 的 sanitizer 同一语义）。
+- `idor` 规则 → `ObjectAccessInterceptor` 判定：**id 仍带请求污点就是漏洞**（`unsanitised-id`）；
+  id 已被净化则不报。
+- finding 的 source 就是 **`http.parameter:id`**——真实的污点入口。
+
+**关键：按值追踪（`IdorValueTracker`）**。底座的污点挂在**对象身份**上：`Taint.tag(str,...)`
+只标记那个 String，`Integer.parseInt(str)` 产生的新 Integer 上 `Taint.sources` 为空。但真实应用
+几乎都会把请求 id 解析/转换（`parseInt`、`trim`、转 UUID）——对象身份断了，纯对象模型会**漏报**。
+所以引擎额外维护一个 per-request 的"值指纹"表（`id 的字符串形式 → 源标签`）：请求入口记录每个
+被 taint 的参数值，对象访问处按值比对。这样 `Integer.parseInt(rawId)` 到 DAO 也能被识别。
+净化器同时清掉值表，所以"解析后的 id"也会因鉴权而干净。
+
+这正是靶场 `open-iast-idor-bench` 的 `/order-parsed` 用例验证的：String 重载和 int 重载都报，
+`/order-owned`（先鉴权）都不报。
 
 模块组成：
 
 - `IdentityResolver`：从请求属性 / `X-User-Id` 头 / 会话 Cookie / `Authorization`（指纹）解析身份
-  （仅用于**可选的强信号**，非主判定）。
-- `RequestContext`：请求级身份，servlet 入口重置。
-- `ResourceRegistry`：有界 TTL 的 `resourceKey → 身份集合`，提供**可选**的 cross-identity 强信号
-  （同一个已被净化的 id，却被两个不同身份访问 → 鉴权逻辑仍有洞）。
-- `ObjectAccessInterceptor`（主判定=污点未净化；次判定=cross-identity）。
-- `AuthorizerInterceptor`（净化器：清 id 污点）。
+  （仅用于**可选的强信号** cross-identity，非主判定）。
+- `RequestContext`：请求级身份 + 值表种子，servlet 入口重置。
+- `IdorValueTracker`：per-request 值指纹（`id 字符串形式 → 源`），补对象身份断掉的转换场景。
+- `ResourceRegistry`：有界 TTL 的 `resourceKey → 身份集合`，提供**可选** cross-identity 强信号。
+- `ObjectAccessInterceptor`（主判定=污点未净化，对象+值双路；次=cross-identity）。
+- `AuthorizerInterceptor`（净化器：清 id 污点 + 清值表）。
 - `RequestEntryInterceptor`、`IdorEngine`、`IdorReporter` 接缝。
 
-实测（demo）：`/order?id=7`（请求 id 未净化）→ 报 `idor`，source=`http.parameter:id`；
-`/order-checked?id=7`（先调 `OwnershipGuard.checkOwner`，净化了 id）→ **不报**。这就是"看 taint
-输入有没有被净化就到了 sink"。
+实测（独立靶场 `~/github/open-iast-idor-bench`）：`/order?id=1` 报、`/order-parsed?id=1`（int
+转换）**也报**、`/order-owned`（鉴权通过合法访问或越权 403）**都不报**。这就是"看 taint 输入
+有没有被净化就到了 sink"。
 
 ## 六、局限（诚实记录）
 

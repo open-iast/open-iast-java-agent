@@ -53,6 +53,7 @@ public final class AuthorizerInterceptor implements Interceptor {
         for (Object argument : arguments) {
           if (argument instanceof CharSequence || argument instanceof Number) {
             Taint.untaint(argument);
+            IdorValueTracker.clearValue(argument);
           }
         }
         return;
@@ -64,6 +65,7 @@ public final class AuthorizerInterceptor implements Interceptor {
         int index = position.getParameterIndex();
         if (index >= 0 && index < arguments.length && arguments[index] != null) {
           Taint.untaint(arguments[index]);
+          IdorValueTracker.clearValue(arguments[index]);
         }
       }
     } catch (Throwable ignored) {

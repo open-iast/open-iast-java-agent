@@ -155,34 +155,25 @@ public final class OpenIastPlugin extends AbstractPlugin {
       public void report(
           String ruleId, String kind, String resourceKey, String identity, String otherIdentity,
           String className, String methodName) {
-        // IDOR is a taint flow judged here: resourceKey was built from the request id, so the base's
-        // string engine copied the id's source (http.parameter:id) onto it. Keep that source for
-        // the finding (it names the taint origin) but add the IDOR label and emit on the shared
-        // sink path the collector reads.
+        // For 'unsanitised-id' the `identity` argument carries the id's real request source
+        // (http.parameter:id) — the taint origin, exactly what IAST reports. For 'cross-identity'
+        // it carries the caller identity. Build the finding straight from these, then put it on the
+        // shared emit path the collector reads.
+        String source = identity;
+        if ("unsanitised-id".equals(kind) && (source == null || !source.startsWith("http."))) {
+          source = "idor:unsanitised-id";
+        }
         if (isActiveScope()) {
-          java.util.List<String> idSources =
-              new java.util.ArrayList<String>(com.github.cc11001100.weavergirl.api.taint.Taint.sources(resourceKey));
-          boolean hasRequestSource = false;
-          for (String s : idSources) {
-            if (s != null && s.startsWith("http.")) {
-              hasRequestSource = true;
-              break;
-            }
-          }
-          if (!hasRequestSource) {
-            // The id carried no request source (an identity-only cross-identity signal): emit on
-            // a synthetic IDOR label so the finding still says what it is.
-            com.github.cc11001100.weavergirl.api.taint.Taint.tag(resourceKey, "idor:" + kind);
-          }
-          // Emit on the shared sink path. When the id carried http.parameter:id, that is the one
-          // source the finding reports — the true taint origin, the IAST reading of the flow.
-          com.github.cc11001100.weavergirl.api.taint.Taint.sink("idor", resourceKey);
-          recordIdor(reporter, ruleId, kind, resourceKey, identity, otherIdentity, className, methodName,
-              idSources);
+          // Emit on the shared path: tag a synthetic carrying value with the source so the base's
+          // sink publishes exactly one finding, and the collector writes it. The resourceKey is
+          // built from the id, but for a parsed id it may carry no base taint, hence the explicit
+          // tag with the source we already resolved.
+          Object carrier = resourceKey;
+          com.github.cc11001100.weavergirl.api.taint.Taint.untaint(carrier);
+          com.github.cc11001100.weavergirl.api.taint.Taint.tag(carrier, source);
+          com.github.cc11001100.weavergirl.api.taint.Taint.sink("idor", carrier);
         } else {
-          // No scope (a scheduled job or a unit test): record straight into the store.
-          recordIdor(reporter, ruleId, kind, resourceKey, identity, otherIdentity, className, methodName,
-              java.util.Collections.<String>emptyList());
+          recordIdor(reporter, ruleId, kind, resourceKey, identity, otherIdentity, className, methodName);
         }
       }
     };
@@ -198,29 +189,15 @@ public final class OpenIastPlugin extends AbstractPlugin {
 
   private static void recordIdor(
       FindingReporter reporter, String ruleId, String kind, String resourceKey,
-      String identity, String otherIdentity, String className, String methodName,
-      java.util.List<String> idSources) {
-    // The source is the id's real taint origin (http.parameter:id ...) when known — this is the
-    // IAST reading: the tainted request input reached the sink. Falls back to the identity label
-    // for a purely identity-driven cross-identity finding.
-    String source = null;
-    for (String s : idSources) {
-      if (s != null && s.startsWith("http.")) {
-        source = s;
-        break;
-      }
-    }
-    if (source == null) {
-      source = identity == null ? "idor" : identity;
-    }
+      String identity, String otherIdentity, String className, String methodName) {
+    // For 'unsanitised-id' the `identity` argument is the id's real request source; for
+    // 'cross-identity' it is the caller identity. Either way it is the finding's source label.
+    String source = identity == null ? "idor" : identity;
     reporter.record(
         com.github.java.sec.openiast.common.Finding.builder()
             .ruleId(ruleId)
             .kind(com.github.java.sec.openiast.common.RuleKind.IDOR)
-            .severity(
-                "cross-identity".equals(kind)
-                    ? com.github.java.sec.openiast.common.Severity.HIGH
-                    : com.github.java.sec.openiast.common.Severity.HIGH)
+            .severity(com.github.java.sec.openiast.common.Severity.HIGH)
             .sinkKind("idor")
             .source(source)
             .argument(resourceKey)
@@ -228,7 +205,7 @@ public final class OpenIastPlugin extends AbstractPlugin {
             .description(
                 "cross-identity".equals(kind)
                     ? "resource " + resourceKey + " also accessed by " + otherIdentity
-                    : "request-supplied id reached object access un-sanitised (no authorizer)")
+                    : "request-supplied id reached object access un-sanitised")
             .timestampMs(System.currentTimeMillis())
             .build());
   }

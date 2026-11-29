@@ -7,20 +7,18 @@ import com.github.java.sec.openiast.common.TaintPosition;
 import java.util.List;
 
 /**
- * The IDOR object-access hook, judged the IAST way: <b>a request-tainted id reaching an object
- * access without having been sanitised is the finding</b>. That is the general taint rule — the
- * id is a taint source (it came from the request), the object access is the sink, and an
- * authorizer ({@link AuthorizerInterceptor}) is the sanitiser that clears the mark.
+ * The IDOR object-access hook: a request-tainted id reaching an object access without having been
+ * sanitised is the finding. That is the general taint rule — the id is a taint source, the object
+ * access is the sink, and an authorizer is the sanitiser that clears it.
  *
- * <p>So the primary judgement is: is the id argument still tainted here?
+ * <p>Taint is matched two ways, because an id rarely keeps its object identity:
  * <ul>
- *   <li>yes → it reached the object access un-sanitised → report <b>unsanitised-id</b>;
- *   <li>no → an authorizer cleared it (or it never came from the request) → nothing to report.
+ *   <li><b>by object</b> — {@code Taint.sources(id)} on the exact object the request handed in;
+ *   <li><b>by value</b> — {@link IdorValueTracker}, so an id parsed into a fresh Integer
+ *       ({@code Integer.parseInt(rawId)}) is still seen, which the object-identity model misses.
  * </ul>
- *
- * <p>On top of that primary rule it keeps the optional stronger signal from
- * {@link ResourceRegistry}: the same resource touched by a different identity is a cross-identity
- * contradiction even if the id was sanitised (the check passed but the binding says otherwise).
+ * A sanitised id (an authorizer cleared it) is not reported. A cross-identity contradiction is
+ * reported as a separate, optional strong signal.
  */
 public final class ObjectAccessInterceptor implements Interceptor {
 
@@ -51,21 +49,16 @@ public final class ObjectAccessInterceptor implements Interceptor {
       String resourceKey = className + "#" + inv.getMethodName() + ":" + id;
       String identity = RequestContext.currentIdentity();
 
-      // Primary IAST judgement: a request id that still carries taint reached the object access,
-      // i.e. it was never sanitised by an authorizer along the way.
-      boolean unsanitised = isRequestTaint(id);
+      // Primary judgement: still tainted at the sink → un-sanitised → report; carry the real source.
+      String source = requestSource(id);
 
-      // Optional stronger signal: the same resource touched by a different identity.
+      // Optional stronger signal: same resource, different identity.
       String other = registry.record(resourceKey, identity);
 
-      if (unsanitised) {
+      if (source != null) {
         reporter.report(
-            ruleId, "unsanitised-id", resourceKey, identity, other, className, inv.getMethodName());
-        return;
-      }
-      if (other != null && identity != null) {
-        // The id was sanitised, yet two identities touched the same object: the authorizer's answer
-        // contradicts the binding, which is itself an authorization hole.
+            ruleId, "unsanitised-id", resourceKey, source, other, className, inv.getMethodName());
+      } else if (other != null && identity != null) {
         reporter.report(
             ruleId, "cross-identity", resourceKey, identity, other, className, inv.getMethodName());
       }
@@ -74,14 +67,23 @@ public final class ObjectAccessInterceptor implements Interceptor {
     }
   }
 
-  /** Whether this id still carries taint: a request value that no authorizer has cleared. */
-  private static boolean isRequestTaint(Object id) {
-    for (String source : Taint.sources(id)) {
-      if (source != null && source.startsWith("http.")) {
-        return true;
+  /**
+   * The request source of this id, by object identity first, then by value (a parsed/converted id).
+   * Null means the id is not request-tainted (never tainted, or sanitised).
+   */
+  private static String requestSource(Object id) {
+    for (String s : Taint.sources(id)) {
+      if (s != null && s.startsWith("http.")) {
+        return s;
       }
     }
-    return false;
+    // The app may have parsed/converted the id into a new object; the value tracker carries it.
+    String byValue = IdorValueTracker.sourceOf(id);
+    if (byValue != null) {
+      // A sanitised id is cleared from the tracker too, so a non-null here means still tainted.
+      return byValue;
+    }
+    return null;
   }
 
   private Object firstId(MethodInvocation inv) {
@@ -90,7 +92,6 @@ public final class ObjectAccessInterceptor implements Interceptor {
       return null;
     }
     if (idPositions.isEmpty()) {
-      // No explicit position: the first non-null argument that looks like an object id.
       for (Object argument : arguments) {
         if (argument != null && looksLikeId(argument)) {
           return argument;
@@ -110,7 +111,6 @@ public final class ObjectAccessInterceptor implements Interceptor {
     return null;
   }
 
-  /** An id is a scalar (number, string id-like); we do not guess further than that. */
   private static boolean looksLikeId(Object value) {
     return value instanceof CharSequence
         || value instanceof Number

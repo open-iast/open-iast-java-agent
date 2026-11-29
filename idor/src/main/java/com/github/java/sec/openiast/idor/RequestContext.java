@@ -43,14 +43,58 @@ public final class RequestContext {
 
   /** Resolve the identity and start a fresh per-request context. Called at the servlet entry. */
   static void begin(Object request, IdentityResolver.Config config) {
+    IdorValueTracker.clear(); // a fresh request on this thread
     Map<String, String> headers = readHeaders(request);
     Map<String, String> cookies = readCookies(request);
     Map<String, String> attributes = new HashMap<String, String>();
     CURRENT.set(new RequestContext(IdentityResolver.resolve(config, attributes, headers, cookies)));
+    seedValueTracker(request);
+  }
+
+  /**
+   * Remember the string form of every request parameter that the base tainted. The object-access
+   * hook then matches an id by value even when the app parsed it into a fresh Integer (the parse
+   * loses the object identity the base's taint rides on).
+   */
+  private static void seedValueTracker(Object request) {
+    try {
+      java.util.Map<?, ?> params = null;
+      Object raw = IdentityResolver.invoke(request, "getParameterMap");
+      if (raw instanceof java.util.Map) {
+        params = (java.util.Map<?, ?>) raw;
+      }
+      if (params == null) {
+        return;
+      }
+      for (Object value : params.values()) {
+        if (value instanceof String[]) {
+          for (String item : (String[]) value) {
+            seedOne(item);
+          }
+        } else if (value instanceof String) {
+          seedOne((String) value);
+        }
+      }
+    } catch (Throwable ignored) {
+      // seeding is best-effort; the object-identity path still works without it
+    }
+  }
+
+  private static void seedOne(String value) {
+    if (value == null) {
+      return;
+    }
+    for (String source : com.github.cc11001100.weavergirl.api.taint.Taint.sources(value)) {
+      if (source != null && source.startsWith("http.")) {
+        IdorValueTracker.remember(value, source);
+        return;
+      }
+    }
   }
 
   static void clear() {
     CURRENT.remove();
+    IdorValueTracker.clear();
   }
 
   /** Test hook: install a request context with a known identity (no servlet needed). */
