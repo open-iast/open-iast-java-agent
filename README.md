@@ -48,7 +48,8 @@ Each request produces a graded finding. Full deployment instructions:
 | Why the base is Weaver-Girl and how the split works | [docs/weaver-girl-integration.md](docs/weaver-girl-integration.md) |
 | Module graph, finding path, the sensor transformer | [docs/architecture.md](docs/architecture.md) |
 | Deploy, run, switches, how to read a finding | [docs/getting-started.md](docs/getting-started.md) |
-| Rule pack format (sources, sinks, sanitisers, grader) | [docs/rules.md](docs/rules.md) |
+| Rule pack format (sources, sinks, sanitisers, positions, grader) | [docs/rules.md](docs/rules.md) |
+| Per-cut capability audit (every hook on Weaver-Girl) + DongTai gap analysis | [docs/capability-audit.md](docs/capability-audit.md) |
 
 ## Modules
 

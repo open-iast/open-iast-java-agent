@@ -4,6 +4,8 @@ import com.github.cc11001100.weavergirl.api.interceptor.Interceptor;
 import com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation;
 import com.github.cc11001100.weavergirl.api.taint.Taint;
 import com.github.java.sec.openiast.common.Rule;
+import com.github.java.sec.openiast.common.TaintPosition;
+import java.util.List;
 
 /**
  * The interceptor a source rule becomes: tags the values a framework method introduces as attacker
@@ -27,24 +29,32 @@ final class SourceInterceptor implements Interceptor {
 
   private final Rule rule;
   private final String label;
+  private final List<TaintPosition> positions;
 
   SourceInterceptor(Rule rule) {
     this.rule = rule;
     this.label = labelOf(rule);
+    this.positions = rule.getPositions();
   }
 
   @Override
   public void before(MethodInvocation inv) {
-    if (!rule.isFromArgument()) {
-      return;
-    }
     try {
-      Object[] arguments = inv.getArguments();
-      if (arguments == null) {
+      if (positions.isEmpty() && rule.isFromArgument()) {
+        // Legacy shape: no explicit positions, fromArgument means "every argument".
+        Object[] arguments = inv.getArguments();
+        if (arguments != null) {
+          for (Object argument : arguments) {
+            tagValue(argument);
+          }
+        }
         return;
       }
-      for (Object argument : arguments) {
-        tagValue(argument);
+      for (TaintPosition position : positions) {
+        if (position.isReturn()) {
+          continue; // the return value does not exist before the call
+        }
+        tagValue(valueAt(inv, position));
       }
     } catch (Throwable ignored) {
       // Source tagging must never fail the call it observes.
@@ -55,10 +65,10 @@ final class SourceInterceptor implements Interceptor {
   public void after(MethodInvocation inv) {
     try {
       Object result = inv.getReturnValue();
+      // Propagator: carry every source already on the positional arguments onto the result.
       if (rule.isFromArgument()) {
-        // Propagator: carry every source already on the arguments onto the result.
         Object[] arguments = inv.getArguments();
-        if (arguments != null) {
+        if (arguments != null && result != null) {
           for (Object argument : arguments) {
             if (Taint.isTainted(argument)) {
               Taint.propagate(argument, result);
@@ -66,12 +76,29 @@ final class SourceInterceptor implements Interceptor {
           }
         }
       }
-      if (rule.isFromReturnValue()) {
-        tagValue(result);
+      for (TaintPosition position : positions) {
+        if (position.isReturn()) {
+          tagValue(result);
+        }
       }
     } catch (Throwable ignored) {
       // See before().
     }
+  }
+
+  private static Object valueAt(MethodInvocation inv, TaintPosition position) {
+    if (position.isObject()) {
+      return inv.getTarget();
+    }
+    if (!position.isParameter()) {
+      return null;
+    }
+    Object[] arguments = inv.getArguments();
+    int index = position.getParameterIndex();
+    if (arguments == null || index < 0 || index >= arguments.length) {
+      return null;
+    }
+    return arguments[index];
   }
 
   /** Tags a String, or every String inside an array / Iterable / Map value, up to a depth. */

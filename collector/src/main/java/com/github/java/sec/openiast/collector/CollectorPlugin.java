@@ -47,6 +47,16 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
     DEFAULT_GRADES.put("deserialization", new String[] {"unsafe-deserialization", "CRITICAL"});
     DEFAULT_GRADES.put("path-traversal", new String[] {"path-traversal", "HIGH"});
     DEFAULT_GRADES.put("redirect", new String[] {"open-redirect", "MEDIUM"});
+    DEFAULT_GRADES.put("hql", new String[] {"hql-injection", "HIGH"});
+    DEFAULT_GRADES.put("xpath", new String[] {"xpath-injection", "HIGH"});
+    DEFAULT_GRADES.put("xxe", new String[] {"xxe", "HIGH"});
+    DEFAULT_GRADES.put("jndi", new String[] {"jndi-injection", "HIGH"});
+    DEFAULT_GRADES.put("nosql", new String[] {"nosql-injection", "HIGH"});
+    DEFAULT_GRADES.put("smtp", new String[] {"smtp-injection", "MEDIUM"});
+    DEFAULT_GRADES.put("el", new String[] {"el-injection", "HIGH"});
+    DEFAULT_GRADES.put("reflection", new String[] {"reflection-injection", "HIGH"});
+    DEFAULT_GRADES.put("file-write", new String[] {"file-write", "MEDIUM"});
+    DEFAULT_GRADES.put("redos", new String[] {"redos", "LOW"});
   }
 
   private Writer writer;

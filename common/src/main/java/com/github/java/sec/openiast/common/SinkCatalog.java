@@ -87,6 +87,68 @@ public final class SinkCatalog {
                 .ruleId("open-redirect")
                 .severity(Severity.MEDIUM)
                 .description("Attacker-controlled data reached a redirect target; possible open redirect.")
+                .build(),
+            // Sink labels HXSecurity's DongTai also tracks (VulnType, tracked=true); the product
+            // ships default grading so a rule or a hook that reports one is graded out of the box.
+            SinkEntry.builder()
+                .sinkKind("hql")
+                .ruleId("hql-injection")
+                .severity(Severity.HIGH)
+                .description("Attacker-controlled data reached an HQL/JPQL query; possible HQL injection.")
+                .build(),
+            SinkEntry.builder()
+                .sinkKind("xpath")
+                .ruleId("xpath-injection")
+                .severity(Severity.HIGH)
+                .description("Attacker-controlled data reached an XPath expression; possible XPath injection.")
+                .build(),
+            SinkEntry.builder()
+                .sinkKind("xxe")
+                .ruleId("xxe")
+                .severity(Severity.HIGH)
+                .description("Attacker-controlled XML was parsed with external entities enabled; possible XXE.")
+                .build(),
+            SinkEntry.builder()
+                .sinkKind("jndi")
+                .ruleId("jndi-injection")
+                .severity(Severity.HIGH)
+                .description("Attacker-controlled data reached a JNDI lookup name; possible JNDI injection.")
+                .build(),
+            SinkEntry.builder()
+                .sinkKind("nosql")
+                .ruleId("nosql-injection")
+                .severity(Severity.HIGH)
+                .description("Attacker-controlled data reached a NoSQL query; possible NoSQL injection.")
+                .build(),
+            SinkEntry.builder()
+                .sinkKind("smtp")
+                .ruleId("smtp-injection")
+                .severity(Severity.MEDIUM)
+                .description("Attacker-controlled data reached message headers; possible SMTP injection.")
+                .build(),
+            SinkEntry.builder()
+                .sinkKind("el")
+                .ruleId("el-injection")
+                .severity(Severity.HIGH)
+                .description("Attacker-controlled data reached an expression-language evaluator; possible EL injection.")
+                .build(),
+            SinkEntry.builder()
+                .sinkKind("reflection")
+                .ruleId("reflection-injection")
+                .severity(Severity.HIGH)
+                .description("Attacker-controlled data reached reflective class/method resolution.")
+                .build(),
+            SinkEntry.builder()
+                .sinkKind("file-write")
+                .ruleId("file-write")
+                .severity(Severity.MEDIUM)
+                .description("Attacker-controlled data became a file write path/content.")
+                .build(),
+            SinkEntry.builder()
+                .sinkKind("redos")
+                .ruleId("redos")
+                .severity(Severity.LOW)
+                .description("Attacker-controlled data was compiled into a regular expression; possible ReDoS.")
                 .build()));
   }
 

@@ -27,6 +27,7 @@ public final class Rule {
   private final boolean fromReturnValue;
   private final boolean sensor;
   private final boolean enabled;
+  private final java.util.List<TaintPosition> positions;
 
   Rule(Builder builder) {
     this.id = builder.id;
@@ -41,6 +42,43 @@ public final class Rule {
     this.fromReturnValue = builder.fromReturnValue;
     this.sensor = builder.sensor;
     this.enabled = builder.enabled;
+    this.positions = positionsOf(builder);
+  }
+
+  /**
+   * The source of truth for which call slots this rule reads or writes.
+   *
+   * <p>Resolution order, most explicit first:
+   * <ol>
+   *   <li>an explicit {@code positions:} list;
+   *   <li>the legacy {@code arguments:} list, mapped to zero-based parameters;
+   *   <li>the {@code fromArgument} / {@code fromReturnValue} booleans, mapped to
+   *       {@code [R]} or a wildcard;
+   *   <li>for a sink, an empty list meaning "every argument".
+   * </ol>
+   */
+  private static java.util.List<TaintPosition> positionsOf(Builder builder) {
+    if (builder.positions != null && !builder.positions.isEmpty()) {
+      return new java.util.ArrayList<TaintPosition>(builder.positions);
+    }
+    if (builder.arguments != null && builder.arguments.length > 0) {
+      java.util.List<TaintPosition> mapped = new java.util.ArrayList<TaintPosition>();
+      for (String raw : builder.arguments) {
+        try {
+          mapped.add(TaintPosition.parse(raw.trim()));
+        } catch (RuntimeException ignored) {
+          // A non-positional argument name is not a slot; the caller reports it elsewhere.
+        }
+      }
+      if (!mapped.isEmpty()) {
+        return mapped;
+      }
+    }
+    java.util.List<TaintPosition> fallback = new java.util.ArrayList<TaintPosition>();
+    if (builder.fromReturnValue) {
+      fallback.add(TaintPosition.returnValue());
+    }
+    return fallback;
   }
 
   public static Builder builder() {
@@ -116,6 +154,15 @@ public final class Rule {
     return enabled;
   }
 
+  /**
+   * The call slots this rule reads or writes, in priority order. A sink checks the first
+   * position that is tainted; a source tags or propagates the positions it names. Empty means
+   * "every argument" for a sink.
+   */
+  public java.util.List<TaintPosition> getPositions() {
+    return new java.util.ArrayList<TaintPosition>(positions);
+  }
+
   @Override
   public String toString() {
     return id + "[" + kind + " " + matcher + "]";
@@ -134,6 +181,7 @@ public final class Rule {
     private boolean fromReturnValue;
     private boolean sensor;
     private boolean enabled = true;
+    private java.util.List<TaintPosition> positions;
 
     public Builder id(String id) {
       this.id = id;
@@ -172,6 +220,16 @@ public final class Rule {
 
     public Builder arguments(String... arguments) {
       this.arguments = arguments;
+      return this;
+    }
+
+    public Builder positions(java.util.List<TaintPosition> positions) {
+      this.positions = positions;
+      return this;
+    }
+
+    public Builder positions(TaintPosition... positions) {
+      this.positions = new java.util.ArrayList<TaintPosition>(java.util.Arrays.asList(positions));
       return this;
     }
 

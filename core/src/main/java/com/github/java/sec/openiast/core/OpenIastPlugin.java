@@ -135,11 +135,11 @@ public final class OpenIastPlugin extends AbstractPlugin {
             // method name in the rule, rather than weaving the whole class.
             return null;
           }
-          int[] argumentIndexes = resolveArguments(rule);
           return new InterceptorDefinition(
               name,
               pointcut,
-              new SinkInterceptor(rule.getId(), sinkKindOf(rule), argumentIndexes, sinks, reporter));
+              new SinkInterceptor(
+                  rule.getId(), sinkKindOf(rule), rule.getPositions(), sinks, reporter));
         }
       case SANITIZER:
         return new InterceptorDefinition(name, pointcut, TaintSanitizerInterceptor.returnValue());
@@ -163,23 +163,6 @@ public final class OpenIastPlugin extends AbstractPlugin {
     return sinkKind == null || sinkKind.isEmpty() ? rule.getId() : sinkKind;
   }
 
-  /** Parses the rule's {@code arguments} into indexes; an empty list means every argument. */
-  private static int[] resolveArguments(Rule rule) {
-    List<Integer> indexes = new ArrayList<Integer>();
-    for (String raw : rule.getArguments()) {
-      try {
-        indexes.add(Integer.valueOf(raw.trim()));
-      } catch (NumberFormatException ignored) {
-        // A non-numeric argument name is not a parameter index; skip it.
-      }
-    }
-    int[] out = new int[indexes.size()];
-    for (int i = 0; i < out.length; i++) {
-      out[i] = indexes.get(i);
-    }
-    return out;
-  }
-
   /**
    * Sink rules whose target must be checked before the call body runs (a response writer flushes,
    * a URL open connects, a template evaluates). Such a rule sets {@code sensor: true}; the sink
@@ -195,8 +178,19 @@ public final class OpenIastPlugin extends AbstractPlugin {
       if (rule.getMatcher().getClassName() == null || rule.getMatcher().getMethodName() == null) {
         continue;
       }
-      int[] arguments = resolveArguments(rule);
-      for (int index : arguments.length == 0 ? new int[] {0} : arguments) {
+      // The sensor check takes a parameter, so only parameter positions apply; O/R are not
+      // checkable before the call body runs. An empty list defaults to the first parameter.
+      java.util.List<Integer> parameters = new ArrayList<Integer>();
+      for (com.github.java.sec.openiast.common.TaintPosition p : rule.getPositions()) {
+        if (p.isParameter()) {
+          parameters.add(p.getParameterIndex());
+        }
+      }
+      int[] argumentIndexes = new int[parameters.size()];
+      for (int i = 0; i < argumentIndexes.length; i++) {
+        argumentIndexes[i] = parameters.get(i);
+      }
+      for (int index : argumentIndexes.length == 0 ? new int[] {0} : argumentIndexes) {
         specs.add(
             new SensorTransformer.SensorSpec(
                 rule.getMatcher().getClassName(),

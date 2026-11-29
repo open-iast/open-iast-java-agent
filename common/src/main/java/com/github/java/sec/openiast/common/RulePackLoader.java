@@ -228,6 +228,7 @@ public final class RulePackLoader {
         .severity(str(map.get("severity"), "HIGH"))
         .description(str(map.get("description"), null))
         .arguments(parseArguments(map))
+        .positions(parsePositions(map))
         .sensor("true".equalsIgnoreCase(str(map.get("sensor"), "false")))
         .build();
   }
@@ -265,6 +266,30 @@ public final class RulePackLoader {
       return out;
     }
     return new String[0];
+  }
+
+  /**
+   * Reads an optional {@code positions:} list ({@code O}, {@code R}, {@code P0}/{@code P1}/…) into
+   * ordered {@link TaintPosition}s. A token that does not parse is skipped with a warning so one
+   * bad entry does not reject the rule.
+   */
+  private static List<TaintPosition> parsePositions(Map<String, Object> map) {
+    Object raw = map.get("positions");
+    List<TaintPosition> out = new ArrayList<TaintPosition>();
+    if (!(raw instanceof List)) {
+      return out;
+    }
+    for (Object item : (List<Object>) raw) {
+      if (item == null) {
+        continue;
+      }
+      try {
+        out.add(TaintPosition.parse(String.valueOf(item)));
+      } catch (RuntimeException ignored) {
+        // reported by the caller's warning path; a bad position is skipped here
+      }
+    }
+    return out;
   }
 
   @SuppressWarnings("unchecked")

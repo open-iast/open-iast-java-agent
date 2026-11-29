@@ -11,6 +11,7 @@ import com.github.java.sec.openiast.common.FindingStore;
 import com.github.java.sec.openiast.common.Rule;
 import com.github.java.sec.openiast.common.RuleKind;
 import com.github.java.sec.openiast.common.RuleMatcher;
+import com.github.java.sec.openiast.common.TaintPosition;
 import com.github.java.sec.openiast.common.Severity;
 import com.github.java.sec.openiast.common.SinkCatalog;
 import com.github.java.sec.openiast.common.SinkEntry;
@@ -138,7 +139,8 @@ class InterceptorBehaviourTest {
                             .severity(Severity.HIGH)
                             .build())));
     SinkInterceptor interceptor =
-        new SinkInterceptor("xss", "xss", new int[] {0}, catalogue, reporter);
+        new SinkInterceptor(
+            "xss", "xss", java.util.Collections.singletonList(TaintPosition.parameter(0)), catalogue, reporter);
     String tainted = new String("evil");
     Taint.tag(tainted, "http.parameter:q");
     interceptor.after(invocation(tainted));
@@ -157,12 +159,50 @@ class InterceptorBehaviourTest {
   @Test
   void sinkWithNoArgumentIndexChecksEveryArgument() {
     SinkInterceptor interceptor =
-        new SinkInterceptor("cmd", "command-execution", new int[0], SinkCatalog.defaults(), reporter);
+        new SinkInterceptor(
+            "cmd", "command-execution", java.util.Collections.<TaintPosition>emptyList(),
+            SinkCatalog.defaults(), reporter);
     String first = "clean-arg";
     String second = new String("evil");
     Taint.tag(second, "http.parameter:cmd");
     interceptor.after(invocation(first, second));
     assertEquals(1, store.list().size());
     assertEquals("command-injection", store.list().get(0).getRuleId());
+  }
+
+  @Test
+  void aPositionRuleChecksOnlyTheNamedParameterAndIgnoresOthers() {
+    // positions: [P1] — only the second parameter is the sink payload.
+    SinkInterceptor interceptor =
+        new SinkInterceptor(
+            "ssrf", "ssrf",
+            java.util.Collections.singletonList(TaintPosition.parameter(1)),
+            SinkCatalog.defaults(), reporter);
+    String taintedFirst = new String("evil-in-p0");
+    String cleanSecond = "clean";
+    Taint.tag(taintedFirst, "http.parameter:url");
+    interceptor.after(invocation(taintedFirst, cleanSecond));
+    assertEquals(0, store.list().size(), "P0 tainted but the rule reads P1: no finding");
+
+    String cleanFirst = "clean";
+    String taintedSecond = new String("evil-in-p1");
+    Taint.tag(taintedSecond, "http.parameter:host");
+    interceptor.after(invocation(cleanFirst, taintedSecond));
+    assertEquals(1, store.list().size(), "P1 tainted and named: one finding");
+    assertEquals("ssrf", store.list().get(0).getSinkKind());
+  }
+
+  @Test
+  void aPositionRuleReadsTheReceiverObject() {
+    SinkInterceptor interceptor =
+        new SinkInterceptor(
+            "xss", "xss",
+            java.util.Collections.singletonList(TaintPosition.object()),
+            SinkCatalog.defaults(), reporter);
+    Object taintedReceiver = new String("evil-this");
+    Taint.tag(taintedReceiver, "http.parameter:q");
+    MethodInvocation inv = new MethodInvocation(Object.class, "render", taintedReceiver, new Object[0]);
+    interceptor.after(inv);
+    assertEquals(1, store.list().size(), "the receiver carried taint");
   }
 }

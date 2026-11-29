@@ -49,14 +49,34 @@ sinks:
     methodName: write
     sinkKind: xss                                   # catalogue key; see grader
     severity: HIGH
-    arguments: [1]                                  # default: every argument
+    positions: [P1]                                 # exact call slots; see below
     sensor: true                                    # check the argument before the body runs
     description: "Attacker text written to the response unchanged."
 ```
 
-- `arguments` are zero-based parameter indexes. Empty means every argument.
+### Which call slot (`positions`)
+
+A sink reads a value from one or more call slots. `positions` names them precisely, in priority
+order (the first tainted one wins); the older `arguments: [n]` form still works and means the
+same thing:
+
+| Token | Slot |
+| --- | --- |
+| `P0`, `P1`, … | the zero-based parameter (Java parameter order) |
+| `O` | the receiver object (`this`) |
+| `R` | the return value (for a sink it is not meaningful; used by sources) |
+
+- An empty position set on a sink means **every argument** — the common case for a SQL builder.
+- A token that names the wrong slot (`P5` on a two-parameter method) is simply never tainted,
+  so the rule does not fire there.
+- The `positions: [P1, P2]` form checks the second, then the third parameter.
+
+This is the product's equivalent of HXSecurity DongTai's `TaintPosition` (`O`/`R`/`P<n>`,
+one-based there, zero-based here). See [`capability-audit.md`](capability-audit.md).
+
 - `sensor: true` wires the pre-call check through the transformer (for writers, clients,
-  template engines). Without it, the check runs after the method returns.
+  template engines). Without it, the check runs after the method returns. A sensor checks only
+  parameter positions, since a receiver or return value is not available before the call runs.
 
 The sink labels the product understands out of the box (catalogue defaults):
 
@@ -69,6 +89,16 @@ The sink labels the product understands out of the box (catalogue defaults):
 | `template` | `template-injection` | HIGH |
 | `ldap` | `ldap-injection` | HIGH |
 | `deserialization` | `unsafe-deserialization` | CRITICAL |
+| `hql` | `hql-injection` | HIGH |
+| `xpath` | `xpath-injection` | HIGH |
+| `xxe` | `xxe` | HIGH |
+| `jndi` | `jndi-injection` | HIGH |
+| `nosql` | `nosql-injection` | HIGH |
+| `smtp` | `smtp-injection` | MEDIUM |
+| `el` | `el-injection` | HIGH |
+| `reflection` | `reflection-injection` | HIGH |
+| `file-write` | `file-write` | MEDIUM |
+| `redos` | `redos` | LOW |
 | `path-traversal` | `path-traversal` | HIGH |
 | `redirect` | `open-redirect` | MEDIUM |
 
