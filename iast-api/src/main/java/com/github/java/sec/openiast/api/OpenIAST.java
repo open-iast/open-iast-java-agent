@@ -103,7 +103,39 @@ public final class OpenIAST {
     return entry == null ? Severity.MEDIUM : entry.getSeverity();
   }
 
+  /**
+   * The taint summary header to forward on an outbound call to another service, or {@code null}
+   * when this request carries no taint. An HTTP client hook or gateway calls this and adds it to
+   * the outgoing request headers so the flow stays visible across the service boundary.
+   *
+   * @return a header name/value pair to send, or null
+   */
+  public static java.util.Map.Entry<String, String> outboundHeader() {
+    CrossServiceBridge bridge = crossService;
+    if (bridge == null) {
+      return null;
+    }
+    String value = bridge.outboundHeader();
+    if (value == null) {
+      return null;
+    }
+    return new java.util.AbstractMap.SimpleImmutableEntry<String, String>(
+        com.github.java.sec.openiast.common.InterServiceTaint.HEADER, value);
+  }
+
   // --- wiring by the core plugin; not part of the public contract ---
+
+  /** The cross-service half, implemented by the core plugin (it holds the per-request state). */
+  public interface CrossServiceBridge {
+    /** The value to send in {@link com.github.java.sec.openiast.common.InterServiceTaint#HEADER}. */
+    String outboundHeader();
+  }
+
+  private static volatile CrossServiceBridge crossService;
+
+  public static void installCrossService(CrossServiceBridge bridge) {
+    crossService = bridge;
+  }
 
   public static void activate() {
     active = true;
@@ -111,6 +143,7 @@ public final class OpenIAST {
 
   public static void deactivate() {
     active = false;
+    crossService = null;
   }
 
   public static void installRules(RuleSet ruleSet, SinkCatalog catalog) {

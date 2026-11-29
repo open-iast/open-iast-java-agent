@@ -47,7 +47,7 @@ class RuleRegistrationTest {
     OpenIastPlugin plugin = newPlugin(rules);
     plugin.registerInterceptors(registry);
 
-    assertEquals(3, registry.definitions.size());
+    assertEquals(3, ruleDefinitions(registry), "three rules -> three definitions");
     assertEquals("open-iast-xss", nameAt(registry, "open-iast-xss"));
     assertEquals("open-iast-body", nameAt(registry, "open-iast-body"));
     assertEquals("open-iast-escape", nameAt(registry, "open-iast-escape"));
@@ -64,7 +64,20 @@ class RuleRegistrationTest {
     RecordingRegistry registry = new RecordingRegistry();
     OpenIastPlugin plugin = newPlugin(rules);
     plugin.registerInterceptors(registry);
-    assertEquals(0, registry.definitions.size());
+    assertEquals(0, ruleDefinitions(registry));
+  }
+
+  /** Definitions that came from a rule (not the always-on cross-service capability hooks). */
+  private int ruleDefinitions(RecordingRegistry registry) {
+    int count = 0;
+    for (InterceptorDefinition definition : registry.definitions) {
+      String name = definition.getName();
+      if (!name.equals("open-iast-cross-service")
+          && !name.equals("open-iast-cross-service-jakarta")) {
+        count++;
+      }
+    }
+    return count;
   }
 
   private String nameAt(RecordingRegistry registry, String expected) {

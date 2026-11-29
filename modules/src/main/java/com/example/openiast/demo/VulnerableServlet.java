@@ -59,6 +59,37 @@ public final class VulnerableServlet extends HttpServlet {
         out.print("user:\n" + Database.findUser(display));
         return;
       }
+      if ("/svc-a".equals(path)) {
+        // Service A: receives the attacker's value, has NO sink of its own. It forwards the taint
+        // summary (via the product's header) on a fresh HTTP call to /svc-b, whose parameter is a
+        // clean constant this process chose — so the only way B can fire is the header carrying A's
+        // taint. This is a real cross-service flow: two servlet requests, two taint scopes.
+        String name = request.getParameter("name");
+        CrossServiceClient.callB(request, response);
+        return;
+      }
+      if ("/svc-b".equals(path)) {
+        // Service B: parameter "id" is attacker-controlled upstream, but here it is just what the
+        // header marked. Its SQL sink fires only if the cross-service taint survived the hop.
+        String id = request.getParameter("id");
+        out.print("b-result:\n" + Database.findUser(id == null ? "" : id));
+        return;
+      }
+      if ("/order".equals(path)) {
+        // IDOR: an object id straight from the request fetches an order, and nothing checked that
+        // the caller owns it. The idor rule names OrderDao.findById; no authorizer ran, so it fires.
+        String id = request.getParameter("id");
+        out.print(OrderDao.findById(id == null ? "" : id));
+        return;
+      }
+      if ("/order-checked".equals(path)) {
+        // The same object access, but the request first checks ownership. An authorizer rule names
+        // OwnershipGuard.checkOwner, so the idor rule sees the check and does not fire.
+        String id = request.getParameter("id");
+        OwnershipGuard.checkOwner(id);
+        out.print(OrderDao.findById(id == null ? "" : id));
+        return;
+      }
       if ("/safe-greet".equals(path)) {
         String name = request.getParameter("name");
         // The same data reaches the same XSS sink, but through Encoder.escapeHtml, which the rule

@@ -57,6 +57,7 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
     DEFAULT_GRADES.put("reflection", new String[] {"reflection-injection", "HIGH"});
     DEFAULT_GRADES.put("file-write", new String[] {"file-write", "MEDIUM"});
     DEFAULT_GRADES.put("redos", new String[] {"redos", "LOW"});
+    DEFAULT_GRADES.put("idor", new String[] {"idor", "HIGH"});
   }
 
   private Writer writer;

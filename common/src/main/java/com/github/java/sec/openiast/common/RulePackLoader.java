@@ -144,6 +144,24 @@ public final class RulePackLoader {
       }
     }
 
+    List<Map<String, Object>> idorMaps = asList(root.get("idor"));
+    for (Map<String, Object> map : idorMaps) {
+      try {
+        rules.add(parseObjectAccessRule(map, RuleKind.IDOR));
+      } catch (RuntimeException e) {
+        warnings.add("idor entry skipped: " + e.getMessage());
+      }
+    }
+
+    List<Map<String, Object>> authorizerMaps = asList(root.get("authorizers"));
+    for (Map<String, Object> map : authorizerMaps) {
+      try {
+        rules.add(parseObjectAccessRule(map, RuleKind.AUTHORIZER));
+      } catch (RuntimeException e) {
+        warnings.add("authorizer entry skipped: " + e.getMessage());
+      }
+    }
+
     List<Map<String, Object>> sanitizerMaps = asList(root.get("sanitizers"));
     for (Map<String, Object> map : sanitizerMaps) {
       try {
@@ -261,6 +279,24 @@ public final class RulePackLoader {
         .description(str(map.get("description"), null))
         .positions(parsePositions(map))
         .targets(parsePositionsOfKey(map, "targets"))
+        .build();
+  }
+
+  /**
+   * An IDOR object-access rule or an AUTHORIZER rule: a class+method matcher and, for IDOR, the
+   * positions that carry the object id (default: every argument that is a request parameter).
+   */
+  private static Rule parseObjectAccessRule(Map<String, Object> map, RuleKind kind) {
+    String id = str(map.get("id"), null);
+    if (id == null) {
+      throw new IllegalArgumentException("missing id");
+    }
+    return Rule.builder()
+        .id(id)
+        .kind(kind)
+        .matcher(parseMatcher(map))
+        .description(str(map.get("description"), null))
+        .positions(parsePositions(map))
         .build();
   }
 

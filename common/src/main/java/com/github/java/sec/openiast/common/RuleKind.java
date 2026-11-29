@@ -16,7 +16,11 @@ public enum RuleKind {
   SOURCE,
   PROPAGATOR,
   SINK,
-  SANITIZER;
+  SANITIZER,
+  /** Insecure Direct Object Reference: an id-like request value reaching an object access. */
+  IDOR,
+  /** A method that proves the caller may access an object (an ownership/authorization check). */
+  AUTHORIZER;
 
   public static RuleKind parse(String value) {
     if (value == null) {

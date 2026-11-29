@@ -64,9 +64,18 @@ public final class OpenIastPlugin extends AbstractPlugin {
     this.rules = FindingReporter.effectiveRules(loaded);
     this.sinks = FindingReporter.effectiveSinks(loaded);
     this.reporter = new FindingReporter(rules, sinks, loaded.getSources(), store);
+    IdorReporterHolder.set(reporter);
 
     // Publish the product surface for other plugins: they call OpenIAST.tag / OpenIAST.sink.
     OpenIAST.installRules(rules, sinks);
+    // The cross-service half: other hooks ask the facade for the outbound taint header.
+    OpenIAST.installCrossService(
+        new OpenIAST.CrossServiceBridge() {
+          @Override
+          public String outboundHeader() {
+            return CrossServiceTaint.outboundHeader();
+          }
+        });
 
     // The tag table the sink interceptor consults: the defaults, merged with any rule-declared
     // tags/untags are applied per rule in SinkInterceptor itself.
@@ -93,7 +102,38 @@ public final class OpenIastPlugin extends AbstractPlugin {
       return;
     }
     registerRules(registry);
+    registerCrossService(registry);
     installSensorTransformer();
+  }
+
+  /**
+   * The servlet-entry hook that restores a cross-service taint summary. It sits on
+   * {@code HttpServlet.service} at a priority above the base servlet plugin's (10), so the base has
+   * opened the taint scope and captured the request's own values before this adds the upstream
+   * labels on top. It is a capability hook, so it is on whenever the plugin is enabled.
+   */
+  private void registerCrossService(InterceptorRegistry registry) {
+    InterceptorDefinition definition =
+        new InterceptorDefinition(
+            NAME + "-cross-service",
+            new Pointcut(
+                com.github.cc11001100.weavergirl.api.matcher.ClassMatcher.bySuperClass(
+                    "javax.servlet.http.HttpServlet"),
+                com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.byName("service")),
+            new CrossServiceInterceptor(),
+            /* priority */ 20);
+    registry.register(definition);
+    // Jakarta namespace (Jakarta EE 9+) for apps on the modern servlet API.
+    InterceptorDefinition jakarta =
+        new InterceptorDefinition(
+            NAME + "-cross-service-jakarta",
+            new Pointcut(
+                com.github.cc11001100.weavergirl.api.matcher.ClassMatcher.bySuperClass(
+                    "jakarta.servlet.http.HttpServlet"),
+                com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.byName("service")),
+            new CrossServiceInterceptor(),
+            /* priority */ 20);
+    registry.register(jakarta);
   }
 
   /** Turns each class-scoped rule into one definition and hands it to the base's registry. */
@@ -164,6 +204,16 @@ public final class OpenIastPlugin extends AbstractPlugin {
           }
           return new InterceptorDefinition(name, pointcut, new PropagatorInterceptor(rule));
         }
+      case IDOR:
+        {
+          if (!rule.getMatcher().hasMethod()) {
+            return null; // an object access the rule does not name is not one we can judge
+          }
+          return new InterceptorDefinition(
+              name, pointcut, new IdorInterceptor.Check(rule.getId(), rule.getPositions()));
+        }
+      case AUTHORIZER:
+        return new InterceptorDefinition(name, pointcut, new IdorInterceptor.Authorizer());
       default:
         return null;
     }
@@ -236,6 +286,7 @@ public final class OpenIastPlugin extends AbstractPlugin {
   @Override
   public void destroy() {
     OpenIAST.deactivate();
+    IdorReporterHolder.set(null);
     if (listener != null) {
       BaseFindingListener.uninstall(listener);
       listener = null;

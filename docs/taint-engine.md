@@ -82,17 +82,66 @@ IAST 的痛点，也是 DongTai 用巨大字节码引擎硬扛的原因。我们
 | 5 | **跨线程之外的异步边界**（`new Thread`、第三方回调） | 底座 `Taint.wrap`/capture-restore 提供手动手递 | 复用底座，不补 |
 | 6 | **字符串以外的对象相等性**（两个 equal 值需区分） | 底座 identity 存储 | 设计如此（与底座一致），不是 bug |
 
-字段级传播已补（本轮）：`F:fieldName` 既可作 propagator 的 target（把源污染写到该字段值），
-也可作 source（读 receiver 的该字段值作为污点来源）。这让 DTO/entity 的敏感值落字段这一高频
-场景可被规则表达。
+字段级传播已补：`F:fieldName` 既可作 propagator 的 target（把源污染写到该字段值），
+也可作 source（读 receiver 的该字段值作为污点来源）。
 
-剩 2–6 用现有 propagator 规则或复用底座基本可覆盖，不需要新引擎代码。
+## 五、跨应用（跨服务）污点追踪
 
-## 五、结论
+一个污点 scope 是**单进程**的：服务 A 里来自请求的 String，通过 HTTP 到了服务 B 就只是普通
+String。要让跨服务的数据流可见，A 必须在**线上**说明"这个请求携带来自这些源的数据"，B 处理该
+请求时再把它们恢复。
+
+本产品的做法（`common/InterServiceTaint` + `core/CrossServiceTaint`）：
+
+- **头**：`x-open-iast-taint`，值是 URL 编码、`;` 分隔的源标签集合（如
+  `http.parameter%3Aq`）。这是**摘要**而非逐值切片——下游无法知道它的哪个入参对应上游哪个源，
+  所以保守地给它的入参都打上摘要里的每个标签（过近似但绝不漏，与 DongTai 的跨服务取舍一致）。
+  摘要只带真实入口（`http.parameter`/`http.cookie`/`http.query`），不带 Host/UA 这类噪音。
+- **入站**：产品在 servlet 入口（`HttpServlet`/`jakarta` 的 `service`，优先级 20，晚于底座
+  servlet 插件 10）读该头，把上游标签**叠加**在本请求的入参值上；底座仍打自己的
+  `http.parameter:*`，于是本地 finding 和跨服务链路都指向来源。
+- **出站**：产品把本请求的摘要写进 **request attribute** `openiast.taint`。应用自己的 HTTP
+  客户端读这个 attribute（应用读得到 request attribute，虽然看不到插件的类），把它放进下一跳的请求头。
+
+为什么不走 base 的 W3C `baggage`：那是 span 元数据，只有 exporter 注入时才写；跨服务污点需要
+产品自己写自己的头。实测：`/svc-a?name=X` → 转发 `x-open-iast-taint: http.parameter:name` →
+`/svc-b?id=clean-local-id` 的 SQL finding **source 出现了 `http.parameter:name`**（A 的标签），
+而直接无头打 `/svc-b` 只有本地 `http.parameter:id`。
+
+## 六、IDOR（独立于污点的检测类）
+
+IDOR 不是污点流（id 本就来自请求），而是**缺失的鉴权检查**。产品用"请求内是否跑过 authorizer"
+判定：`AUTHORIZER` 规则命名鉴权方法，设置本请求标志；`IDOR` 规则命中"按请求 id 访问对象"
+且**本请求没跑过 authorizer** 时报。实测：`/order?id=7` 报 IDOR，`/order-checked?id=7`
+（先调 `OwnershipGuard.checkOwner`）不报。已知假阴：应用在方法内联做鉴权（非命名 authorizer）
+不会被看见——由规则包点名 authorizer 方法补上。每请求在 servlet 入口重置标志（`IdorGuard`）。
+
+## 七、传播方向覆盖矩阵（"覆盖尽可能多的方向"）
+
+| 数据流方向 | 承载 | 状态 |
+| --- | --- | --- |
+| 参数/头/cookie/URL → 局部变量 | 底座 servlet 捕获 + JDK 引擎 | ✅ |
+| 局部变量 → 返回值 | propagator `positions:[P0] targets:[R]` | ✅ |
+| 参数 → 参数（一参流向另一参） | propagator `positions:[P0] targets:[P1]` | ✅ |
+| 参数 → 容器元素（`map.put`/`list.add`） | propagator `targets:[P0]`（容器） | ✅ |
+| 容器元素 → 返回值（展平源） | 引擎 `collectTainted` 自动展平 | ✅ |
+| 参数 → bean 字段（DTO/entity） | propagator `targets:[F:name]` 或目标 bean 自动写字段 | ✅ |
+| bean 字段 → 返回值（展平源） | 引擎反射扫字段 | ✅ |
+| 字段 → 字段 | propagator `positions:[F:a] targets:[F:b]` | ✅ |
+| 字符串惯用式（concat/trim/replace/char[]…） | 底座 JDK 引擎 | ✅ |
+| 线程池/CompletableFuture/schedule 手递 | 底座 `Taint.wrap` + executor advice | ✅ |
+| 跨线程 `new Thread` / 第三方回调 | 底座 `captureContext`/`restoreContext` 手动 | ✅（手动） |
+| **跨服务（HTTP 出站→入站）** | 产品 `x-open-iast-taint` 头 + `CrossServiceTaint` | ✅ 本轮 |
+| 跨消息队列（Kafka/RocketMQ 消息体） | 未做（需在消息生产/消费拦截，可用同一摘要头思路） | ⏳ |
+| 文件/缓存（写到磁盘再从别处读） | 未做（跨越持久化边界，超出内存 identity 模型） | ⏳ |
+
+## 八、结论
 
 - **JDK 传播层 = 复用底座，已达 100%。**
-- **方法级/容器级传播 = 本轮新增 propagator，覆盖 mapper/put/add/entity 等实战高频场景。**
-- **字段级传播 = 已知缺口，下一轮补（不需要新引擎抽象，只是 propagator target 多一种形态 `F:`）。**
+- **方法级/容器级/字段级传播 = propagator + 引擎自动展平，覆盖上表绝大多数内存内方向。**
+- **跨服务 = 本轮用产品头实现，端到端实证（A 的标签出现在 B 的 finding）。**
+- **IDOR = 独立的缺失鉴权检测类，authorizer 抑制实证。**
+- 余下：跨消息队列、跨持久化——都是"跨越非内存边界"，需要新载体（消息头/存储内容），不是引擎缺陷。
 
-检测规则（source/sink/sanitiser/tag/checker）全部建在这两层之上，规则的有效性因此建立在
+检测规则（source/sink/sanitiser/tag/checker/idor）全部建在传播层之上，规则的有效性因此建立在
 "污点真的跟着数据走"之上，而不是靠引擎绕过每个应用方法。

@@ -167,6 +167,29 @@ propagators:
 A propagator with no `positions` copies the taint of every tainted argument. A source that is
 itself a container contributes its tainted elements.
 
+## IDOR (and authorizers)
+
+IDOR is a missing-check model, not a taint flow: an object id from the request is normal in any
+app; the bug is acting on it without proving ownership. Two rule kinds:
+
+```yaml
+authorizers:
+  - id: ownership-check
+    className: com.example.OwnershipGuard
+    methodName: checkOwner          # calling this says "the caller may act" for this request
+
+idor:
+  - id: order-access
+    className: com.example.OrderDao
+    methodName: findById
+    positions: [P0]                 # the argument carrying the object id
+```
+
+An `idor` rule fires only when the id argument is a request value (`http.parameter:*`) **and**
+no authorizer ran earlier in the request. `/order` (no check) reports; `/order-checked` (calls
+`checkOwner` first) does not. A server-side app that checks ownership inline, not via a named
+authorizer, will not be seen — name its authorizer methods in the rule pack to close that gap.
+
 ## Sanitisers
 
 ```yaml

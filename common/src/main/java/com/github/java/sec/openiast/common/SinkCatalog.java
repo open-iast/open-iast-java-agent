@@ -149,6 +149,13 @@ public final class SinkCatalog {
                 .ruleId("redos")
                 .severity(Severity.LOW)
                 .description("Attacker-controlled data was compiled into a regular expression; possible ReDoS.")
+                .build(),
+            SinkEntry.builder()
+                .sinkKind("idor")
+                .ruleId("idor")
+                .severity(Severity.HIGH)
+                .description("A request-supplied object id reached an object access with no "
+                    + "authorization check in this request; possible Insecure Direct Object Reference.")
                 .build()));
   }
 

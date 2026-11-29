@@ -38,6 +38,23 @@ propagators:
     positions: [P0]
     targets: [R]
 
+authorizers:
+  # A request that calls OwnershipGuard.checkOwner has proved the caller may act; an IDOR rule then
+  # treats the object access as legitimate for the rest of this request.
+  - id: ownership-check
+    className: com.example.openiast.demo.OwnershipGuard
+    methodName: checkOwner
+    description: "Checks that the caller owns the requested order."
+
+idor:
+  # An object access by an id from the request. Fires only when no authorizer ran this request —
+  # /order has no check, /order-checked does.
+  - id: order-access
+    className: com.example.openiast.demo.OrderDao
+    methodName: findById
+    positions: [P0]
+    description: "An order is fetched by a request-supplied id with no ownership check."
+
 grader:
   # Override the base's default grading for its own sinks; anything not listed keeps the built-in
   # catalogue's severity.
