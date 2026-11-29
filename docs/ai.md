@@ -48,6 +48,10 @@ if (client.available()) {
 字段不同（研判要 verdict，修复建议要 patch），把解析放通用层反而绑死。`endpoint`/`apiKey` 为空
 即 `available()==false`，上层据此走确定性路径。
 
+**重试**：`Config(endpoint, apiKey, model, timeoutMs, maxAttempts, retryBaseMs)`。超时/IO 失败、
+429、5xx 视为可重试，按指数退避（base 翻倍，封顶 2 s）重试；4xx（坏 key、坏请求）不重试。默认
+3 次尝试、200 ms 起。`LlmException.isRetryable()` 让上层能区分"值得再试"与"配置错了"。
+
 ## 三、`SignalRuleEngine`：JEV 那类判别模型的离线版
 
 ```java

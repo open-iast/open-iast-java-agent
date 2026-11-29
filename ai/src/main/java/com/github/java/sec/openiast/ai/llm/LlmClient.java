@@ -29,12 +29,30 @@ public final class LlmClient {
     private final String apiKey;
     private final String model;
     private final int timeoutMs;
+    private final int maxAttempts;
+    private final long retryBaseMs;
 
     public Config(String endpoint, String apiKey, String model, int timeoutMs) {
+      this(endpoint, apiKey, model, timeoutMs, 3, 200);
+    }
+
+    /**
+     * @param maxAttempts total tries for a retryable failure (1 = no retry)
+     * @param retryBaseMs first backoff; doubles per retry, capped at 2 s
+     */
+    public Config(
+        String endpoint,
+        String apiKey,
+        String model,
+        int timeoutMs,
+        int maxAttempts,
+        long retryBaseMs) {
       this.endpoint = endpoint;
       this.apiKey = apiKey;
       this.model = model == null || model.isEmpty() ? "gpt-4o-mini" : model;
       this.timeoutMs = timeoutMs > 0 ? timeoutMs : 8000;
+      this.maxAttempts = maxAttempts > 0 ? maxAttempts : 1;
+      this.retryBaseMs = retryBaseMs >= 0 ? retryBaseMs : 200;
     }
 
     /** Build a config from a named key set, tolerating missing values (availability decides). */
@@ -50,6 +68,8 @@ public final class LlmClient {
     public String apiKey() { return apiKey; }
     public String model() { return model; }
     public int timeoutMs() { return timeoutMs; }
+    public int maxAttempts() { return maxAttempts; }
+    public long retryBaseMs() { return retryBaseMs; }
   }
 
   private final Config config;
@@ -85,12 +105,42 @@ public final class LlmClient {
       throw new LlmException("system and user prompts are required");
     }
     String body = requestBody(system, user, config.model(), 0.1);
-    String reply = post(body);
-    String content = extractContent(reply);
-    if (content == null) {
-      throw new LlmException("LLM reply had no content");
+    LlmException last = null;
+    for (int attempt = 1; attempt <= config.maxAttempts(); attempt++) {
+      try {
+        String reply = post(body);
+        String content = extractContent(reply);
+        if (content == null) {
+          throw new LlmException("LLM reply had no content", true);
+        }
+        return content;
+      } catch (LlmException e) {
+        last = e;
+        // A 4xx (bad key, bad request) will not improve by repeating it.
+        if (!e.isRetryable() || attempt == config.maxAttempts()) {
+          throw e;
+        }
+        sleepBackoff(attempt);
+      }
     }
-    return content;
+    throw last != null ? last : new LlmException("LLM call failed");
+  }
+
+  /** Exponential backoff between retries, capped at 2 s so a bad provider cannot stall triage. */
+  private void sleepBackoff(int attempt) throws LlmException {
+    long delay = config.retryBaseMs() << Math.min(attempt - 1, 4);
+    if (delay > 2000) {
+      delay = 2000;
+    }
+    if (delay <= 0) {
+      return;
+    }
+    try {
+      Thread.sleep(delay);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new LlmException("interrupted while retrying", false, e);
+    }
   }
 
   private String requestBody(String system, String user, String model, double temperature) {
@@ -120,13 +170,15 @@ public final class LlmClient {
       }
       int code = connection.getResponseCode();
       if (code < 200 || code >= 300) {
-        throw new LlmException("LLM endpoint returned " + code);
+        // 429 and 5xx are transient; other 4xx are a client/permission problem.
+        throw new LlmException("LLM endpoint returned " + code, code == 429 || code >= 500);
       }
       return readAll(connection.getInputStream());
     } catch (LlmException e) {
       throw e;
     } catch (Exception e) {
-      throw new LlmException("LLM call failed: " + e.getMessage(), e);
+      // Timeouts, connection resets and DNS hiccups are worth another try.
+      throw new LlmException("LLM call failed: " + e.getMessage(), true, e);
     } finally {
       if (connection != null) {
         connection.disconnect();

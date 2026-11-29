@@ -35,6 +35,7 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@code mode} — {@code heuristic} | {@code llm} | {@code auto} (default) — auto uses the
  *       LLM when its endpoint/key are set, else heuristic
  *   <li>{@code endpoint}, {@code apiKey}, {@code model}, {@code timeoutMs} — the LLM settings
+ *   <li>{@code maxAttempts}, {@code retryBaseMs} — retry a transient provider failure
  *   <li>{@code cacheMax}, {@code cacheTtlMs} — dedupe repeated findings before calling the LLM
  *   <li>{@code triageFile} — the output path
  * </ul>
@@ -73,11 +74,15 @@ public final class TriagePlugin implements WeaverPlugin, TaintBridge.SinkObserve
       int timeout = context.getConfigInt("triage.timeoutMs", 8000);
       int cacheMax = context.getConfigInt("triage.cacheMax", 1024);
       long cacheTtlMs = context.getConfigInt("triage.cacheTtlMs", 600_000);
+      int maxAttempts = context.getConfigInt("triage.maxAttempts", 3);
+      long retryBaseMs = context.getConfigInt("triage.retryBaseMs", 200);
       TriageModel primary = null;
       if (!"heuristic".equalsIgnoreCase(mode)) {
         LlmTriageModel llm =
             LlmTriageModel.withCache(
-                new LlmClient(new LlmClient.Config(endpoint, apiKey, model, timeout)),
+                new LlmClient(
+                    new LlmClient.Config(
+                        endpoint, apiKey, model, timeout, maxAttempts, retryBaseMs)),
                 cacheMax,
                 cacheTtlMs);
         if (llm.available()) {
