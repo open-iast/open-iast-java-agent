@@ -5,9 +5,10 @@ import com.github.java.sec.openiast.ai.decision.DecisionEngine;
 import com.github.java.sec.openiast.ai.decision.DecisionException;
 import com.github.java.sec.openiast.ai.decision.Subject;
 import com.github.java.sec.openiast.ai.decision.Verdict;
+import com.github.java.sec.openiast.ai.json.Json;
+import com.github.java.sec.openiast.ai.json.JsonException;
 import com.github.java.sec.openiast.ai.llm.LlmClient;
 import com.github.java.sec.openiast.ai.llm.LlmException;
-import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -81,86 +82,25 @@ public final class LlmDecisionEngine implements DecisionEngine {
   }
 
   private Decision parse(Subject subject, String content) throws DecisionException {
-    Map<String, String> fields = parseFlatJson(content);
-    String verdictText = fields.get("verdict");
+    Map<String, Object> fields;
+    try {
+      fields = Json.parseObjectLoose(content);
+    } catch (JsonException e) {
+      throw new DecisionException("model reply was not JSON: " + e.getMessage(), e);
+    }
+    String verdictText = Json.string(fields, "verdict");
     Verdict verdict;
     try {
-      verdict = verdictText == null ? Verdict.SUSPICIOUS : Verdict.valueOf(verdictText.toUpperCase().trim());
+      verdict =
+          verdictText == null ? Verdict.SUSPICIOUS : Verdict.valueOf(verdictText.toUpperCase().trim());
     } catch (IllegalArgumentException e) {
       verdict = Verdict.SUSPICIOUS;
     }
-    double confidence = parseDouble(fields.get("confidence"), 0.5);
-    boolean actionable = "true".equalsIgnoreCase(fields.get("actionable"))
-        || "true".equalsIgnoreCase(fields.get("exploitable"));
+    double confidence = Json.number(fields, "confidence", 0.5);
+    boolean actionable =
+        Json.bool(fields, "actionable", false) || Json.bool(fields, "exploitable", false);
     return new Decision(
         subject.getId(), verdict, confidence, actionable,
-        fields.get("rationale"), fields.get("remediation"), name());
-  }
-
-  /** Parse a flat JSON object (string/number/boolean fields) into a map; tolerant of junk. */
-  static Map<String, String> parseFlatJson(String content) throws DecisionException {
-    Map<String, String> out = new LinkedHashMap<String, String>();
-    if (content == null) {
-      throw new DecisionException("empty model reply");
-    }
-    int i = 0;
-    while (i < content.length()) {
-      int keyStart = content.indexOf('"', i);
-      if (keyStart < 0) {
-        break;
-      }
-      int keyEnd = content.indexOf('"', keyStart + 1);
-      if (keyEnd < 0) {
-        break;
-      }
-      String key = content.substring(keyStart + 1, keyEnd);
-      int colon = content.indexOf(':', keyEnd);
-      if (colon < 0) {
-        break;
-      }
-      int valueStart = colon + 1;
-      while (valueStart < content.length() && Character.isWhitespace(content.charAt(valueStart))) {
-        valueStart++;
-      }
-      if (valueStart >= content.length()) {
-        break;
-      }
-      if (content.charAt(valueStart) == '"') {
-        int end = valueStart + 1;
-        StringBuilder val = new StringBuilder();
-        for (; end < content.length(); end++) {
-          char c = content.charAt(end);
-          if (c == '\\' && end + 1 < content.length()) {
-            val.append(content.charAt(++end));
-            continue;
-          }
-          if (c == '"') {
-            break;
-          }
-          val.append(c);
-        }
-        out.put(key, val.toString());
-        i = end + 1;
-      } else {
-        int end = valueStart;
-        while (end < content.length() && ",}".indexOf(content.charAt(end)) < 0) {
-          end++;
-        }
-        out.put(key, content.substring(valueStart, end).trim());
-        i = end;
-      }
-    }
-    return out;
-  }
-
-  private static double parseDouble(String value, double fallback) {
-    if (value == null) {
-      return fallback;
-    }
-    try {
-      return Double.parseDouble(value.trim());
-    } catch (NumberFormatException e) {
-      return fallback;
-    }
+        Json.string(fields, "rationale"), Json.string(fields, "remediation"), name());
   }
 }

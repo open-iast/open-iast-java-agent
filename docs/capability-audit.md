@@ -75,7 +75,7 @@ DongTai 是同目标的 Java IAST 参考实现。它的**架构与我们的约�
 | --- | --- | --- | --- |
 | **sink 位置模型** | 只有"检查哪些参数"（参数下标列表）+ 全值匹配 | 引入 `TaintPosition` 式精确位置：对象本身 / 返回值 / 有序参数集，规则可声明 sink 只看第 N 个参数或对象 | 高 |
 | **漏洞类型覆盖** | 9 种 sinkKind | 补 hql/xpath/xxe/jndi/nosql/smtp/el/reflection/file-write/redos 到 catalogue（骨架） | 高 |
-| **传播器（propagator）** | 只有 source 的 `fromArgument` 一种隐式传播 | 显式 `propagator` 规则：入参→返回值/字段，可配多位置 | 中 |
+| **传播器（propagator）** | ✅ 已落地 `PROPAGATOR` 规则：入参→返回值/另一入参/字段/容器，多位置 | — | 完成 |
 | **规则含 tag/untag 语义** | 只有 sanitiser 清标记 | 支持 `tags`（打标签）与 `untags`（清标签），可指定源标签 | 中 |
 | **dispatch 入口扩展** | 只依赖底座 servlet/jdbc 插件 | Spring MVC、Dubbo、Feign 等入口由底座对应插件负责，产品不重复；但可加产品级 source 规则接管框架 binder | 中 |
 | **动态检查器** | 无（全走通用 `Taint.sink`） | 路径穿越/SSRF/重定向需要"看值内容"的检查器（`..`、URL 主机、目标域名白名单） | 中 |
@@ -99,8 +99,8 @@ DongTai 是同目标的 Java IAST 参考实现。它的**架构与我们的约�
 
 ### 仍未做（下一轮）
 
-- **传播器（propagator）显式规则**：入参→返回值/字段的多位置传播，目前只有 source 的
-  `fromArgument` 隐式一条。
+- ~~传播器（propagator）显式规则~~：**已落地** `RuleKind.PROPAGATOR` + `PropagatorInterceptor`，
+  支持入参→返回值/另一入参/字段（`F:name`）/容器，见 [taint-engine.md](taint-engine.md)。
 - **策略下发**：DongTai 从服务端 `HOOK_PROFILE` 拉策略；我们只读本地 YAML。可加 `fetchFromServer`。
 - **dispatch 入口**：Spring MVC / Dubbo / Feign 的入口由底座对应插件负责，产品不重复
   （这是有意的边界，不是缺口）。

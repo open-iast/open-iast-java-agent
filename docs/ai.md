@@ -15,7 +15,10 @@
 ai/
   llm/
     LlmClient        OpenAI 兼容 POST /chat/completions 客户端（HttpURLConnection，Java 8）
-    LlmException     超时 / 非 2xx / 解析失败，供上层回退到确定性路径
+    LlmException     超时 / 非 2xx / 解析失败（带 isRetryable），供上层回退到确定性路径
+  json/
+    Json             无依赖 JSON 读取（object/array/string/number/bool/null + 宽松取首个对象）
+    JsonException    模型回复不是合法 JSON
   decision/
     Subject          判定对象：id / category / description / payload / signals(Map)
     Verdict          CONFIRMED / SUSPICIOUS / FALSE_POSITIVE
@@ -51,6 +54,13 @@ if (client.available()) {
 **重试**：`Config(endpoint, apiKey, model, timeoutMs, maxAttempts, retryBaseMs)`。超时/IO 失败、
 429、5xx 视为可重试，按指数退避（base 翻倍，封顶 2 s）重试；4xx（坏 key、坏请求）不重试。默认
 3 次尝试、200 ms 起。`LlmException.isRetryable()` 让上层能区分"值得再试"与"配置错了"。
+
+## 二·五、`Json`：读模型的结构化回复
+
+模型回复的解析不写在每个能力里：`ai/json/Json` 是一个零依赖 JSON 读取器，支持对象/数组/字符串
+（含 `\uXXXX` 转义）/数字/布尔/null，并提供 `parseObjectLoose`（从带 markdown 围栏或前后夹叙的
+文本里取出第一个完整对象）和大小写不敏感的 `string/number/bool` 取值。`LlmDecisionEngine` 用它；
+后续"修复补丁""规则生成"等能力直接用同一份解析，不再各写一套。
 
 ## 三、`SignalRuleEngine`：JEV 那类判别模型的离线版
 

@@ -36,18 +36,27 @@ Rules of the graph:
   codes against `weaver-girl-api`. The base's own docs draw this line and so does this reactor.
 - **`common` is plain Java.** No Weaver-Girl import: it is the rule/finding model a test or a
   tool can use without the agent.
-- **`open-iast-core` is the only `WeaverPlugin`.** It turns rules into interceptor definitions
+- **`open-iast-core` is the main `WeaverPlugin`.** It turns rules into interceptor definitions
   and grades findings.
 - **`open-iast-agent` is a packaging module.** It carries no logic; it shades the product
   classes, ASM and SnakeYAML into one jar with the SPI files.
 - **`open-iast-collector` is a second, optional plugin.** It depends only on `weaver-girl-api`
   because a separate plugin jar cannot see the core plugin's classes at run time (each plugin
   gets its own class loader). It grades with a small table it carries.
+- **`idor` is a domain module, not a plugin.** It carries the identity-resource model and the
+  per-request value tracker; `core` wires its interceptors (see [idor.md](idor.md)).
+- **`ai` is a plain library, not a plugin.** It has no IAST knowledge: an OpenAI-compatible
+  `LlmClient` and a JEV-style decision engine (`Subject`/`SignalRuleEngine`/`LlmDecisionEngine`/
+  `DecisionPipeline`/`CachingDecisionEngine`). Every AI feature builds on it (see [ai.md](ai.md)).
+- **`triage` is a third, optional plugin.** It consumes `ai` (shaded into its jar) and supplies the
+  IAST knowledge: mapping a finding to a `Subject`, the IAST signal rules and the system prompt
+  (see [triage.md](triage.md)).
 
 ## What the core plugin does
 
-The core plugin (`com.github.java.sec.openiast.core.OpenIastPlugin`) is the whole product. In
-the base's lifecycle:
+The core plugin (`com.github.java.sec.openiast.core.OpenIastPlugin`) is the main runtime piece
+(collector, triage and the IDOR engine are wired through it or beside it). In the base's
+lifecycle:
 
 1. **`init`** reads the rule pack (`rulesPath`) and the switch (`enabled`), builds the
    `FindingReporter`, publishes the product surface through `OpenIAST`, and registers a
@@ -55,8 +64,12 @@ the base's lifecycle:
 2. **`isEnabled`** returns `plugins.open-iast.enabled` (default `true`).
 3. **`registerInterceptors`** maps each class-scoped rule to one `InterceptorDefinition`:
    - `SOURCE` → a `SourceInterceptor` that tags arguments or the return value;
+   - `PROPAGATOR` → a `PropagatorInterceptor` that carries taint from source positions to return
+     value / other arguments / fields / containers the base's JDK engine cannot follow;
    - `SINK` → a `SinkInterceptor` that asks the engine whether an argument is tainted;
-   - `SANITIZER` → the base's `TaintSanitizerInterceptor` on the return value.
+   - `SANITIZER` → the base's `TaintSanitizerInterceptor` (and the tag-aware sanitizer) on the
+     return value;
+   - `IDOR` / `AUTHORIZER` → the IDOR engine's object-access and check interceptors.
    Rules that opt in with `sensor: true` also feed the sensor transformer.
 4. **`destroy`** unregisters the observer and closes the transformer.
 
