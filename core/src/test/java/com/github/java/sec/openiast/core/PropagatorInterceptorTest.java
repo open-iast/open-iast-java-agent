@@ -97,6 +97,105 @@ class PropagatorInterceptorTest {
   }
 
   @Test
+  void aFieldWrittenBeforeAnExceptionStillCarriesTaint() {
+    // A method fills a field and then throws; the data still flowed, so the field is tainted even
+    // though after() never ran.
+    Rule rule =
+        Rule.builder()
+            .id("fill-then-fail")
+            .kind(RuleKind.PROPAGATOR)
+            .matcher(RuleMatcher.builder().className("a.Entity").methodName("fill").build())
+            .positions(TaintPosition.parameter(0))
+            .targets(TaintPosition.field("displayName"))
+            .build();
+    PropagatorInterceptor propagator = new PropagatorInterceptor(rule);
+    String raw = new String("evil");
+    Taint.tag(raw, "http.parameter:q");
+    Entity entity = new Entity();
+    entity.displayName = new String("placeholder");
+    MethodInvocation inv = new MethodInvocation(Entity.class, "fill", entity, new Object[] {raw});
+    inv.setThrowable(new RuntimeException("boom"));
+    propagator.onException(inv);
+    assertTrue(Taint.isTainted(entity.displayName), "a field written before the throw is tainted");
+  }
+
+  @Test
+  void aTargetBeanGetsTaintOnItsStringFieldsNotJustTheObject() {
+    // A mapper returns a DTO whose field carries the request value; a downstream sink reads that
+    // field, so the taint must land on the field value, not only on the DTO object identity.
+    Rule rule =
+        Rule.builder()
+            .id("to-dto")
+            .kind(RuleKind.PROPAGATOR)
+            .matcher(RuleMatcher.builder().className("a.Map").methodName("toDto").build())
+            .positions(TaintPosition.parameter(0))
+            .targets(TaintPosition.returnValue())
+            .build();
+    PropagatorInterceptor propagator = new PropagatorInterceptor(rule);
+    String raw = new String("evil");
+    Taint.tag(raw, "http.parameter:q");
+    Dto out = new Dto();
+    out.name = new String("placeholder");
+    MethodInvocation inv = new MethodInvocation(Object.class, "toDto", null, new Object[] {raw});
+    inv.setReturnValue(out);
+    propagator.after(inv);
+    assertTrue(Taint.isTainted(out.name), "the target DTO's field carries the taint");
+  }
+
+  @Test
+  void aSourceObjectWhoseFieldsAreTaintedStillPropagates() {
+    // A DTO whose String field is tainted but the DTO object itself is not marked — the shape of a
+    // JSON body deserialized into a bean. The propagator must see the tainted field.
+    Rule rule =
+        Rule.builder()
+            .id("dto-flow")
+            .kind(RuleKind.PROPAGATOR)
+            .matcher(RuleMatcher.builder().className("a.Svc").methodName("use").build())
+            .positions(TaintPosition.parameter(0))
+            .targets(TaintPosition.returnValue())
+            .build();
+    PropagatorInterceptor propagator = new PropagatorInterceptor(rule);
+    Dto dto = new Dto();
+    dto.name = new String("evil");
+    Taint.tag(dto.name, "http.body.json:name");
+    String output = new String("out");
+    MethodInvocation inv = new MethodInvocation(Object.class, "use", null, new Object[] {dto});
+    inv.setReturnValue(output);
+    propagator.after(inv);
+    assertTrue(Taint.isTainted(output), "the tainted field of the source DTO flows into the result");
+  }
+
+  /** A bean with a tainted String field, the object itself unmarked. */
+  static final class Dto {
+    String name;
+  }
+
+  @Test
+  void aContainerSourceWhoseElementsAreTaintedStillPropagates() {
+    // A request array whose elements are tainted but the array object itself is not marked — the
+    // common shape of getParameterValues(). The propagator must flatten to the tainted elements.
+    Rule rule =
+        Rule.builder()
+            .id("arr-map")
+            .kind(RuleKind.PROPAGATOR)
+            .matcher(RuleMatcher.builder().className("a.M").methodName("m").build())
+            .positions(TaintPosition.parameter(0))
+            .targets(TaintPosition.returnValue())
+            .build();
+    PropagatorInterceptor propagator = new PropagatorInterceptor(rule);
+    String e1 = new String("evil1");
+    String e2 = new String("evil2");
+    Taint.tag(e1, "http.parameter:a");
+    Taint.tag(e2, "http.parameter:b");
+    String[] array = new String[] {e1, e2};   // the array itself is not tagged
+    String output = new String("out");
+    MethodInvocation inv = new MethodInvocation(Object.class, "m", null, new Object[] {array});
+    inv.setReturnValue(output);
+    propagator.after(inv);
+    assertTrue(Taint.isTainted(output), "the tainted elements flow into the result");
+  }
+
+  @Test
   void aFieldTargetCarriesTaintOntoTheNamedField() throws Exception {
     Rule rule =
         Rule.builder()

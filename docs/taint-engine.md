@@ -54,6 +54,18 @@ IAST 的痛点，也是 DongTai 用巨大字节码引擎硬扛的原因。我们
 | 从具名字段读出作为源 | `positions: [F:password]`（读 receiver 的该字段） |
 | 不指定源（复制所有污点入参） | `targets: [R]` |
 
+### 引擎级的"容器/对象自动展平"（2026-11-29 补）
+
+规则的槽位判定之外，引擎对**容器与 bean 的污点位置**做了处理，避免"元素/字段有污点但对象未标记"
+这类高频漏报：
+
+| 情形 | 处理 |
+| --- | --- |
+| 源是容器但只有元素被污染（`getParameterValues()` 的 `String[]`） | `collectTainted` 展平到被污染的元素/叶子 |
+| 源是 bean 但只有字段被污染（JSON 反序列化进 DTO） | 反射扫值类型字段，收集被污染的叶子（排除 JDK 类型，深度 ≤8，字段预算 128） |
+| 目标是 bean（mapper 返回 DTO） | 把污点写到它的 String/容器字段，而非只标对象 identity |
+| 方法写入字段/容器后抛异常 | `onException` 也执行传播（只跳过返回值 target） |
+
 实测负对照（`docs/capability-audit.md` 记录了同样的方法）：demo 的 `/search-by-name` 走
 `UserMapper.toDisplayName`（返回 `new String(char[])`，与入参**不是同一对象**）再进 SQL——
 **不开 propagator 规则时 0 报**（底座 JDK 引擎跟不过应用方法），**开了报 1 条**（propagator 接上）。
