@@ -9,8 +9,5 @@ plugins:
     enabled: true
     rulesPath: DEMO_ROOT/config/demo-rules.yml
   open-iast-collector:
-    enabled: true
+    findingExportEnabled: true
     findingFile: DEMO_ROOT/target/open-iast-findings.jsonl
-
-# Keep the base's built-in plugins that matter here and drop nothing: the default set instruments
-# the servlet and JDBC layers the demo relies on.
