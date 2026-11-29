@@ -72,13 +72,11 @@ public final class FindingReporter {
             .description(entry == null ? null : entry.getDescription())
             .build();
     store.record(finding);
-    com.github.java.sec.openiast.api.OpenIAST.publishRecordedCount(store.recorded());
   }
 
   /** Record an already-built finding (a tool, a test or a custom hook). */
   void record(Finding finding) {
     store.record(finding);
-    com.github.java.sec.openiast.api.OpenIAST.publishRecordedCount(store.recorded());
   }
 
   public FindingStore store() {

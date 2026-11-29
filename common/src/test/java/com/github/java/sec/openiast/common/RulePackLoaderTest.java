@@ -47,6 +47,10 @@ class RulePackLoaderTest {
     assertEquals(RuleKind.SOURCE, body.getKind());
     assertTrue(body.isFromReturnValue());
 
+    Rule sanitiser = loaded.getRules().get("escape");
+    assertEquals(RuleKind.SANITIZER, sanitiser.getKind());
+    assertEquals("com.example.Encoder", sanitiser.getMatcher().getClassName());
+
     assertEquals(Severity.CRITICAL, loaded.getSinks().get("sql").getSeverity());
     assertEquals("sql-injection", loaded.getSinks().get("sql").getRuleId());
   }

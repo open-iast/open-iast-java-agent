@@ -118,18 +118,6 @@ public final class OpenIAST {
     sinks = catalog == null ? SinkCatalog.defaults() : catalog;
   }
 
-  /** Debug hook: the core plugin publishes its store's recorded count here for diagnostics. */
-  private static volatile java.util.concurrent.atomic.AtomicLong recorded =
-      new java.util.concurrent.atomic.AtomicLong();
-
-  public static void publishRecordedCount(long count) {
-    recorded.set(count);
-  }
-
-  public static long recordedCount() {
-    return recorded.get();
-  }
-
   static String label(String ruleId) {
     return "source:" + ruleId;
   }

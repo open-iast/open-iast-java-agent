@@ -205,11 +205,6 @@ final class SensorTransformer implements java.lang.instrument.ClassFileTransform
         super.visitInsn(Opcodes.POP);
       }
     }
-
-    @Override
-    public void visitMaxs(int maxStack, int maxLocals) {
-      super.visitMaxs(Math.max(maxStack, 4), maxLocals);
-    }
   }
 
   /** Local-variable slot of a parameter, accounting for {@code this} on an instance method. */
