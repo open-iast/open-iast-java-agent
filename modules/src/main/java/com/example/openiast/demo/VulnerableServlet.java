@@ -50,7 +50,16 @@ public final class VulnerableServlet extends HttpServlet {
         out.print("ran: " + cmd);
         return;
       }
-      out.print("GET /search?q=admin' OR '1'='1\nGET /greet?name=<script>x</script>\nGET /exec?cmd=hi\n");
+      if ("/safe-greet".equals(path)) {
+        String name = request.getParameter("name");
+        // The same data reaches the same XSS sink, but through Encoder.escapeHtml, which the rule
+        // pack declares a sanitiser. The base clears the mark on the encoder's return value, so
+        // the value arriving at write() is clean and no finding is produced.
+        String encoded = Encoder.escapeHtml("hello, " + name + "!");
+        new ResponseWriterBean().write(response, encoded);
+        return;
+      }
+      out.print("GET /search?q=admin' OR '1'='1\nGET /greet?name=<script>x</script>\nGET /exec?cmd=hi\nGET /safe-greet?name=<script>x</script>  (encoded, no finding)\n");
     } catch (Exception e) {
       response.setStatus(500);
       out.print("error: " + e);
