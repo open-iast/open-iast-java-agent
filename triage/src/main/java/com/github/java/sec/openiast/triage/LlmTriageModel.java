@@ -1,5 +1,6 @@
 package com.github.java.sec.openiast.triage;
 
+import com.github.java.sec.openiast.ai.decision.CachingDecisionEngine;
 import com.github.java.sec.openiast.ai.decision.Decision;
 import com.github.java.sec.openiast.ai.decision.DecisionException;
 import com.github.java.sec.openiast.ai.decision.Subject;
@@ -22,7 +23,7 @@ public final class LlmTriageModel implements TriageModel {
           + "\"actionable\":true|false,\"rationale\":\"...\",\"remediation\":\"...\"}. "
           + "Judge whether the tainted value can actually be exploited at the sink; be conservative.";
 
-  private final LlmDecisionEngine engine;
+  private final com.github.java.sec.openiast.ai.decision.DecisionEngine engine;
 
   public LlmTriageModel(String endpoint, String apiKey, String model, int timeoutMs) {
     this(new LlmClient(new LlmClient.Config(endpoint, apiKey, model, timeoutMs)));
@@ -30,6 +31,20 @@ public final class LlmTriageModel implements TriageModel {
 
   public LlmTriageModel(LlmClient client) {
     this.engine = new LlmDecisionEngine(client, SYSTEM_PROMPT);
+  }
+
+  /**
+   * The same model behind the AI module's decision cache: repeated occurrences of one finding (a
+   * scanner sees the same value at the same sink on every request) are judged once. Keeps the
+   * provider's engine name, so the output still says {@code llm}.
+   */
+  public static LlmTriageModel withCache(LlmClient client, int maxEntries, long ttlMs) {
+    return new LlmTriageModel(
+        new CachingDecisionEngine(new LlmDecisionEngine(client, SYSTEM_PROMPT), maxEntries, ttlMs));
+  }
+
+  private LlmTriageModel(com.github.java.sec.openiast.ai.decision.DecisionEngine engine) {
+    this.engine = engine;
   }
 
   @Override

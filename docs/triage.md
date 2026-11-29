@@ -86,7 +86,9 @@ public interface TriageModel {
 - **协议**：OpenAI 兼容的 `POST /chat/completions`（Java 8 `HttpURLConnection`，不引入新依赖）。
 - **配置**（`plugins.open-iast-triage.*` 或 `-Dweavergirl.plugin.open-iast-triage.*`）：
   `triage.enabled`、`triage.mode`（heuristic|llm|auto）、`triage.endpoint`、`triage.apiKey`、
-  `triage.model`、`triage.timeoutMs`。
+  `triage.model`、`triage.timeoutMs`、`triage.cacheMax`（默认 1024）、`triage.cacheTtlMs`
+  （默认 10 分钟）。重复出现的同一 finding 命中 `ai` 模块的 `CachingDecisionEngine`，不再调
+  LLM。
 - **提示词**：要求模型只输出 JSON（verdict/confidence/exploitable/rationale/remediation），
   给出 finding 的源/汇/值/调用栈/规则描述，要求"以安全工程师视角判断该数据流能否被利用"。
 - **健壮性**：超时、非 200、JSON 解析失败 → 抛 `TriageException`，`TriagePipeline` 回退到启发式。

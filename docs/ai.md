@@ -23,6 +23,7 @@ ai/
     DecisionEngine   引擎 SPI：name() / available() / evaluate(Subject)
     SignalRuleEngine 确定性信号打分（权重求和 → 阈值映射到 Verdict）
     DecisionPipeline 按序跑引擎，第一个可判定的胜出，失败/不可用则下一个（末尾放确定性引擎兜底）
+    CachingDecisionEngine 任意引擎前的有界 TTL 决策缓存（按 subject 指纹去重）
     llm/
       LlmDecisionEngine  用 LlmClient + 一段 system prompt 产出 Decision
 ```
@@ -70,6 +71,23 @@ Decision decision = new DecisionPipeline(llmEngine, signalEngine).evaluate(subje
 - 第一个 `available()` 且不抛异常的引擎胜出；
 - 引擎抛 `DecisionException` 或运行期异常都被跳过（一个引擎的 bug 不能吞掉判定）；
 - 末尾放确定性 `SignalRuleEngine`，保证管线总能给出结论。
+
+## 四·五、`CachingDecisionEngine`：AI 判定的去重/省成本
+
+扫描器会在每个请求上看到同一条 finding（同 sink、同值、同调用点）。LLM 判定是整条链路里最贵的
+一步，重复判同一 subject 纯属浪费。`CachingDecisionEngine` 是任何 `DecisionEngine` 的装饰器：
+
+```java
+DecisionEngine engine = new CachingDecisionEngine(
+    new LlmDecisionEngine(client, prompt),
+    1024,      // 最多缓存条数（LRU 淘汰）
+    600_000);  // TTL 毫秒
+```
+
+- 指纹 = subject 的 `id/category/description/payload` + 有序 signals；
+- 有界 LRU + TTL，线程安全；
+- **失败不缓存**：delegate 抛异常直接透传，不会把一次 LLM 故障钉成答案；
+- `name()`/`available()` 透传 delegate，输出里的模型名不变。
 
 ## 五、怎么在它上面建新的 AI 能力
 

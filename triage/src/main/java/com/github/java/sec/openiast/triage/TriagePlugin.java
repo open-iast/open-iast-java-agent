@@ -4,6 +4,7 @@ import com.github.cc11001100.weavergirl.api.plugin.PluginContext;
 import com.github.cc11001100.weavergirl.api.plugin.WeaverPlugin;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
 import com.github.cc11001100.weavergirl.api.taint.TaintBridge;
+import com.github.java.sec.openiast.ai.llm.LlmClient;
 import com.github.java.sec.openiast.common.RuleKind;
 import com.github.java.sec.openiast.common.TriageRequest;
 import com.github.java.sec.openiast.common.TriageResult;
@@ -34,6 +35,7 @@ import java.util.concurrent.TimeUnit;
  *   <li>{@code mode} — {@code heuristic} | {@code llm} | {@code auto} (default) — auto uses the
  *       LLM when its endpoint/key are set, else heuristic
  *   <li>{@code endpoint}, {@code apiKey}, {@code model}, {@code timeoutMs} — the LLM settings
+ *   <li>{@code cacheMax}, {@code cacheTtlMs} — dedupe repeated findings before calling the LLM
  *   <li>{@code triageFile} — the output path
  * </ul>
  */
@@ -69,9 +71,15 @@ public final class TriagePlugin implements WeaverPlugin, TaintBridge.SinkObserve
       String apiKey = context.getConfig("triage.apiKey", "");
       String model = context.getConfig("triage.model", "gpt-4o-mini");
       int timeout = context.getConfigInt("triage.timeoutMs", 8000);
+      int cacheMax = context.getConfigInt("triage.cacheMax", 1024);
+      long cacheTtlMs = context.getConfigInt("triage.cacheTtlMs", 600_000);
       TriageModel primary = null;
       if (!"heuristic".equalsIgnoreCase(mode)) {
-        LlmTriageModel llm = new LlmTriageModel(endpoint, apiKey, model, timeout);
+        LlmTriageModel llm =
+            LlmTriageModel.withCache(
+                new LlmClient(new LlmClient.Config(endpoint, apiKey, model, timeout)),
+                cacheMax,
+                cacheTtlMs);
         if (llm.available()) {
           primary = llm;
         } else if ("llm".equalsIgnoreCase(mode)) {

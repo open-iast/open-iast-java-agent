@@ -3,6 +3,7 @@ package com.github.java.sec.openiast.triage;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.github.java.sec.openiast.ai.llm.LlmClient;
 import com.github.java.sec.openiast.common.RuleKind;
 import com.github.java.sec.openiast.common.TriageRequest;
 import com.github.java.sec.openiast.common.TriageResult;
@@ -10,6 +11,7 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,10 +26,12 @@ class LlmTriageModelTest {
   private int port;
   private volatile boolean fail;
   private volatile String replyContent;
+  private final AtomicInteger requests = new AtomicInteger();
 
   @BeforeEach
   void start() throws Exception {
     fail = false;
+    requests.set(0);
     replyContent =
         "{\"verdict\":\"CONFIRMED\",\"confidence\":0.9,\"exploitable\":true,"
             + "\"rationale\":\"value is a clear payload\",\"remediation\":\"use prepared statement\"}";
@@ -36,6 +40,7 @@ class LlmTriageModelTest {
     server.createContext(
         "/v1/chat/completions",
         exchange -> {
+          requests.incrementAndGet();
           if (fail) {
             exchange.sendResponseHeaders(500, -1);
             exchange.close();
@@ -80,6 +85,20 @@ class LlmTriageModelTest {
     assertEquals(TriageResult.Verdict.CONFIRMED, r.getVerdict());
     assertTrue(r.getConfidence() >= 0.8);
     assertTrue(r.getRemediation().toLowerCase().contains("prepared"));
+  }
+
+  @Test
+  void theCachedModelCallsTheProviderOnceForARepeatedFinding() throws Exception {
+    LlmTriageModel model =
+        LlmTriageModel.withCache(
+            new LlmClient(
+                new LlmClient.Config(
+                    "http://127.0.0.1:" + port + "/v1/chat/completions", "k", "m", 3000)),
+            16,
+            60_000);
+    model.evaluate(finding());
+    model.evaluate(finding());
+    assertEquals(1, requests.get());
   }
 
   @Test
