@@ -2,8 +2,25 @@
 
 A rule pack is a YAML file named on `plugins.open-iast.rulesPath`. Rules are data, not
 interceptor code: the core plugin reads them and maps each to the interceptor the Weaver-Girl
-base understands. Without a rule pack the product still grades the base's SQL and command
-sinks; a pack adds application-specific sources, sinks and sanitisers.
+base understands.
+
+## The two layers
+
+This product is built in two layers, and the rule kinds follow them:
+
+1. **Taint propagation engine** (bottom) — carries untrusted data from where it enters to where
+   it is used. Two halves:
+   - the **base's JDK-string engine** (`taint=true` in the base): `concat`, `substring`,
+     `trim`/`replace`/`join`, `StringBuilder` edits, `char[]`/`byte[]` round trips, thread
+     hand-off — precise, slice-level, and reused as-is;
+   - the product's **method-level `propagator` rules**: a mapper, serializer, `Map.put`, DTO
+     copy — application code the JDK engine cannot see into. A propagator says "slot A flows to
+     slot B".
+2. **Vulnerability detection** (top) — `source`, `sink`, `sanitiser`, tags and value checkers,
+   all reading the propagation layer's result.
+
+Get the propagation layer right first; the detection rules are cheap once taint actually
+follows the data.
 
 ## Sections
 
@@ -123,6 +140,32 @@ sinks:
 A rule that declares no `tags`/`untags` uses the built-in table for its `sinkKind` (see
 `VulnTagTable.defaults()` and the sink table above). Override it only to narrow or widen a
 specific rule.
+
+## Propagators
+
+Application code the base's JDK engine does not see into — a mapper, a serializer, a
+`Map.put`, a DTO copy — needs a rule to say where taint flows:
+
+```yaml
+propagators:
+  - id: user-mapper
+    className: com.example.UserMapper
+    methodName: toDisplayName
+    positions: [P0]     # the source: argument 0
+    targets: [R]        # the destination: the return value
+```
+
+`positions` are the source slots (read before the call); `targets` are where taint is written
+(after it):
+
+| Target | Meaning |
+| --- | --- |
+| `R` | the return value (a mapper returns a new object) |
+| `O` | the receiver — copied wholesale (an entity the method fills in) |
+| `P<n>` | a container argument (`Map`/`Collection`/array) — taint copied onto its values |
+
+A propagator with no `positions` copies the taint of every tainted argument. A source that is
+itself a container contributes its tainted elements.
 
 ## Sanitisers
 

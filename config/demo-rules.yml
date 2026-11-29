@@ -28,6 +28,16 @@ sanitizers:
     methodName: escapeHtml
     tag: html-encoded
 
+propagators:
+  # The flow layer: UserMapper.toDisplayName takes a request value and returns a fresh object the
+  # base's JDK-string engine cannot follow across an application method. This rule says argument 0
+  # flows to the return value, so the taint survives into the SQL sink at /search-by-name.
+  - id: user-mapper
+    className: com.example.openiast.demo.UserMapper
+    methodName: toDisplayName
+    positions: [P0]
+    targets: [R]
+
 grader:
   # Override the base's default grading for its own sinks; anything not listed keeps the built-in
   # catalogue's severity.

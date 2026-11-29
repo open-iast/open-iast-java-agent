@@ -157,6 +157,13 @@ public final class OpenIastPlugin extends AbstractPlugin {
           return new InterceptorDefinition(
               name, pointcut, new TaggingSanitizerInterceptor(sanitizerTag));
         }
+      case PROPAGATOR:
+        {
+          if (!rule.getMatcher().hasMethod()) {
+            return null;
+          }
+          return new InterceptorDefinition(name, pointcut, new PropagatorInterceptor(rule));
+        }
       default:
         return null;
     }

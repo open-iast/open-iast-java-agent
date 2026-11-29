@@ -50,6 +50,15 @@ public final class VulnerableServlet extends HttpServlet {
         out.print("ran: " + cmd);
         return;
       }
+      if ("/search-by-name".equals(path)) {
+        String name = request.getParameter("name");
+        // The parameter goes through UserMapper.toDisplayName (a fresh object the base's JDK
+        // engine cannot follow), then into a SQL statement. The propagator rule carries the taint
+        // across the mapper, so the SQL sink still sees it.
+        String display = UserMapper.toDisplayName(name == null ? "" : name);
+        out.print("user:\n" + Database.findUser(display));
+        return;
+      }
       if ("/safe-greet".equals(path)) {
         String name = request.getParameter("name");
         // The same data reaches the same XSS sink, but through Encoder.escapeHtml, which the rule

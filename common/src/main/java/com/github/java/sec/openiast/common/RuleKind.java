@@ -1,16 +1,20 @@
 package com.github.java.sec.openiast.common;
 
 /**
- * The three things a rule can describe. The product is built around these: a {@link #SOURCE}
- * introduces untrusted data, a {@link #SINK} is where untrusted data becomes dangerous,
- * a {@link #SANITIZER} is a function whose output can be trusted again.
+ * The four things a rule can describe. A {@link #SOURCE} introduces untrusted data into a request,
+ * a {@link #PROPAGATOR} carries taint from one call slot to another (a mapper, a serializer, a
+ * {@code Map.put}, a DTO copy), a {@link #SINK} is where tainted data becomes dangerous, and a
+ * {@link #SANITIZER} makes a value safe again (optionally for one vuln kind only, via a tag).
  *
- * <p>They are an enum rather than three classes because every rule looks the same: a name, a
- * matcher (which class/method), and a behaviour (what to do at that point). Keeping one
- * {@code Rule} type lets one YAML file describe all three, and one registry hold them.
+ * <p>PROPAGATOR was previously aliased to SOURCE with a {@code fromArgument} flag. That conflated
+ * "this value is attacker data" with "this value carries attacker data from over there", and it
+ * only worked for a method returning the mapped value. A mapper that writes into a field, a
+ * {@code Map.put(k, v)}, an in-place builder — none of those return anything, so the old shape
+ * missed them. A distinct PROPAGATOR kind can name a source slot and a target slot explicitly.
  */
 public enum RuleKind {
   SOURCE,
+  PROPAGATOR,
   SINK,
   SANITIZER;
 
@@ -18,15 +22,8 @@ public enum RuleKind {
     if (value == null) {
       return null;
     }
-    String upper = value.trim().toUpperCase();
-    if ("PROPAGATOR".equals(upper)) {
-      // A propagator (a mapper that copies its input to its output) is modelled as a source whose
-      // tag comes from the argument rather than the request. Rules express that with a
-      // {@code fromArgument} source; the alias is kept for old rule files.
-      return SOURCE;
-    }
     try {
-      return valueOf(upper);
+      return valueOf(value.trim().toUpperCase());
     } catch (IllegalArgumentException ignored) {
       return null;
     }

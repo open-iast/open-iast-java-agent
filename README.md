@@ -50,6 +50,7 @@ Each request produces a graded finding. Full deployment instructions:
 | Deploy, run, switches, how to read a finding | [docs/getting-started.md](docs/getting-started.md) |
 | Rule pack format (sources, sinks, sanitisers, positions, grader) | [docs/rules.md](docs/rules.md) |
 | Per-cut capability audit (every hook on Weaver-Girl) + DongTai gap analysis | [docs/capability-audit.md](docs/capability-audit.md) |
+| Taint propagation engine: layers, coverage, remaining gaps | [docs/taint-engine.md](docs/taint-engine.md) |
 
 ## Modules
 

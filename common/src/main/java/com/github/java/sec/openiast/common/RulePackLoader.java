@@ -135,6 +135,15 @@ public final class RulePackLoader {
       }
     }
 
+    List<Map<String, Object>> propagatorMaps = asList(root.get("propagators"));
+    for (Map<String, Object> map : propagatorMaps) {
+      try {
+        rules.add(parsePropagatorRule(map));
+      } catch (RuntimeException e) {
+        warnings.add("propagator entry skipped: " + e.getMessage());
+      }
+    }
+
     List<Map<String, Object>> sanitizerMaps = asList(root.get("sanitizers"));
     for (Map<String, Object> map : sanitizerMaps) {
       try {
@@ -235,6 +244,26 @@ public final class RulePackLoader {
         .build();
   }
 
+  /**
+   * A propagator rule: {@code positions} are the source slots, {@code targets} are where taint is
+   * written. E.g. {@code positions: [P0], targets: [R]} carries argument 0's taint onto the return
+   * value; {@code positions: [P1], targets: [R, P2]} also copies it into parameter 2's container.
+   */
+  private static Rule parsePropagatorRule(Map<String, Object> map) {
+    String id = str(map.get("id"), null);
+    if (id == null) {
+      throw new IllegalArgumentException("missing id");
+    }
+    return Rule.builder()
+        .id(id)
+        .kind(RuleKind.PROPAGATOR)
+        .matcher(parseMatcher(map))
+        .description(str(map.get("description"), null))
+        .positions(parsePositions(map))
+        .targets(parsePositionsOfKey(map, "targets"))
+        .build();
+  }
+
   private static Rule parseSanitizerRule(Map<String, Object> map) {
     String id = str(map.get("id"), null);
     if (id == null) {
@@ -289,11 +318,15 @@ public final class RulePackLoader {
 
   /**
    * Reads an optional {@code positions:} list ({@code O}, {@code R}, {@code P0}/{@code P1}/…) into
-   * ordered {@link TaintPosition}s. A token that does not parse is skipped with a warning so one
-   * bad entry does not reject the rule.
+   * ordered {@link TaintPosition}s. A token that does not parse is skipped; one bad entry does not
+   * reject the rule.
    */
   private static List<TaintPosition> parsePositions(Map<String, Object> map) {
-    Object raw = map.get("positions");
+    return parsePositionsOfKey(map, "positions");
+  }
+
+  private static List<TaintPosition> parsePositionsOfKey(Map<String, Object> map, String key) {
+    Object raw = map.get(key);
     List<TaintPosition> out = new ArrayList<TaintPosition>();
     if (!(raw instanceof List)) {
       return out;
@@ -305,7 +338,7 @@ public final class RulePackLoader {
       try {
         out.add(TaintPosition.parse(String.valueOf(item)));
       } catch (RuntimeException ignored) {
-        // reported by the caller's warning path; a bad position is skipped here
+        // a bad position is skipped; the caller reports empty-vs-present via the rule's fields
       }
     }
     return out;

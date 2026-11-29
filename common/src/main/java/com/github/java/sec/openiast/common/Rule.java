@@ -28,6 +28,7 @@ public final class Rule {
   private final boolean sensor;
   private final boolean enabled;
   private final java.util.List<TaintPosition> positions;
+  private final java.util.List<TaintPosition> targets;
   private final java.util.List<TaintTag> tags;
   private final java.util.List<TaintTag> untags;
   private final String tag; // for a sanitiser: the encoding tag it proves
@@ -46,6 +47,9 @@ public final class Rule {
     this.sensor = builder.sensor;
     this.enabled = builder.enabled;
     this.positions = positionsOf(builder);
+    this.targets = builder.targets == null
+        ? java.util.Collections.<TaintPosition>emptyList()
+        : java.util.Collections.unmodifiableList(new java.util.ArrayList<TaintPosition>(builder.targets));
     this.tags = builder.tags == null
         ? java.util.Collections.<TaintTag>emptyList()
         : java.util.Collections.unmodifiableList(new java.util.ArrayList<TaintTag>(builder.tags));
@@ -188,6 +192,15 @@ public final class Rule {
     return new java.util.ArrayList<TaintPosition>(positions);
   }
 
+  /**
+   * For a {@link RuleKind#PROPAGATOR}: where the taint lands. The {@code positions} are the
+   * sources; {@code targets} are the destinations (the return value, a written field, or a
+   * container element). Empty for every other kind.
+   */
+  public java.util.List<TaintPosition> getTargets() {
+    return new java.util.ArrayList<TaintPosition>(targets);
+  }
+
   @Override
   public String toString() {
     return id + "[" + kind + " " + matcher + "]";
@@ -207,6 +220,7 @@ public final class Rule {
     private boolean sensor;
     private boolean enabled = true;
     private java.util.List<TaintPosition> positions;
+    private java.util.List<TaintPosition> targets;
     private java.util.List<TaintTag> tags;
     private java.util.List<TaintTag> untags;
     private String tag;
@@ -258,6 +272,16 @@ public final class Rule {
 
     public Builder positions(TaintPosition... positions) {
       this.positions = new java.util.ArrayList<TaintPosition>(java.util.Arrays.asList(positions));
+      return this;
+    }
+
+    public Builder targets(java.util.List<TaintPosition> targets) {
+      this.targets = targets;
+      return this;
+    }
+
+    public Builder targets(TaintPosition... targets) {
+      this.targets = new java.util.ArrayList<TaintPosition>(java.util.Arrays.asList(targets));
       return this;
     }
 

@@ -29,12 +29,21 @@ public final class TaintPosition {
   /** The method's return value. Only meaningful for a source/propagator/validator, not a sink. */
   public static final String RETURN = "R";
 
+  /** A named field, written as {@code F:name}; the value of that field on the receiver or target. */
+  public static final String FIELD_PREFIX = "F:";
+
   private final String value;
   private final int parameterIndex; // -1 when not a parameter
+  private final String fieldName; // non-null only for an F: field position
 
   private TaintPosition(String value, int parameterIndex) {
+    this(value, parameterIndex, null);
+  }
+
+  private TaintPosition(String value, int parameterIndex, String fieldName) {
     this.value = value;
     this.parameterIndex = parameterIndex;
+    this.fieldName = fieldName;
   }
 
   /** The {@code this} object. */
@@ -55,10 +64,18 @@ public final class TaintPosition {
     return new TaintPosition("P" + index, index);
   }
 
+  /** A named field on the receiver: {@code F:name}. */
+  public static TaintPosition field(String name) {
+    if (name == null || name.trim().isEmpty()) {
+      throw new IllegalArgumentException("field name is empty");
+    }
+    return new TaintPosition(FIELD_PREFIX + name.trim(), -1, name.trim());
+  }
+
   /**
-   * Parses a position token: {@code O}, {@code R}, or {@code P0}/{@code P1}/… (zero-based). A bare
-   * integer {@code "1"} is also accepted as a zero-based parameter, so the existing
-   * {@code arguments: [1]} form maps straight onto {@link #parameter(int)}.
+   * Parses a position token: {@code O}, {@code R}, {@code P0}/{@code P1}/… (zero-based), or
+   * {@code F:fieldName}. A bare integer {@code "1"} is accepted as a zero-based parameter, so the
+   * legacy {@code arguments: [1]} form maps onto {@link #parameter(int)}.
    */
   public static TaintPosition parse(String token) {
     if (token == null) {
@@ -73,6 +90,9 @@ public final class TaintPosition {
     }
     if (RETURN.equalsIgnoreCase(trimmed)) {
       return returnValue();
+    }
+    if (trimmed.regionMatches(true, 0, FIELD_PREFIX, 0, FIELD_PREFIX.length())) {
+      return field(trimmed.substring(FIELD_PREFIX.length()));
     }
     String digits = trimmed;
     if (trimmed.regionMatches(true, 0, "P", 0, 1)) {
@@ -116,6 +136,16 @@ public final class TaintPosition {
 
   public boolean isParameter() {
     return parameterIndex >= 0;
+  }
+
+  /** Whether this is a named field ({@code F:name}). */
+  public boolean isField() {
+    return fieldName != null;
+  }
+
+  /** The field name when {@link #isField()}, else null. */
+  public String getFieldName() {
+    return fieldName;
   }
 
   public int getParameterIndex() {
