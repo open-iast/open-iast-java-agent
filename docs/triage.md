@@ -105,6 +105,22 @@ public interface TriageModel {
 - `LlmTriageModel`：OpenAI 兼容 chat-completions，纯 `HttpURLConnection`。
 - `TriagePipeline`：主模型失败/不可用 → 回退启发式（永远有结论）。
 
+**离线复核（`TriageCli`）**：对已落盘的 findings JSONL 重新研判，不需要挂 agent——用于事后换
+模型重判、或在另一台机器上处理扫描结果（第二个使用 `ai` 模块的消费者）。
+
+```bash
+java -cp triage/target/open-iast-triage-1.0-SNAPSHOT.jar \
+  com.github.java.sec.openiast.triage.cli.TriageCli \
+  --findings=target/open-iast-findings.jsonl \
+  --out=target/open-iast-triage.jsonl \
+  --mode=llm --endpoint=https://api.example.com/v1/chat/completions \
+  --api-key=... --model=gpt-4o-mini
+```
+
+`--mode=auto`（默认）在有 endpoint/key 时走 LLM，否则启发式；输出与在线插件相同
+（`{"finding":...,"triage":...}`）。实测：同一 findings 文件两条重复 SQL，LLM 模式只发 1 次
+请求（缓存跨 finding 生效）。
+
 **实测（demo，heuristic 模式）**：
 
 | 请求 | finding | 研判 |
