@@ -31,7 +31,7 @@ ai/
       LlmDecisionEngine  用 LlmClient + 一段 system prompt 产出 Decision
 ```
 
-**无生产依赖**：只有 JDK（`HttpURLConnection`、手写 JSON 字段提取），测试用 JUnit 5 +
+**无生产依赖**：只有 JDK（`HttpURLConnection`、`ai/json` 的 JSON 读取），测试用 JUnit 5 +
 `com.sun.net.httpserver` 起本地假端点，不引入 HTTP/JSON 库。
 
 ## 二、`LlmClient`：换厂商是改配置，不是改代码
@@ -115,6 +115,18 @@ DecisionEngine engine = new CachingDecisionEngine(
 打分逻辑、阈值映射、LLM 传输、JSON 信封、兜底顺序都复用 `ai`，业务模块只写"什么信号算数、
 提示词怎么写"。下一个能力（自动修复补丁、规则生成、误报归因）照这个模式落地，不必再碰网络与
 打分机制。
+
+### 能力清单（每个 AI 特性插在哪）
+
+| 能力（业务模块） | 如何立在 `ai` 上 |
+| --- | --- |
+| 在线研判 `open-iast-triage` | `SignalRuleEngine`(IAST 规则) + `LlmDecisionEngine`(IAST prompt) + `CachingDecisionEngine` |
+| 离线复核 `TriageCli` | `Json` 读 findings + `LlmClient` + 同一 `TriagePipeline` 与缓存 |
+| 修复建议（下一步） | 复用 `LlmClient` + `Json`，prompt 要 "给出最小补丁/代码片段"，解析新字段 |
+| 规则/源汇生成（下一步） | 复用 `DecisionEngine`：把"候选方法+上下文"当 subject，输出"是否应作 source/sink" |
+| 误报归因（下一步） | 同上，`SignalRuleEngine` 先给确定性候选，LLM 复核 |
+
+差别只在 prompt 与字段映射；传输、缓存、兜底、JSON 解析都不必重写。
 
 ## 六、与 `triage` 的关系
 
