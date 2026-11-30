@@ -124,16 +124,22 @@ class VulnCheckMechanismTest {
   }
 
   @Test
-  void pathTraversalFiresOnlyWhenTaintReachesTheSuffix() {
+  void pathTraversalFiresOnlyWhenTheTraversalIsAttackerData() {
     SinkInterceptor sink =
         new SinkInterceptor(
             "pt", "path-traversal", Collections.<TaintPosition>emptyList(), SinkCatalog.defaults(), reporter);
 
-    // Taint covers the whole value up to the end: exploitable.
+    // A tainted ../ sequence: exploitable.
     String traversal = new String("/var/data/../../etc/passwd");
     Taint.tag(traversal, "http.parameter:file");
     sink.after(invocation(traversal));
     assertEquals(1, store.list().size());
+
+    // A tainted but benign name: taint alone must not escape the base directory.
+    String benign = new String("hello.txt");
+    Taint.tag(benign, "http.parameter:file");
+    sink.after(invocation(benign));
+    assertEquals(1, store.list().size(), "a plain file name is not a path traversal");
 
     // A path with a static safe prefix and tainted middle but a static suffix: not the suffix.
     String fixed = new String("evil");

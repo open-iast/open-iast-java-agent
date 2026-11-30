@@ -78,6 +78,10 @@ Then:
 curl "http://127.0.0.1:18080/greet?name=<script>alert(1)</script>"     # XSS
 curl "http://127.0.0.1:18080/search?q=1' UNION SELECT * FROM users"    # SQL injection
 curl "http://127.0.0.1:18080/exec?cmd=whoami"                          # command injection
+curl "http://127.0.0.1:18080/order?id=7"                               # IDOR (un-sanitised id)
+curl "http://127.0.0.1:18080/file?name=../../../../etc/passwd"         # path traversal
+curl "http://127.0.0.1:18080/redirect?to=https://evil.example"         # open redirect
+curl "http://127.0.0.1:18080/ssrf?url=http://169.254.169.254/"         # SSRF
 cat target/open-iast-findings.jsonl
 ```
 

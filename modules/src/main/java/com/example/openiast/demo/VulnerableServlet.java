@@ -96,6 +96,27 @@ public final class VulnerableServlet extends HttpServlet {
         out.print(OrderDao.findById(id == null ? "" : id));
         return;
       }
+      if ("/file".equals(path)) {
+        String name = request.getParameter("name");
+        // Path traversal: the path is temp-dir + attacker text. The rule names FileReaderBean.read,
+        // and the product's check fires only when the taint reaches the end of the path.
+        out.print("file:\n" + FileReaderBean.read(name == null ? "" : name));
+        return;
+      }
+      if ("/redirect".equals(path)) {
+        String to = request.getParameter("to");
+        // Open redirect: the browser is sent to an attacker-chosen URL. A relative target is not
+        // exploitable, so the rule reports only absolute/scheme-relative `to`.
+        new RedirectBean().redirect(response, to == null ? "" : to);
+        return;
+      }
+      if ("/ssrf".equals(path)) {
+        String url = request.getParameter("url");
+        // SSRF: the server fetches an attacker-chosen URL. The check fires when the URL's host is
+        // inside the tainted slice — the attacker picks where the server connects.
+        out.print("ssrf:\n" + OutboundHttpBean.fetch(url == null ? "" : url));
+        return;
+      }
       if ("/safe-greet".equals(path)) {
         String name = request.getParameter("name");
         // The same data reaches the same XSS sink, but through Encoder.escapeHtml, which the rule

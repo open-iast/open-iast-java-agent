@@ -19,8 +19,8 @@ and it is the reason the product plugin depends on `weaver-girl-api` and nothing
   base's own sinks.
 - Findings with rule id, severity, source label, sink, the tainted **slice** of the argument,
   the application call site, and trace/span ids.
-- A deliberately vulnerable demo application that proves SQL injection, XSS and command
-  injection end to end.
+- A deliberately vulnerable demo application that proves SQL injection, XSS, command injection,
+  IDOR, path traversal, open redirect and SSRF end to end.
 
 ## Quick start
 

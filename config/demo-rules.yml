@@ -18,6 +18,35 @@ sinks:
     positions: [P1]
     description: "Attacker text written to the response unchanged (reflected XSS)."
 
+  # Path traversal: the path is temp-dir + attacker text. The product's value-level check makes
+  # this rule fire only when the taint reaches the end of the path (attacker controls the suffix).
+  - id: path-traversal
+    className: com.example.openiast.demo.FileReaderBean
+    methodName: read
+    sinkKind: path-traversal
+    severity: HIGH
+    positions: [P0]
+    description: "Attacker text became a filesystem path (path traversal)."
+
+  # Open redirect: only an absolute or scheme-relative target is exploitable; the check enforces
+  # that, so a relative redirect does not report.
+  - id: open-redirect
+    className: com.example.openiast.demo.RedirectBean
+    methodName: redirect
+    sinkKind: redirect
+    severity: MEDIUM
+    positions: [P1]
+    description: "Attacker text became a redirect target (open redirect)."
+
+  # SSRF: fires only when the URL's host is inside the tainted slice.
+  - id: ssrf
+    className: com.example.openiast.demo.OutboundHttpBean
+    methodName: fetch
+    sinkKind: ssrf
+    severity: HIGH
+    positions: [P0]
+    description: "Attacker text became an outbound URL (SSRF)."
+
 sanitizers:
   # A correctly encoded value is safe for the XSS sink: the `tag` names the encoding this
   # sanitiser proves, so the sink's tag check exempts it (html-encoded is in xss's disallowed

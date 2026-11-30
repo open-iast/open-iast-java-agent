@@ -92,7 +92,9 @@ DongTai 是同目标的 Java IAST 参考实现。它的**架构与我们的约�
    滚动清理）+ `TaggingSanitizerInterceptor`（净化器打编码标签而非清污点，实现"对 XSS 安全、
    对 SQL 仍危险"）。sink 判定：污点 && 标签通过 && 值级检查通过 才报。
 4. **值级检查器（`SinkChecker`，DongTai `SinkSourceChecker` 的产品版）**：path-traversal/file-write
-   判"污点切片到达末尾"，ssrf 判"URL 主机在污点切片内"，redirect 判"绝对/协议相对 URL"。
+   判"`../`/`..\` 序列或开头绝对路径落在污点切片内"（污点仅覆盖到正常文件名末尾不算穿越），
+   ssrf 判"URL 主机在污点切片内"，redirect 判"绝对/协议相对 URL"。三类都已在 demo 靶场
+   （`/file`、`/redirect`、`/ssrf`）验证：正常文件名与相对重定向不报，攻击形态报。
 5. 全程不碰底座切面：位置/标签/值级判定都在 `SinkInterceptor` 里用底座 `Taint`/`Taint.ranges`；
    织入（sensor）仍只前置 `Taint.sink`；产品 sink 统一走 `Taint.sink` 一条 emit 路径（底座
    publisher + collector observer 各自消费，store 去重防双报）。

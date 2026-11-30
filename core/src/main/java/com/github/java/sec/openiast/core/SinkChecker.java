@@ -28,7 +28,7 @@ final class SinkChecker {
       return false;
     }
     if ("path-traversal".equals(sinkKind) || "file-write".equals(sinkKind)) {
-      return taintReachesEnd(value);
+      return hasTraversalInTaint(value);
     }
     if ("ssrf".equals(sinkKind)) {
       return hasAttackerHost(value);
@@ -41,19 +41,42 @@ final class SinkChecker {
   }
 
   /**
-   * Path traversal needs the attacker to control the <em>end</em> of the path: a {@code ../} in
-   * the middle of a longer attacker string still works, but DongTai's rule is the taint slice
-   * reaching the suffix, so a value whose tainted slice ends at the last character is the
-   * exploitable shape.
+   * Path traversal is exploitable only when the traversal itself is attacker data: a {@code ../}
+   * (or {@code ..\}) sequence inside a tainted slice, or an absolute path whose leading {@code /}
+   * is tainted. Taint that merely reaches the end of a benign name ({@code hello.txt}) does not
+   * make the path escape its directory, so it must not report.
    */
-  private static boolean taintReachesEnd(Object value) {
+  private static boolean hasTraversalInTaint(Object value) {
     if (!(value instanceof CharSequence)) {
       return true; // an object path: fall back to "tainted is exploitable"
     }
-    int length = ((CharSequence) value).length();
+    String text = ((CharSequence) value).toString();
     List<TaintRange> ranges = Taint.ranges(value);
+
+    // An absolute path supplied by the attacker escapes a relative base outright.
+    if (text.startsWith("/") && coversTaint(ranges, 0, 1)) {
+      return true;
+    }
+    // A traversal sequence only matters where the attacker controls it.
+    int at = 0;
+    while (true) {
+      int slash = text.indexOf("..", at);
+      if (slash < 0) {
+        return false;
+      }
+      boolean sequence = slash + 2 < text.length()
+          && (text.charAt(slash + 2) == '/' || text.charAt(slash + 2) == '\\');
+      if (sequence && coversTaint(ranges, slash, slash + 3)) {
+        return true;
+      }
+      at = slash + 1;
+    }
+  }
+
+  /** Whether some taint range overlaps {@code [from, to)}. */
+  private static boolean coversTaint(List<TaintRange> ranges, int from, int to) {
     for (TaintRange range : ranges) {
-      if (range.getEnd() == length) {
+      if (range.getStart() < to && range.getEnd() > from) {
         return true;
       }
     }

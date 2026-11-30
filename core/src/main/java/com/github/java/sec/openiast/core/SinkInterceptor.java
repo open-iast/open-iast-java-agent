@@ -3,7 +3,6 @@ package com.github.java.sec.openiast.core;
 import com.github.cc11001100.weavergirl.api.interceptor.Interceptor;
 import com.github.cc11001100.weavergirl.api.interceptor.MethodInvocation;
 import com.github.cc11001100.weavergirl.api.taint.Taint;
-import com.github.cc11001100.weavergirl.api.taint.TaintRange;
 import com.github.java.sec.openiast.common.Finding;
 import com.github.java.sec.openiast.common.RuleKind;
 import com.github.java.sec.openiast.common.Severity;
@@ -182,7 +181,8 @@ final class SinkInterceptor implements Interceptor {
     // One emit, one path: Taint.sink asks the base to check and emit. The base publisher notifies
     // the grading listener (which fills the product store) and the collector's observer (which
     // writes the JSONL), so a product sink and the base's own sinks report identically. Building a
-    // Finding here and also recording it would double-report.
+    // Finding here and also recording it would double-report. The base's emit already reports one
+    // finding per distinct tainted slice, so the product does not have to split the value itself.
     Taint.sink(sinkKind, taintedValue);
   }
 }
