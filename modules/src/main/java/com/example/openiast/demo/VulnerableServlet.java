@@ -117,6 +117,19 @@ public final class VulnerableServlet extends HttpServlet {
         out.print("ssrf:\n" + OutboundHttpBean.fetch(url == null ? "" : url));
         return;
       }
+      if ("/format".equals(path)) {
+        String name = request.getParameter("name");
+        // The value is rendered through String.format before it reaches the SQL sink: the
+        // deformation boundary. Its mark must survive format() for the finding to appear.
+        out.print("format:\n" + Database.findUser(Formatter.query(name == null ? "" : name)));
+        return;
+      }
+      if ("/split".equals(path)) {
+        String name = request.getParameter("name");
+        // split() scatters slices across pieces; the first piece must stay tainted.
+        out.print("split:\n" + Database.findUser(Formatter.firstToken(name == null ? "" : name)));
+        return;
+      }
       if ("/safe-greet".equals(path)) {
         String name = request.getParameter("name");
         // The same data reaches the same XSS sink, but through Encoder.escapeHtml, which the rule

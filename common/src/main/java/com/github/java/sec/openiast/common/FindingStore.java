@@ -41,6 +41,37 @@ public final class FindingStore {
     return true;
   }
 
+  /**
+   * Replace a recorded finding with a widened version of itself (the same dedupe key, a larger
+   * slice). Used when a whole-value sink's later slice extends the attacker-controlled span: the
+   * report should show the union, not one line per slice.
+   */
+  public synchronized void replace(Finding prior, Finding widened) {
+    if (prior == null || widened == null) {
+      return;
+    }
+    if (!prior.dedupeKey().equals(widened.dedupeKey())) {
+      return; // a genuinely different finding: not a widening, leave both
+    }
+    // Rebuild the deque in one pass: no concurrent modification while iterating.
+    Deque<Finding> rebuilt = new ArrayDeque<Finding>(findings.size());
+    boolean replaced = false;
+    for (Finding f : findings) {
+      rebuilt.addLast(f.dedupeKey().equals(prior.dedupeKey()) ? widened : f);
+      replaced = true;
+    }
+    if (replaced) {
+      findings.clear();
+      findings.addAll(rebuilt);
+    } else {
+      // The prior was evicted or never present; just add the widened one under its key.
+      if (seenKeys.add(widened.dedupeKey())) {
+        findings.addLast(widened);
+        recorded++;
+      }
+    }
+  }
+
   /** A copy of every finding held now, oldest first. */
   public synchronized List<Finding> list() {
     return new ArrayList<Finding>(findings);

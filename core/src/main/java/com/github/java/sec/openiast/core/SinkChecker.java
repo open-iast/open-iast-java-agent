@@ -36,8 +36,22 @@ final class SinkChecker {
     if ("redirect".equals(sinkKind)) {
       return hasAttackerRedirectTarget(value);
     }
-    // Every other kind rests on taint alone.
     return true;
+  }
+
+
+  /**
+   * Whether the sink's judgement comes from the value as a whole. When it does, the product reports
+   * one merged finding for the value instead of one per tainted slice: the base fires a finding per
+   * slice, and a long statement assembled from many request values would otherwise flood the report
+   * with near-identical lines. The content-check kinds (path/redirect/SSRF) say which span matters,
+   * so they keep the engine's per-slice detail.
+   */
+  static boolean judgesWholeValue(String sinkKind) {
+    return !"path-traversal".equals(sinkKind)
+        && !"file-write".equals(sinkKind)
+        && !"ssrf".equals(sinkKind)
+        && !"redirect".equals(sinkKind);
   }
 
   /**

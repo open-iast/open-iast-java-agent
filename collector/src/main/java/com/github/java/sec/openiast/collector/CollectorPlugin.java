@@ -64,6 +64,32 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
   private final Object writeLock = new Object();
   private volatile boolean enabled;
 
+  /**
+   * A bounded set of {@code (trace, sink, source, call site)} keys already exported. Within one
+   * request the base fires one finding per tainted slice, and the same sink can be reached on
+   * every retry of a long-lived string; without a key, the same vulnerability is written once per
+   * slice and once per request. The base's own store dedupes per trace only, so the exporter keeps
+   * its own key to keep the JSONL at one line per distinct finding.
+   */
+  static final int MAX_DEDUPE_KEYS = 20000;
+
+  private final java.util.Set<String> exportedKeys =
+      java.util.Collections.newSetFromMap(new BoundedLru<String, Boolean>());
+
+  /** An LRU map that evicts its eldest key once the export history reaches the cap. */
+  private static final class BoundedLru<K, V> extends java.util.LinkedHashMap<K, V> {
+    private static final long serialVersionUID = 1L;
+
+    BoundedLru() {
+      super(16, 0.75f, true);
+    }
+
+    @Override
+    protected boolean removeEldestEntry(java.util.Map.Entry<K, V> eldest) {
+      return size() > MAX_DEDUPE_KEYS;
+    }
+  }
+
   @Override
   public String name() {
     return NAME;
@@ -127,6 +153,23 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
       }
     } catch (Throwable ignored) {
       // Trace correlation is best-effort.
+    }
+
+    // One line per distinct finding: the same (trace, sink, source, call site) seen again is the
+    // same vulnerability, whether it is a second slice of the same value or a later request.
+    String key =
+        (traceId == null ? "" : traceId)
+            + '|' + sinkKind
+            + '|' + sourceLabel
+            + '|' + (callerClass == null ? "" : callerClass)
+            + '.' + (callerMethod == null ? "" : callerMethod)
+            + ':' + line;
+    boolean fresh;
+    synchronized (exportedKeys) {
+      fresh = exportedKeys.add(key);
+    }
+    if (!fresh) {
+      return;
     }
 
     String json =

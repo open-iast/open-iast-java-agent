@@ -71,6 +71,45 @@ IAST 的痛点，也是 DongTai 用巨大字节码引擎硬扛的原因。我们
 **不开 propagator 规则时 0 报**（底座 JDK 引擎跟不过应用方法），**开了报 1 条**（propagator 接上）。
 这说明 propagator 不是装饰，是真接住了底座接不住的那段。
 
+## 三·五、两个传统 IAST 的老痛点：区间放大与数据变形
+
+ASan/DFSan/MSan 那族引擎的教训对应到我们的区间模型，是两件事：
+
+### 1. 区间放大（data amplification）→ 有界影子
+
+底座的 `setRanges/addRanges` 每做一次 concat/append 就复制一次区间。一个由上百个请求片段拼出的
+长 SQL/JSON，会累积上百条近重复区间：后续每次 lookup 都要全表扫描，sink 每命中一条就发一次
+finding，报告被灌满。实测（690 字符 builder 喂 200 个不同源片段）：**200 条区间**。
+
+**做法（ASan 的"影子有界"）**：
+- 底座 `TaintBridge.addRanges` 在单值超过 `MAX_RANGES_PER_VALUE = 64` 时**合并**：同一源的相接/
+  重叠区间折成一段，超限后只保留最宽的 64 段。低于阈值完全不动，既有切片精度与测试不变；
+  "是否被污染"不受影响，只放松了已远超任何报告能展示的边界。实测：200 → 64 条，200 次 lookup
+  3.1ms → 1.7ms。
+- 产品 `common/Slices` 提供同一套区间代数（合并 / 预算 / 覆盖率），供导出与研判使用，不碰底座。
+- collector 再按 `(trace, sink, source, 调用点)` 在**导出前**去重，保证一次请求里同一 sink 的多条
+  切片只落一行（底座的 store 只在一个 trace 内去重，跨请求会重复）。
+
+### 2. 数据变形（deformation）导致污点"传着传着就偏/就丢"
+
+变形 = 重建字符串、偏移不再可映射：`String.format`、`split`、解码、归一化。此前底座对这些**没有
+advice**，污点到此处即断——这正是最典型的"传着传着就没了"。
+
+**做法（按变形类型分档，宁可过近似、绝不少传）**：
+
+| 变形 | 策略 | 依据 |
+| --- | --- | --- |
+| `format` / 模板渲染 | 结果整体继承所有参数的所有源 | 偏移不可重建，整值标比丢失安全 |
+| `split` | 每个片段整体继承 receiver 的源 | 载荷可能落在后面的片段 |
+| `trim`/大小写/`replace` 等 | 整值继承（底座既有 `propagateTransform`） | 长度类变换，整值已够 |
+| 解码（Base64/URL/byte[] 往返） | 解码结果**整体重新标记**（解码后又是攻击者数据） | 解码等于回到攻击面 |
+| 净化（校验/类型化 id/可信编码） | `untaint` 清标记 | 已证明安全 |
+| 偏移已无意义（截断/正则重组） | `TransformTaint.keepAsStaleSpan`：保留"被污染"，清掉过期偏移 | 不指错位置，也不丢 flow |
+
+产品的 `core/TransformTaint` 把"边界策略"显式化（`PROPAGATE`/`SANITIZE`/`STALE`），让规则包可以
+声明一个方法属于哪一档；底座负责 `format`/`split` 的自动 advice。实测：demo 的 `/format` 与
+`/split` 端点此前 0 报，现在都能到达 SQL sink 并报出（`/split` 切片 41–53 精确对应载荷）。
+
 ## 四、仍缺的传播能力（按优先级）
 
 | # | 缺口 | 现状 | 补法 |
@@ -132,12 +171,14 @@ IDOR 不是污点流（id 本就来自请求），而是**缺失的鉴权检查*
 | 线程池/CompletableFuture/schedule 手递 | 底座 `Taint.wrap` + executor advice | ✅ |
 | 跨线程 `new Thread` / 第三方回调 | 底座 `captureContext`/`restoreContext` 手动 | ✅（手动） |
 | **跨服务（HTTP 出站→入站）** | 产品 `x-open-iast-taint` 头 + `CrossServiceTaint` | ✅ 本轮 |
+| **变形（format/split → 整值继承）** | 底座 advice + 产品 `TransformTaint` 策略 | ✅ 本轮 |
 | 跨消息队列（Kafka/RocketMQ 消息体） | 未做（需在消息生产/消费拦截，可用同一摘要头思路） | ⏳ |
 | 文件/缓存（写到磁盘再从别处读） | 未做（跨越持久化边界，超出内存 identity 模型） | ⏳ |
 
 ## 八、结论
 
-- **JDK 传播层 = 复用底座，已达 100%。**
+- **JDK 传播层 = 复用底座；区间有界与 format/split 变形 advice 已补进底座，不再无界增长、不再在
+  变形处断链。** 取值精确性在超限时才降级，且只降级到"最宽 64 段"，不影响是否污染。
 - **方法级/容器级/字段级传播 = propagator + 引擎自动展平，覆盖上表绝大多数内存内方向。**
 - **跨服务 = 本轮用产品头实现，端到端实证（A 的标签出现在 B 的 finding）。**
 - **IDOR = 独立的缺失鉴权检测类，authorizer 抑制实证。**

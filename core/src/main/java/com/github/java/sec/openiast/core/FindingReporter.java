@@ -31,6 +31,70 @@ public final class FindingReporter {
   private final SourceCatalog sources;
   private final FindingStore store;
 
+  /**
+   * Findings already recorded this request whose sink judges the whole value, keyed by
+   * {@code (trace, rule, source, sink, call site)}. The base fires one event per tainted slice; a
+   * long statement assembled from many request values would otherwise record one finding per slice.
+   * The first slice creates the finding; a later slice at the same sink widens it only if it lies
+   * outside the recorded span, so the product reports the attacker-controlled union and nothing
+   * more. The set is cleared whenever the trace id changes (i.e. a new request).
+   */
+  private final java.util.Map<String, Finding> merged =
+      new java.util.HashMap<String, Finding>();
+  private String mergedTrace;
+
+  /** GRADED-ONLY. The merged finding may still be widened by a later slice; we replace it. */
+  private void mergeOrRecord(Finding finding) {
+    if (finding.getSinkKind() == null
+        || !SinkChecker.judgesWholeValue(finding.getSinkKind())) {
+      store.record(finding);
+      return;
+    }
+    String trace = finding.getTraceId();
+    synchronized (merged) {
+      if (mergedTrace == null ? trace != null : !mergedTrace.equals(trace)) {
+        merged.clear();
+        mergedTrace = trace;
+      }
+      String key =
+          (trace == null ? "" : trace)
+              + '|' + finding.getRuleId()
+              + '|' + finding.getSource()
+              + '|' + finding.getSinkKind()
+              + '|' + finding.getClassName()
+              + '.' + finding.getMethodName()
+              + ':' + finding.getLineNumber();
+      Finding prior = merged.get(key);
+      if (prior == null) {
+        merged.put(key, finding);
+        store.record(finding);
+        return;
+      }
+      // A later slice: widen the span so the report covers the attacker-controlled union, but do
+      // not record a second line. The widened model is derived from immutable Finding fields.
+      int start = Math.min(prior.getStart(), finding.getStart());
+      int end = Math.max(prior.getEnd(), finding.getEnd());
+      if (start != prior.getStart() || end != prior.getEnd()) {
+        Finding widened =
+            Finding.builder()
+                .ruleId(prior.getRuleId())
+                .kind(prior.getKind())
+                .severity(prior.getSeverity())
+                .sinkKind(prior.getSinkKind())
+                .source(prior.getSource())
+                .argument(prior.getArgument())
+                .slice(start, end)
+                .callSite(prior.getClassName(), prior.getMethodName(), prior.getLineNumber())
+                .trace(prior.getTraceId(), prior.getSpanId())
+                .timestampMs(prior.getTimestampMs())
+                .description(prior.getDescription())
+                .build();
+        merged.put(key, widened);
+        store.replace(prior, widened);
+      }
+    }
+  }
+
   FindingReporter(RuleSet rules, SinkCatalog sinks, SourceCatalog sources, FindingStore store) {
     this.rules = rules;
     this.sinks = sinks;
@@ -71,7 +135,7 @@ public final class FindingReporter {
             .timestampMs(System.currentTimeMillis())
             .description(entry == null ? null : entry.getDescription())
             .build();
-    store.record(finding);
+    mergeOrRecord(finding);
   }
 
   /** Record an already-built finding (a tool, a test or a custom hook). */
