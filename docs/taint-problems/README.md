@@ -58,7 +58,8 @@ ASan 的"影子"是**每个内存字节定长**（1 byte 标 1 byte 内存），
 
 | 子问题 | 状态 | 落在哪 |
 | --- | --- | --- |
-| 区间放大：有界影子（每值 ≤64 段，超限按源合并） | ✅ 底座 `TaintBridge.addRanges` | [01](01-amplification.md) |
+| 区间放大：同源折叠（每次 add 都把相接同源并成一段） | ✅ 底座 `TaintBridge.foldSameSource` | [01](01-amplification.md) |
+| 区间放大：有界影子（每值 ≤64 段，多源超限按宽裁剪） | ✅ 底座 `TaintBridge.coalesce` | [01](01-amplification.md) |
 | 区间代数（合并/预算/覆盖率） | ✅ 产品 `common/Slices` | [01](01-amplification.md) |
 | 报告放大：整值 sink 合并为一条并加宽 span | ✅ `FindingReporter`/`FindingStore.replace` | [01](01-amplification.md) |
 | 导出放大：跨请求按 `(trace,sink,source,调用点)` 去重 | ✅ collector | [01](01-amplification.md) |
