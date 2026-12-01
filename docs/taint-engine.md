@@ -72,6 +72,8 @@ IAST 的痛点，也是 DongTai 用巨大字节码引擎硬扛的原因。我们
 这说明 propagator 不是装饰，是真接住了底座接不住的那段。
 
 ## 三·五、两个传统 IAST 的老痛点：区间放大与数据变形
+> 详细拆解见专题目录 [taint-problems/](taint-problems/README.md)：[01 放大](taint-problems/01-amplification.md)、[02 变形与断链](taint-problems/02-deformation-and-breaks.md)。以下为摘要。
+
 
 ASan/DFSan/MSan 那族引擎的教训对应到我们的区间模型，是两件事：
 

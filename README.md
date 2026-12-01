@@ -51,6 +51,7 @@ Each request produces a graded finding. Full deployment instructions:
 | Rule pack format (sources, sinks, sanitisers, positions, grader) | [docs/rules.md](docs/rules.md) |
 | Per-cut capability audit (every hook on Weaver-Girl) + DongTai gap analysis | [docs/capability-audit.md](docs/capability-audit.md) |
 | Taint propagation engine: layers, coverage, remaining gaps | [docs/taint-engine.md](docs/taint-engine.md) |
+| Deep dive: the two hard taint problems — amplification & deformation/breaks | [docs/taint-problems/](docs/taint-problems/README.md) |
 | IDOR detection: taint semantics, value tracking, bench repo | [docs/idor.md](docs/idor.md) |
 | Triage: the decision layer over plain taint (heuristic + LLM) | [docs/triage.md](docs/triage.md) |
 | `ai`: the generic AI foundation (LLM client + JEV-style decision engine) | [docs/ai.md](docs/ai.md) |
