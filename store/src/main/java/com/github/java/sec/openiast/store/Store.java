@@ -32,6 +32,18 @@ public final class Store {
   }
 
   public static void closeScope() {
+    Scope scope = CURRENT.get();
+    if (scope != null) {
+      // Release every reference the scope held so the whole cell graph is collectable at once,
+      // rather than waiting for the ThreadLocal entry to be replaced. Ids/tables are cleared too,
+      // because a reused pooled thread must not see a prior request's shapes.
+      scope.pool.clear();
+      scope.values.clear();
+      scope.marks.clear();
+      scope.cellValues.clear();
+      scope.cache.clear();
+      scope.stats.clear();
+    }
     CURRENT.remove();
   }
 
@@ -183,6 +195,43 @@ public final class Store {
   }
 
   // ---- queries ----
+
+  /** Intern a source label and return its ref (root or the stored derivation). */
+  public static SourceRef sourceRef(String label) {
+    Scope scope = requireScope();
+    return scope.sources.ref(label);
+  }
+
+  /** Record a derived source: {@code label} came from {@code parent} via {@code via}. */
+  public static SourceRef derive(String label, SourceRef parent, String via) {
+    Scope scope = requireScope();
+    return scope.sources.derive(label, parent, via);
+  }
+
+  /** The source lineage of {@code value}: root inputs first, derived forms last. */
+  public static List<String> lineages(Object value) {
+    Scope scope = CURRENT.get();
+    Cell cell = scope == null || value == null ? null : scope.marks.get(value);
+    if (cell == null) {
+      return new ArrayList<String>();
+    }
+    List<String> out = new ArrayList<String>();
+    for (int id : cell.sources.ids()) {
+      SourceRef ref = scope.sources.ref(id);
+      out.addAll(ref == null ? new ArrayList<String>() : ref.lineage());
+    }
+    return out;
+  }
+
+  /** The deformation history of {@code value}, oldest input first. */
+  public static List<Provenance.Step> provenance(Object value) {
+    Scope scope = CURRENT.get();
+    Cell cell = scope == null || value == null ? null : scope.marks.get(value);
+    if (cell == null) {
+      return new ArrayList<Provenance.Step>();
+    }
+    return Provenance.of(cell, scope.sources, 256);
+  }
 
   public static Cell cellOf(Object value) {
     Scope scope = CURRENT.get();
@@ -397,6 +446,12 @@ public final class Store {
   }
 
   /** How many logical values the current scope has interned. */
+  /** How many tracked cells are still strongly reachable (leak/diagnostic probe). */
+  public static int aliveCells() {
+    Scope scope = CURRENT.get();
+    return scope == null ? 0 : scope.probe.alive();
+  }
+
   public static int valuesCount() {
     Scope scope = CURRENT.get();
     return scope == null ? 0 : scope.values.size();
@@ -498,6 +553,7 @@ public final class Store {
     }
     scope.stats.cellsCreated++;
     scope.stats.maxCells = Math.max(scope.stats.maxCells, scope.pool.size());
+    scope.probe.track(cell);
     scope.marks.put(value, cell);
     return cell;
   }
@@ -538,7 +594,33 @@ public final class Store {
     final IdentityHashMap<Cell, TaintValue> cellValues = new IdentityHashMap<Cell, TaintValue>();
     final LinkedHashMap<Cell, List<Range>> cache = new LimitedCache();
     final StoreStats stats = new StoreStats();
+    final LeakProbe probe = new LeakProbe();
     final int maxDepth = DEFAULT_MAX_DEPTH;
+  }
+
+  /** Weak handles to every cell this scope ever interned, for leak tests and diagnostics. */
+  static final class LeakProbe {
+    private final java.util.List<java.lang.ref.WeakReference<Cell>> live =
+        new java.util.ArrayList<java.lang.ref.WeakReference<Cell>>();
+
+    synchronized void track(Cell cell) {
+      live.add(new java.lang.ref.WeakReference<Cell>(cell));
+    }
+
+    synchronized void clear() {
+      live.clear();
+    }
+
+    /** Number of tracked cells still strongly reachable. */
+    synchronized int alive() {
+      int n = 0;
+      for (java.lang.ref.WeakReference<Cell> w : live) {
+        if (w.get() != null) {
+          n++;
+        }
+      }
+      return n;
+    }
   }
 
   /** An LRU cache of expanded slices, capped so a long request cannot grow it without bound. */

@@ -2,7 +2,10 @@
 
 > 状态：**已实现（store 40 测试全绿）**。四层抽象全部落地：`TaintValue` 逻辑值层、`ObjectShape`
 >（Cell 上的 fields/elements 结构污点）、`TagSet` 标签位集（随传播、随 scope 清理）、`Encode/
-> Validate` 语义算子、`GraphCodec` 对标签/字段/元素往返、`StoreStats` 规模观测。代码在后。
+> Validate` 语义算子、`GraphCodec` 对标签/字段/元素往返、`StoreStats` 规模观测。
+> 第二轮补充：`Provenance`（从 sink 值回看变形路径与每步来源）、`SourceRef` 来源派生链
+>（"来自 q 经 decode 后的形态"）、`closeScope` 主动释放全部结构 + `LeakProbe`(aliveCells)
+> 泄漏探针。store 46 测试全绿。
 
 ## 一、现有抽象（`03` 交付版）的真实缺口
 
