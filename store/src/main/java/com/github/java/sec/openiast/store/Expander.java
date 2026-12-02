@@ -68,7 +68,14 @@ public final class Expander {
       }
       return;
     }
-    if (cell.op.kind == OpKind.KEEP || cell.a == null) {
+    // A true leaf is a source (KEEP with no children). An APPEND/UNION with a null child is a
+    // deformation whose first operand was untracked, not a leaf — it must fall through so the
+    // second operand is placed at the right offset.
+    boolean leaf =
+        cell.op.kind == OpKind.KEEP
+            && cell.a == null && cell.b == null
+            && cell.fields.isEmpty() && cell.elements.isEmpty();
+    if (leaf) {
       for (int id : cell.sources.ids()) {
         out.add(new Range(from + shift, to + shift, table.label(id)));
       }
@@ -80,9 +87,22 @@ public final class Expander {
       }
       return;
     }
-    int aLen = cell.a.length;
+    int aLen = cell.a == null ? 0 : cell.a.length;
     switch (cell.op.kind) {
-      case APPEND:
+      case APPEND: {
+        // b starts at the append offset (op.p1), which is correct even when a is an untracked
+        // clean prefix (a == null with aLen == 0 would otherwise mis-place b at 0).
+        int offset = Math.max(0, cell.op.p1);
+        if (cell.a != null) {
+          expandInto(cell.a, depth + 1, from, Math.min(to, cell.a.length), shift, table, maxDepth, out);
+        }
+        if (cell.b != null) {
+          expandInto(
+              cell.b, depth + 1, Math.max(0, from - offset), to - offset,
+              shift + offset, table, maxDepth, out);
+        }
+        break;
+      }
       case CONCAT:
         expandInto(cell.a, depth + 1, from, Math.min(to, aLen), shift, table, maxDepth, out);
         if (cell.b != null) {

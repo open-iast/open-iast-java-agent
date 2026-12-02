@@ -684,6 +684,34 @@ public final class Store {
     return scope == null ? 0 : scope.values.size();
   }
 
+  // ---- execution subgraph ----
+
+  /** Begin an execution trace (an interface call) on this thread's scope. */
+  public static Trace beginTrace(String name) {
+    Scope scope = requireScope();
+    Trace trace = new Trace(scope.nextTraceId++, name, scope);
+    scope.trace = trace;
+    return trace;
+  }
+
+  /** Close the current trace: it keeps its flows and metadata; the scope outlives it. */
+  public static Trace endTrace(Trace trace) {
+    if (trace != null) {
+      trace.close();
+    }
+    Scope scope = CURRENT.get();
+    if (scope != null && scope.trace == trace) {
+      scope.trace = null;
+    }
+    return trace;
+  }
+
+  /** The trace currently recording on this thread, or null. */
+  public static Trace trace() {
+    Scope scope = CURRENT.get();
+    return scope == null ? null : scope.trace;
+  }
+
   public static StoreStats stats() {
     Scope scope = CURRENT.get();
     return scope == null ? new StoreStats() : scope.stats;
@@ -873,6 +901,10 @@ public final class Store {
     int maxNodes = 0;
     /** Countdown to the next automatic checkpoint; avoids collecting on every propagation. */
     int sinceCheckpoint = 0;
+    /** The execution trace currently recording, if any. */
+    Trace trace;
+    /** Monotonic trace id within the scope. */
+    long nextTraceId = 1;
   }
 
   /** Weak handles to every cell this scope ever interned, for leak tests and diagnostics. */
