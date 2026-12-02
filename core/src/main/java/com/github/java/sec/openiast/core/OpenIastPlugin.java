@@ -47,6 +47,7 @@ public final class OpenIastPlugin extends AbstractPlugin {
   private volatile FindingReporter reporter;
   private final FindingStore store = new FindingStore();
   private BaseFindingListener listener;
+  private StoreEngine storeEngine;
   private com.github.java.sec.openiast.idor.IdorEngine idorEngine;
   private com.github.cc11001100.weavergirl.api.plugin.InstrumentationHandle.Retransformation
       sensorRegistration;
@@ -91,6 +92,14 @@ public final class OpenIastPlugin extends AbstractPlugin {
 
     // Grade the base's own findings (SQL, command execution, and any product sink) by listening
     // on its publisher.
+    // The graph storage engine: every request is a Trace the source/propagate/sink hooks feed.
+    String flowPath = context.getConfig("store.flowFile", "");
+    this.storeEngine = new StoreEngine(
+        context.getConfigBoolean("store.enabled", true),
+        context.getConfigInt("store.checkpointBudget", 0),
+        flowPath == null || flowPath.isEmpty() ? null : new java.io.File(flowPath));
+    this.storeEngine.install();
+
     this.listener = BaseFindingListener.install(reporter);
     // TaintFindings.install() is idempotent and makes the base publish iast-finding at all. The
     // servlet plugin calls it in openScope, but a JDBC-only application may never open a scope, so
@@ -398,6 +407,8 @@ public final class OpenIastPlugin extends AbstractPlugin {
 
   @Override
   public void destroy() {
+    StoreEngine.uninstall();
+    storeEngine = null;
     OpenIAST.deactivate();
     if (idorEngine != null) {
       idorEngine.stop();

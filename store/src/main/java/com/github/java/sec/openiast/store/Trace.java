@@ -23,12 +23,15 @@ public final class Trace {
   private final List<Flow> flows = new ArrayList<Flow>();
   private volatile boolean ended;
   private Store.Scope scope;
+  /** Retained after close so flows' lazy slices/labels still resolve. */
+  private final SourceTable sourceTable;
 
   Trace(long id, String name, Store.Scope scope) {
     this.id = id;
     this.name = name == null ? "trace-" + id : name;
     this.startMs = System.currentTimeMillis();
     this.scope = scope;
+    this.sourceTable = scope == null ? new SourceTable() : scope.sources;
   }
 
   public long id() {
@@ -54,7 +57,7 @@ public final class Trace {
   }
 
   SourceTable sources() {
-    return scope == null ? new SourceTable() : scope.sources;
+    return sourceTable;
   }
 
   int maxDepth() {
@@ -73,6 +76,9 @@ public final class Trace {
    */
   public Flow sink(String sinkKind, Object value) {
     Cell cell = Store.cellOf(value);
+    if (cell == null || !cell.isTainted()) {
+      return null; // a value with no source is not a flow from source to sink
+    }
     Flow flow = new Flow(sinkKind, cell, System.currentTimeMillis(), this);
     flows.add(flow);
     return flow;

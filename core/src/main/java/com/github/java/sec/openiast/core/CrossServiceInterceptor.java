@@ -27,10 +27,31 @@ final class CrossServiceInterceptor implements Interceptor {
     if (request == null) {
       return;
     }
+    StoreEngine engine = StoreEngine.current();
+    if (engine != null) {
+      engine.begin("service." + inv.getTarget().getClass().getSimpleName());
+    }
     try {
       CrossServiceTaint.inbound(request);
     } catch (Throwable ignored) {
       // best-effort; never fail the request
     }
+  }
+
+  @Override
+  public void after(MethodInvocation inv) {
+    StoreEngine engine = StoreEngine.current();
+    if (engine != null) {
+      try {
+        engine.end();
+      } catch (Throwable ignored) {
+        // telemetry must never fail the request
+      }
+    }
+  }
+
+  @Override
+  public void onException(MethodInvocation inv) {
+    after(inv);
   }
 }

@@ -178,6 +178,11 @@ final class SinkInterceptor implements Interceptor {
     if (reporter == null) {
       return;
     }
+    // Record the flow in the execution subgraph before the one emit path.
+    StoreEngine e = StoreEngine.current();
+    if (e != null) {
+      e.onSink(sinkKind, taintedValue);
+    }
     // One emit, one path: Taint.sink asks the base to check and emit. The base publisher notifies
     // the grading listener (which fills the product store) and the collector's observer (which
     // writes the JSONL), so a product sink and the base's own sinks report identically. Building a

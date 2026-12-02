@@ -18,12 +18,20 @@ public final class Flow {
   private final Cell cell;
   private final long atMs;
   private final Trace trace;
+  /** Source labels captured at the moment of the sink, so a flow survives the trace's close. */
+  private final java.util.List<String> capturedSources;
+  /** Provenance captured at the moment of the sink (cheap: a pointer + lazy list). */
+  private final java.util.List<Provenance.Step> capturedProvenance;
 
   Flow(String sinkKind, Cell cell, long atMs, Trace trace) {
     this.sinkKind = sinkKind;
     this.cell = cell;
     this.atMs = atMs;
     this.trace = trace;
+    this.capturedSources = cell == null ? java.util.Collections.<String>emptyList()
+        : java.util.Collections.unmodifiableList(cell.labels(trace.sources()));
+    this.capturedProvenance = cell == null ? java.util.Collections.<Provenance.Step>emptyList()
+        : java.util.Collections.unmodifiableList(Provenance.of(cell, trace.sources(), 256));
   }
 
   public String sinkKind() {
@@ -44,18 +52,12 @@ public final class Flow {
 
   /** The source labels this flow carried, in order. */
   public List<String> sources() {
-    if (cell == null || trace == null) {
-      return Collections.emptyList();
-    }
-    return cell.labels(trace.sources());
+    return capturedSources;
   }
 
   /** The deformation path from the source to the sink (oldest input first). */
   public List<Provenance.Step> provenance() {
-    if (cell == null || trace == null) {
-      return Collections.emptyList();
-    }
-    return Provenance.of(cell, trace.sources(), 256);
+    return capturedProvenance;
   }
 
   /** The slices at the sink, computed on demand. */

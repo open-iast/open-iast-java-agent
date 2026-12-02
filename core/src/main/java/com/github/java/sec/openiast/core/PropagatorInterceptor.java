@@ -168,6 +168,10 @@ final class PropagatorInterceptor implements Interceptor {
       }
       Object result = inv.getReturnValue();
       copyInto(result, sources);
+      StoreEngine e = StoreEngine.current();
+      if (e != null && sources.size() == 1) {
+        e.onPropagate(sources.get(0), result);
+      }
       return;
     }
     if (target.isObject()) {

@@ -1,0 +1,184 @@
+package com.github.java.sec.openiast.core;
+
+import com.github.java.sec.openiast.store.Cell;
+import com.github.java.sec.openiast.store.Flow;
+import com.github.java.sec.openiast.store.GraphStats;
+import com.github.java.sec.openiast.store.Op;
+import com.github.java.sec.openiast.store.Store;
+import com.github.java.sec.openiast.store.Trace;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * The adapter between the upper taint engine and the lower graph store.
+ *
+ * <p>The running program is a huge graph; an interface call carves an execution subgraph out of
+ * it. This adapter owns that subgraph's {@link Trace}: source rules record origins, propagators
+ * record derivations, sinks record flows; all of it lands in the store's cells, and the trace's
+ * flows are handed back at request end for reporting.
+ *
+ * <p>It lives in the plugin's loader where the store classes are visible. Hooks that run inside
+ * the base's bootstrap-shared seam must catch only JDK types and call this engine from the
+ * application thread (the interceptors do that), never reach the store classes directly from
+ * bootstrap code.
+ */
+final class StoreEngine {
+
+  private static volatile StoreEngine CURRENT;
+
+  static StoreEngine current() {
+    return CURRENT;
+  }
+
+  private final boolean enabled;
+  private final int checkpointBudget;
+  /** Optional JSONL of traces/flows: evidence of the store->report hand-off. */
+  private final File flowFile;
+  private volatile Trace trace;
+  private volatile boolean recording;
+
+  StoreEngine(boolean enabled, int checkpointBudget, File flowFile) {
+    this.enabled = enabled;
+    this.checkpointBudget = checkpointBudget;
+    this.flowFile = flowFile;
+  }
+
+  void install() {
+    CURRENT = this;
+  }
+
+  static void uninstall() {
+    CURRENT = null;
+  }
+
+  boolean enabled() {
+    return enabled;
+  }
+
+  /** Open the execution subgraph for the current request. */
+  void begin(String name) {
+    if (!enabled) {
+      return;
+    }
+    if (!Store.hasScope()) {
+      Store.openScope();
+    }
+    if (checkpointBudget > 0) {
+      Store.setCheckpointPolicy(checkpointBudget);
+    }
+    this.trace = Store.beginTrace(name);
+    this.recording = true;
+  }
+
+  /** A source rule tagged {@code value}. */
+  void onSource(Object value, String label) {
+    if (!recording || trace == null || value == null) {
+      return;
+    }
+    try {
+      trace.source(value, label);
+    } catch (Throwable ignored) {
+      // recording never breaks the source hook
+    }
+  }
+
+  /** A propagator carried taint from {@code from} to {@code to}. */
+  void onPropagate(Object from, Object to) {
+    if (!recording || trace == null || from == null || to == null) {
+      return;
+    }
+    try {
+      Cell fromCell = Store.cellOf(from);
+      if (fromCell != null) {
+        Store.op(to, Op.keep(), fromCell, null);
+      }
+    } catch (Throwable ignored) {
+      // recording never breaks the propagator
+    }
+  }
+
+  /** A sink rule saw a tainted value; a Flow is appended in O(1). */
+  Flow onSink(String sinkKind, Object value) {
+    if (!recording || trace == null || value == null) {
+      return null;
+    }
+    try {
+      return trace.sink(sinkKind, value);
+    } catch (Throwable ignored) {
+      return null;
+    }
+  }
+
+  /** Close the subgraph and return the flows it captured, youngest last. */
+  List<Flow> end() {
+    List<Flow> flows = new ArrayList<Flow>();
+    Trace current = this.trace;
+    recording = false;
+    this.trace = null;
+    if (current != null) {
+      flows.addAll(current.flows());
+      Store.endTrace(current);
+      report(current, flows);
+    }
+    try {
+      Store.releaseScopeRoots();
+      Store.closeScope();
+    } catch (Throwable ignored) {
+      // no scope was opened: nothing to release
+    }
+    return flows;
+  }
+
+  /** Append one JSON line per trace with its flows: the store-to-report hand-off, observable. */
+  private void report(Trace trace, List<Flow> flows) {
+    if (flowFile == null || flows.isEmpty()) {
+      return;
+    }
+    try (Writer w = new BufferedWriter(new OutputStreamWriter(
+        new FileOutputStream(flowFile, true), "UTF-8"))) {
+      StringBuilder line = new StringBuilder();
+      line.append("{\"trace\":\"").append(esc(trace.name())).append("\",\"flows\":[");
+      for (int i = 0; i < flows.size(); i++) {
+        Flow f = flows.get(i);
+        if (i > 0) {
+          line.append(',');
+        }
+        line.append("{\"sink\":\"").append(esc(f.sinkKind())).append("\",\"sources\":[");
+        List<String> src = f.sources();
+        for (int j = 0; j < src.size(); j++) {
+          if (j > 0) {
+            line.append(',');
+          }
+          line.append('"').append(esc(src.get(j))).append('"');
+        }
+        line.append("],\"path\":\"").append(esc(com.github.java.sec.openiast.store.Provenance.format(f.provenance()))).append("\"}");
+      }
+      line.append("]}");
+      w.write(line.toString());
+      w.write("\n");
+    } catch (Throwable ignored) {
+      // reporting must never break the request
+    }
+  }
+
+  private static String esc(String s) {
+    if (s == null) {
+      return "";
+    }
+    return s.replace("\\", "\\\\").replace("\"", "\\\"");
+  }
+
+  GraphStats stats() {
+    Trace current = this.trace;
+    return current == null ? new GraphStats(0, 0, 0, 0, 0) : current.subgraphStats();
+  }
+
+  Trace trace() {
+    return trace;
+  }
+}

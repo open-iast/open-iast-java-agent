@@ -108,6 +108,10 @@ final class SourceInterceptor implements Interceptor {
     }
     if (value instanceof String || value instanceof CharSequence) {
       Taint.tag(value, label);
+      StoreEngine e = StoreEngine.current();
+      if (e != null) {
+        e.onSource(value, label);
+      }
       return;
     }
     tagContainer(value, 0);
