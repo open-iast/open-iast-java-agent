@@ -223,6 +223,63 @@ public final class Store {
     return out;
   }
 
+  // ---- graph GC ----
+
+  /** Retain a root for {@code value} (it was bound earlier by tag/op). */
+  public static void retain(Object value) {
+    Scope scope = CURRENT.get();
+    Cell cell = scope == null || value == null ? null : scope.marks.get(value);
+    if (cell != null) {
+      scope.pool.retainRoot(cell, null);
+    }
+  }
+
+  /** Drop the root binding for {@code value} and release it if nothing else references it. */
+  public static void release(Object value) {
+    Scope scope = CURRENT.get();
+    if (scope == null || value == null) {
+      return;
+    }
+    Cell previous = scope.marks.remove(value);
+    if (previous != null) {
+      scope.pool.unrefRoot(previous);
+    }
+  }
+
+  /** Set the graph budget: a checkpoint runs automatically once tracked cells exceed
+   *  {@code maxNodes} (0 disables it). */
+  public static void setCheckpointPolicy(int maxNodes) {
+    Scope scope = requireScope();
+    scope.maxNodes = maxNodes > 0 ? maxNodes : 0;
+  }
+
+  /** Run a checkpoint now: collect cells the roots no longer reach and that are older than the
+   *  given epoch. Roots only are passed so the mark starts from live values. */
+  public static int checkpoint() {
+    Scope scope = CURRENT.get();
+    if (scope == null) {
+      return 0;
+    }
+    return scope.pool.checkpoint(scope.marks.values());
+  }
+
+  /** Advance the generation; subsequent cells are younger than this epoch. */
+  public static void advanceEpoch() {
+    Scope scope = requireScope();
+    scope.pool.advanceEpoch();
+  }
+
+  /** Graph size/observability for the current scope. */
+  public static GraphStats graphStats() {
+    Scope scope = CURRENT.get();
+    if (scope == null) {
+      return new GraphStats(0, 0, 0, 0, 0);
+    }
+    return new GraphStats(
+        scope.pool.size(), scope.pool.indexed(), scope.marks.size(),
+        scope.pool.currentEpoch(), scope.stats.maxCells);
+  }
+
   /** The deformation history of {@code value}, oldest input first. */
   public static List<Provenance.Step> provenance(Object value) {
     Scope scope = CURRENT.get();
@@ -545,16 +602,29 @@ public final class Store {
     return scope;
   }
 
+  private static void maybeAutoCheckpoint(Scope scope) {
+    if (scope.maxNodes <= 0) {
+      return;
+    }
+    if (scope.pool.size() > scope.maxNodes) {
+      scope.pool.checkpoint(scope.marks.values());
+      scope.stats.checkpoints++;
+    }
+  }
+
   private static Cell internValue(Scope scope, Object value, Cell.Builder builder) {
     Cell candidate = builder.build();
     Cell cell = scope.pool.intern(candidate);
     if (cell != candidate) {
       scope.stats.interningHits++;
     }
+
     scope.stats.cellsCreated++;
     scope.stats.maxCells = Math.max(scope.stats.maxCells, scope.pool.size());
     scope.probe.track(cell);
-    scope.marks.put(value, cell);
+    Cell previous = scope.marks.put(value, cell);
+    scope.pool.retainRoot(cell, previous);
+    maybeAutoCheckpoint(scope);
     return cell;
   }
 
@@ -596,6 +666,10 @@ public final class Store {
     final StoreStats stats = new StoreStats();
     final LeakProbe probe = new LeakProbe();
     final int maxDepth = DEFAULT_MAX_DEPTH;
+    /** Budget: when tracked cells exceed this, a checkpoint runs automatically. 0 = off. */
+    int maxNodes = 0;
+    /** Countdown to the next automatic checkpoint; avoids collecting on every propagation. */
+    int sinceCheckpoint = 0;
   }
 
   /** Weak handles to every cell this scope ever interned, for leak tests and diagnostics. */

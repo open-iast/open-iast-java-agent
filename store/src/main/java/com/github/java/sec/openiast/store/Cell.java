@@ -34,6 +34,16 @@ public final class Cell {
   /** For a container shape: element shapes by index (a list/array) or by key text (a map). */
   public final java.util.Map<String, Cell> elements;
 
+  /**
+   * Logical reference count: roots pointing here plus parent edges. Mutable on purpose — it is the
+   * GC's bookkeeping, not part of the immutable data. Reads/writes are guarded by {@link CellPool}.
+   */
+  volatile int refCount;
+  /** The generation (epoch) at which this cell was created; the checkpoint uses it to age out. */
+  volatile int epoch;
+  /** Whether the pool has already counted this cell's outgoing edges (true after first intern). */
+  boolean edgesCounted;
+
   Cell(
       int id, int length, boolean objectLevel, SourceSet sources, TagSet tags, TaintValue value,
       Op op, Cell a, Cell b,

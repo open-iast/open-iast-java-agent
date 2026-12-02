@@ -13,6 +13,7 @@ public final class StoreStats {
   int maxCells;
   long valueInterns;
   long tagInterns;
+  long checkpoints;
 
   public long cellsCreated() {
     return cellsCreated;
@@ -54,6 +55,10 @@ public final class StoreStats {
     return tagInterns;
   }
 
+  public long checkpoints() {
+    return checkpoints;
+  }
+
   void clear() {
     cellsCreated = 0;
     cellsInterned = 0;
@@ -65,6 +70,7 @@ public final class StoreStats {
     maxCells = 0;
     valueInterns = 0;
     tagInterns = 0;
+    checkpoints = 0;
   }
 
   @Override
