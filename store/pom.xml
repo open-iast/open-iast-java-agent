@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.github.java.sec</groupId>
+        <artifactId>open-iast-java-agent</artifactId>
+        <version>1.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>open-iast-store</artifactId>
+    <packaging>jar</packaging>
+    <name>Open IAST - store</name>
+    <description>The taint engine's storage heap: an immutable reference graph of cells. A value
+        is a pointer to a cell; propagation adds one O(1) node (length + shared source bitset +
+        an Op + child refs), structurally de-duplicated per request scope, and slices are
+        reconstructed only at a sink by replaying the Op chain. This is what keeps the engine's
+        memory and CPU tied to the number of distinct values, not to how many times they were
+        propagated.</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+</project>

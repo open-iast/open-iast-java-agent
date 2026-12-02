@@ -31,6 +31,8 @@
         <module>ai</module>
         <!-- IDOR engine: identity-resource correlation, orthogonal to taint propagation -->
         <module>idor</module>
+        <!-- the engine's storage heap: an immutable reference graph of taint cells -->
+        <module>store</module>
         <module>core</module>
         <!-- the single WeaverPlugin jar that ships in plugins/ next to the agent -->
         <module>agent</module>

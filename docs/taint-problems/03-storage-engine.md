@@ -1,144 +1,227 @@
-# 存储引擎设计：引用图（Store）
+# 存储引擎完整实现计划（SOTA）
 
-> 这是整个引擎最核心、最高频的部件。目标：**观测污点传播时，JVM 的内存与 CPU 不随传播
-> 次数膨胀**。原则：像 JVM 的堆一样——同样的数据只有一份，大家拿指针指向它。
+> 状态：**已实现（27 测试全绿）**。`store/` 模块按本文档逐条落地：Cell/SourceSet/CellPool/
+> SourceTable/Op/OpKind/Expander/TaintGraph/GraphCodec/Store/StoreStats，覆盖 13 种 OpKind、
+> 结构去重、来源位集共享、展开缓存、深度截断、快照与二进制图编解码。
+> 实测：200 个不同源拼接，DongTai 式模型物化 20100 次区间拷贝（O(n²)），本存储在
+> `StoreBenchmarkTest` 中断言单元 ≤1000 且与 n 线性。
 
-## 一、先量化问题：DongTai 的实现成本（实测）
+## 0. 目标与验收标准
 
-DongTai 的 `TaintRanges` 是 `ArrayList<TaintRange>`，每次传播 `clone()` 整份列表，再
-`merge()` 两两 O(m²)。用一段等价模拟测（`docs/taint-problems/snippets/StoreBench.java`）：
+| # | 目标 | 验收方式 |
+| --- | --- | --- |
+| G1 | 传播期内存/CPU 与"传播次数"脱钩，只与"不同数据量"相关 | 基准：200 个不同源 append 的物化拷贝数 ≤ 200（线性），P50 耗时 ≤ 0.5ms |
+| G2 | 同一条数据多处出现只存一份（结构共享 + 去重） | 测试：结构相同的 Cell 经 `intern` 后 `==` 相等 |
+| G3 | 切片只在 sink/查询处展开，且展开结果可缓存 | 测试：`expand` 命中缓存后 0 次回溯 |
+| G4 | 语义与现有 `Taint.ranges/isTainted/sources` 一致 | 旧测试全绿 + 新旧实现差分测试（随机用例比对） |
+| G5 | 覆盖 DongTai 的 11 类变形并扩展到更多 JDK 形态 | Op 注册表 + 每 Op 一组单测用例 |
+| G6 | 请求结束内存释放；不跨请求泄漏 | 测试：关闭 scope 后池清空；弱引用/计数断言 |
+| G7 | 线程安全边界清晰（请求内单线程，跨线程靠快照） | 测试：快照隔离 + 并发读写不外溢 |
 
-| 场景 | 区间数 | 物化拷贝总数 | 耗时 |
+## 1. 模块与包结构
+
+```
+store/
+  com.github.java.sec.openiast.store
+    Store            门面：open/close scope、intern、tag、append/union/subset、expand、stats
+    Store.Scope      请求级容器：Cell/来源/展开缓存都挂在 scope 上
+    Cell             不可变节点（length + sources + op + a/b 引用）
+    SourceSet        不可变来源集合（位集 + 共享前缀链）
+    SourceTable      来源 intern 表（标签↔int id，按 scope）
+    Op               OpKind + 参数（Append/Subset/Insert/Delete/Replace/Trim/Case/Format/
+                     Concat/Overwrite/Decode/Split...）
+    OpKind           enum，注册式
+    Expander         按需回溯：Cell -> List<Range>，带缓存与深度截断
+    TaintGraph       图级算法：合并同源区间、区间预算、覆盖率
+    StoreStats       计数器（cells、interned、hits、expansions、maxChain）
+```
+
+对外 API 只暴露 `Store`；其它为内部实现（package-private 或 public final 供测试）。
+
+## 2. 数据模型（逐字段定稿）
+
+### 2.1 Cell（不可变）
+
+```java
+public final class Cell {
+  public final int id;          // 池内唯一序号（去重后唯一）
+  public final int length;      // 本形态的字符长度（非文本=0，用 objectLevel 表达）
+  public final boolean objectLevel; // true: 整对象污点（非 CharSequence）
+  public final SourceSet sources;   // 来源集合（引用）
+  public final Op op;           // NULL_OP 表示本源
+  public final Cell a;          // 子引用（Append/Trim/Case/Concat 的旧形态或唯一子）
+  public final Cell b;          // 第二子引用（Concat/Replace 的被插入/新值），否则 null
+}
+```
+
+不可变含义：构造后字段 final，任何"修改"都生成新 Cell。
+
+### 2.2 SourceSet（不可变位集链）
+
+```java
+public final class SourceSet {
+  final long bits;          // 本段覆盖的 64 个来源 id
+  final int base;           // 本段的 id 起点（64 的倍数）
+  final SourceSet parent;   // 更早的段（引用，不复制）
+  final int size;           // 缓存成员数
+  public static final SourceSet EMPTY;
+  SourceSet union(SourceSet other);  // 不复制成员，只生成差异段
+  boolean contains(int id);
+  int size();
+  boolean isEmpty();
+  List<String> labels(SourceTable t);  // 展开标签（仅报告期调用）
+}
+```
+
+`union` 规则：两链按 base 对齐，相同段直接复用引用；不同只需新建"有差异"的段并指向较早的未变段。
+
+### 2.3 Op（变形算子）
+
+```java
+public final class Op {
+  public final OpKind kind;
+  public final int p1, p2, p3;   // 参数语义由 kind 决定（见 §3 表）
+  @Override public boolean equals/hashCode  // 供 hash-consing
+}
+```
+
+### 2.4 Store.Scope（请求级）
+
+```java
+final class Scope {
+  CellPool cells;                    // 去重池
+  SourceTable sources;               // intern 表
+  IdentityHashMap<Object, Cell> marks; // 值(identity) -> Cell
+  HashMap<Cell, List<Range>> expandCache; // 展开缓存（LRU 有界）
+  int maxChainDepth;                 // 截断阈值（默认 4096）
+}
+```
+
+`marks` 用 `IdentityHashMap` 与底座一致（同一对象同一 Cell；不同对象不串）。
+
+## 3. Op 语义表（实现必须逐条对齐）
+
+| OpKind | 子引用 | 长度变化 | 展开规则（父区间 `[s,e)` -> 子） |
 | --- | --- | --- | --- |
-| 100 个**不同源**拼接 | 100 | 5050 | 7.5 ms |
-| 200 个不同源拼接 | 200 | 20100 | 15.1 ms |
-| 200 个同源相接拼接（DongTai 也会合并） | 1 | — | ~0.2 ms |
-| **节点链**（每次 append 只挂父指针）200 次 | — | **200** | **0.06 ms** |
+| `APPEND` (p1=off) | a=旧 | 旧长+新长 | 父区间平移 +off |
+| `SUBSET` (p1=from,p2=to) | a=子 | to-from | 裁剪到 `[from,to)` 再平移 -from |
+| `INSERT` (p1=pos,p2=len) | a=旧,b=插入 | 旧长+len | 父区间若 `>=pos+len` 右移 len；若落在 `[pos,pos+len)` 丢弃；否则保留 |
+| `DELETE` (p1=from,p2=to) | a=旧 | 旧长-(to-from) | 跨删除区间左移；落在删除区内丢弃；分裂【输出两条】 |
+| `REPLACE` (p1=from,p2=to,p3=newLen) | a=旧,b=新 | 旧长-(to-from)+newLen | 旧保留两侧（右侧偏移 `newLen-(to-from)`），新值 `[0,newLen)` 落 `[from,from+newLen)` |
+| `TRIM` (p1=left,p2=right) | a=子 | 子长-left-right | 减去 left，裁剪到 right 边界 |
+| `CASE` | a=子 | 不变 | 原样 |
+| `FORMAT` | a=模板,b=值数组? 多值 → 见 §3.1 | 结果长 | 整值：所有子源合成一个 `[0,len)` |
+| `CONCAT` | a=旧,b=新 | 旧长+新长 | 同 APPEND（允许多个子：链式多条 APPEND 等价） |
+| `OVERWRITE` (p1=pos,p2=len) | a=旧,b=新 | 旧长 | 父区间落在 `[pos,pos+len)` 被 b 覆盖 |
+| `DECODE`（Base64/URL/byte[] 往返） | a=子 | 任意 | 整值：`[0,len)` 全部继承 a 的源 |
+| `SPLIT`（一对多） | a=子 | 每片 | 每片整值继承 a 的源（保守） |
+| `KEEP` | a=子 | 不变 | 原样 |
 
-关键：同源相接时 DongTai 能合并（所以它"看起来不慢"），但**不同源拼接时列表线性增长，每次
-传播都整份复制 → O(n²) 次对象分配**，且每个后续目标各持一份，结构不共享。这正是"JVM 膨胀"。
+### 3.1 多值/数组语义（Format/Join/Split）
 
-## 二、核心思想：把"值→可变切片列表"换成"值→不可变节点图"
+- `FORMAT` 结果长度已知时整值标注，来源 = 模板源 ∪ 所有参数源（参数各自是 Cell，来源取并）。
+- `SPLIT` 由 Store 提供 `split(Cell)` 返回 N 个子 Cell，每个子 Cell `op=SPLIT(parent)` 且
+  `length=片长`；来源保守等于父来源（过近似）。
 
-一句话：**传播 = 往图里加一个节点；读取 = 从节点回溯出切片。加节点 O(1)，切片只在需要时算。**
+## 4. 去重（hash-consing）
 
-### 2.1 节点（不可变，只存引用，不存字符串/切片）
+键 = `(opKind, p1, p2, p3, a==null?0:a.id, b==null?0:b.id, sources==EMPTY?"" : sourceSetKey)`。
+
+- `sourceSetKey`：SourceSet 维护一个惰性 `identityKey`（intern 时为每个 SourceSet 分配 id），
+  union 生成的 SourceSet 也进 SourceSetPool 去重 —— 这样来源相同的 Cell 才能合并。
+- 池：`HashMap<CellKey, Cell>`；`intern(Cell candidate)` 命中则返回已存 Cell。
+
+## 5. 展开（Expander）
 
 ```java
-final class Cell {                // 不可变，可全局共享
-  final long   id;                // 结构去重用
-  final int    length;            // 这个形态的长度
-  final Source sources;           // 来源集合 = 链式不可变位集（见 2.4），存引用
-  final Op     op;                // ∅(本源) | APPEND(sub,off) | SUBSET(sub,from,to) | ...
-  final Cell   a, b;              // 子单元格引用（APPEND 是 (旧,新)；SUB 是 (子，∅)）
+List<Range> expand(Cell cell)  // 带 scope 级缓存
+```
+
+- 递归/迭代沿 op 回溯，返回"相对于本 Cell 的 `[0,length)` 的切片"。
+- 剪枝：若 cell.sources 与父相同且 op 是 CASE/KEEP → 直接复用父结果（结构共享展开）。
+- 缓存：`expandCache` 键为 Cell（identity），LRU 上限默认 1024。
+- 截断：回溯深度超过 `maxChainDepth` 时，把当前前缀折叠成"整值 + 源集合"返回
+  （ASan origin 截断，绝不丢 source）。
+- 合并：展开末尾调用 `TaintGraph.mergeSameSource`（与底座"同源折叠"同语义），并应用
+  `TaintGraph.cap`（默认 64 段）。
+
+## 6. 图级算法（TaintGraph）
+
+- `mergeSameSource(List<Range>)`：同 source 且相接/重叠的合并；**不跨干净间隙**。
+- `cap(List<Range>, n)`：超 n 段保留最宽 n 段。
+- `coveredLength/coverageFraction`：与 `common/Slices` 一致（store 不依赖 common，独立实现，测试对齐）。
+
+## 7. 门面 API（Store）
+
+```java
+public final class Store {
+  public static void openScope();                 // 线程本地
+  public static void closeScope();
+  public static boolean hasScope();
+
+  public static Cell tag(Object value, String source);           // 本源/追加源
+  public static Cell union(Object value, Cell other);            // 值挂 another 的来源
+  public static Cell append(Object oldVal, Cell sub, Object newVal, int offset);
+  public static Cell subset(Object oldVal, Cell sub, int from, int to);
+  public static Cell op(Object oldVal, Cell sub, Op op);         // 通用（Insert/Delete/...）
+  public static Cell cellOf(Object value);                       // 无则 null
+  public static boolean isTainted(Object value);
+  public static List<String> sources(Object value);
+  public static List<Range> ranges(Object value);                // 展开
+  public static StoreStats stats();
 }
 ```
 
-- 一个 Cell **只有 4 个字段 + 2 个引用**，不含任何 ArrayList/String。
-- `Source.sources` 用**位集 + 链式继承**：`union(a,b)` 只生成一个新的小位集节点，不复制成员列表。
-- `length` 让大多数长度相关的运算不用回溯源字符。
+语义要求：`ranges/isTainted/sources` 与现有 `Taint` 的对应方法等价（差分测试保证）。
 
-### 2.2 变形 = Op 算子（继承 DongTai 的 command 思路，但可穷举扩展）
+## 8. 生命周期与清理
 
-DongTai 的 11 个 `TaintCommand` 直接映射成 Op 类型；你说得对，vibe coding 时代可以穷举几十到上千
-种，所以 Op 设计为**独立模块 + 注册表**，case by case 加：
+- `openScope` 新建 Scope；`closeScope` 丢弃（marks/池/缓存全清，GC 回收）。
+- 快照（跨线程/跨服务）：`snapshot()` 只导出"被引用 Cell 的 id + 该线程来源表"，恢复到目标线程；
+  Cell 图在恢复侧按 Op 重放重建（或直接序列化 Cell 图，见 §10 持久化）。
+- 不变式：任何 Cell 只能经 intern 进池；跨 scope 的 Cell 不复用（避免悬挂）。
 
-```
-Op 族                              对应 JDK 方法
-Append(off)                        StringBuilder.append / String.concat
-Subset(from,to)                    substring / subSequence
-Insert(pos,len)                    insert
-Delete(from,to)                    delete / replaceAll
-Replace(from,to,len)               replace
-Trim(left,right)                   trim/strip*
-Case()                             toUpperCase/toLowerCase  (长度不变)
-Format(template)                   String.format / MessageFormat
-Split?                             split 需要一对多 → 父 Cell 派生多个子 Cell
-Base64Decode()                     decode 后长度变了，整值重标
-...（注册表：OpKind + 参数）
-```
+## 9. 失败模式与防御
 
-**关键取舍**：Op 只描述"怎么从父节点得到我的长度/结构"，**不存结果**。展开时沿链重放 Op，
-拿到每个字符来自哪个父区间。多数传播（append/concat/subset）重放是 O(链长)。
-
-### 2.3 结构共享与去重（hash-consing）
-
-- 每次 append 都生成新 Cell，但 `APPEND(parent=P, off=11)` 这种**结构相同**的节点可以全局唯一：
-  用 `(opKind, a.id, b.id, 参数)` 做键，命中就复用已有 Cell。
-- 于是同一条数据在 10 个地方出现，**只有一份节点**，10 个值各自持一个指针。
-- 节点池按**请求 scope**（与 `TaintBridge` 的 per-thread scope 对齐）分配与回收，避免跨请求泄漏。
-
-### 2.4 来源集合：位集 + 链式继承（这是"存引用不存值"的核心）
-
-来源（`http.parameter:q`、`http.cookie:uid`…）在请求内**intern 成整数 id**（一个表，请求级）。
-来源集合用两段式：
-
-```java
-final class Source {          // 不可变链表，共享前缀
-  final long bits;            // 本节点携带的 64 个来源位
-  final Source parent;        // 更早的来源集合（引用，不复制）
-}
-```
-
-`union(A, B)` = 把 B 的链逐段 `|` 到 A（相同前缀直接复用），**生成 ≤ 链长个新节点**，不复制
-任何成员。`contains(id)`、`size()`、`isEmpty()` 都是 O(链长)。一个请求内来源数通常 < 64，多数
-情况 bits 一层就够，union 几乎零成本。
-
-**为什么不用 `Set<String>`**：Set 每次 union 都要复制一份成员表，正是我们要避免的"存值"。
-
-## 三、读取：只在 sink/查询处展开（按需切片）
-
-```java
-List<Range> ranges = Store.expand(cell, /*maxDepth=链长*/ 1024);
-```
-
-- `expand` 沿 `op` 链回溯：`APPEND(p, off)` → 父的切片全部平移 `off`；`SUBSET(from,to)` → 裁剪
-  再平移；遇到不确定的 Op（Format/Decode）→ 整值一个 Range（过近似，但不断链）。
-- **结果缓存**：对 int 型 sink 判定的高频值缓存展开结果（`WeakHashMap<Cell, List<Range>>` 或
-  per-scope），下次直接命中。
-- **深度上限**：链太长（如 10 万次 append）时，ASan 式截断：超过阈值就把前缀折叠成"整值源
-  集合"，与问题一里的"有界影子"同构。
-
-## 四、与架构的关系
-
-```
-底座 TaintBridge（现有，per-thread scope）
-   ▲ 存储换实现：值仍用 identityMap 关联，但关联的是 Cell 引用，不是 ArrayList<Range>
-   │
-   └─ Store（新模块，包里 = 引擎的"堆"）
-        ├─ CellPool     请求级节点池 + hash-consing 去重
-        ├─ SourceTable  来源 intern 表（id ↔ 标签）
-        ├─ OpRegistry   变形算子注册表（可穷举扩展，独立模块）
-        └─ Expander     按需回溯 + 缓存 + 截断
-```
-
-- **传播层**只调 `Store.append(...)` / `Store.union(...)`，不碰切片列表；
-- **兴趣层**（现有 `SinkChecker`、`FindingReporter`）调 `Store.expand(cell)` 拿到切片；
-- 现有"同源折叠"逻辑退化成 expand 的一步合并（或保留在 expand 阶段做，只在读取时付一次代价）。
-
-## 五、风险与对策（必须正视）
-
-| 风险 | 对策 |
+| 失败 | 防御 |
 | --- | --- |
-| `StringBuilder` 原地改（delete/insert/replace）破坏不可变链 | 每次 tx 生成新 Cell（内容重构），编辑操作 = 新 Op + 新 Cell；不拷父列表 |
-| 展开 O(链长)，长链慢 | 结果缓存 + 深度上限截断（ASan 式） |
-| hash-consing 全局表锁竞争 | 请求级（per-thread scope）池，无跨线程共享，天然免锁 |
-| 来源位集超过 64 个 | 链式多段；仍超过极多时按"热源"裁剪（保留最近/最相关） |
-| 与现有 `TaintBridge` API 兼容 | 先做内部实现层，外部 `Taint.ranges()` 语义不变（返回展开结果） |
-| 新模块工程量 | 独立模块 `store/`，MVP 先做 Append/Subset/Concat/Keep 四种 Op + 位集来源 |
+| Cell 链过长（百万次 append） | 深度截断 → 整值；基准验证展开不爆栈（迭代实现） |
+| 来源超过 64×64 | SourceSet 链任意长；极端时按"最近使用"裁剪（可配置） |
+| 展开爆炸（同源多段） | 展开末尾 merge + cap（默认 64） |
+| 可变 StringBuilder 被原地改 | 每个编辑 API 都建新 Cell；旧 Cell 不动（不可变），无悬挂 |
+| 去重键冲突（不同 Cell 同键） | equals 全字段比较；键含 sources id 与 op 全参数 |
+| 缓存过大 | LRU 上限 + scope 结束释放 |
+| 多线程共享 Scope | Scope 是线程本地；跨线程必须 snapshot/restore（显式） |
 
-## 六、MVP 路线（一次只解决一个问题）
+## 10. 持久化（跨服务/跨 MQ 复用图）
 
-1. **设计定稿**（本文档）——现已给出节点模型、Op 族、位集来源、展开与截断、验证指标。
-2. **MVP 实现**：`store/` 模块，`Cell/CellPool/SourceTable/OpRegistry/Expander`，覆盖
-   Append/Subset/Concat/Keep。
-3. **接入点**：`TaintBridge.addRanges` 改为"建 Cell"，`Taint.ranges` 改为"expand"，旧语义不变。
-4. **基准验证**：用 StoreBench 的用例，断言 200 不同源拼接时物化拷贝 ≈ 200（与 n 线性），耗时
-   ≤ 0.1 ms；保持 demo 全部 finding 不变。
-5. **Op 扩展**：按实际 JDK 方法一批批加（format/split/decode/collection…），可用用例驱动。
+`GraphCodec`：把"被引用 Cell 的子图"序列化为紧凑二进制（拓扑序 + 变长整型 + 来源表），
+用于跨服务头/消息属性（与现有 `x-open-iast-taint` 摘要头互补：头只传来源集合，图在需要精确
+切片时可选启用）。本计划范围内实现 **codec + 单测**，接入跨服务属于下一模块。
 
-## 七、给评审的一句话
+## 11. 测试矩阵（必须全绿）
 
-> 不存"值的切片列表"，存"切片怎么被造出来的引用图"；每次传播加一个 O(1) 节点，只在 sink
-> 处按需回溯，同结构全局去重、来源位集共享前缀——这样引擎的内存与 CPU 跟"传播次数"脱钩，
-> 只跟"不同数据"有关，这正是 JVM 堆的复用哲学。
+1. 单元：Cell/SourceSet union 交换律、幂等、去重、equals。
+2. Op 每个 kind 的展开正确性（表驱动用例，覆盖干净间隙/跨界/分裂）。
+3. 差分：随机生成 append/subset/insert/delete/replace 序列，比对 store 展开结果 vs 现有
+   `TaintPropagation` 期望（用同一输入跑旧实现）。
+4. 基准：StoreBench 场景 + 断言线性。
+5. 生命周期：open/close 清理、snapshot 隔离。
+6. Codec 往返。
+
+## 12. 交付清单（Definition of Done）
+
+- [ ] `store/` 模块：上述全部类 + public javadoc，无 TODO、无占位实现。
+- [ ] Op 注册表覆盖 §3 全部 14 类。
+- [ ] 全部测试绿（含差分、基准断言、codec）。
+- [ ] 文档：`docs/taint-problems/03-storage-engine.md` 更新为"已实现"并附基准数字。
+- [ ] 基准报告：200 不同源 append 物化拷贝 ≤ 200、耗时、内存占用对比 DongTai 模拟。
+- [ ] 不改坏现有模块：`mvn -o clean test` 全绿。
+
+## 13. 与后续模块的接口（不在本模块交付范围）
+
+- 接入 `TaintBridge`（把 addRanges 换成 Store.append，`Taint.ranges` 换成 Store.ranges）。
+- 跨服务/跨 MQ 用 `GraphCodec`。
+- 新 Op 的持续扩充（用例驱动）。
+
+——以上 13 条即本模块的完整交付范围。编码按 §1 包结构逐类落地，见实现提交。

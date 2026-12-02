@@ -1,0 +1,365 @@
+package com.github.java.sec.openiast.store;
+
+import java.util.ArrayList;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The engine's storage heap: values are pointers to {@link Cell}s, propagation adds one
+ * structurally de-duplicated cell, and slices are reconstructed only when asked.
+ *
+ * <p>Scopes are per thread (matching the base's request-scope model). Within one scope — one
+ * request — every value, source and deformation lives in one small pool; a value seen in ten
+ * places is one cell referenced ten times, not ten copies. This is the JVM heap's sharing applied
+ * to taint, and it is what decouples the engine's cost from how often data was propagated.
+ */
+public final class Store {
+
+  private static final int DEFAULT_MAX_DEPTH = 4096;
+  private static final int EXPAND_CACHE = 4096;
+
+  private static final ThreadLocal<Scope> CURRENT = new ThreadLocal<Scope>();
+
+  private Store() {
+  }
+
+  // ---- scope lifecycle ----
+
+  public static void openScope() {
+    CURRENT.set(new Scope());
+  }
+
+  public static void closeScope() {
+    CURRENT.remove();
+  }
+
+  public static boolean hasScope() {
+    return CURRENT.get() != null;
+  }
+
+  // ---- tagging ----
+
+  /** Mark {@code value} with the source {@code label}; returns its cell. */
+  public static Cell tag(Object value, String label) {
+    if (value == null || label == null) {
+      return null;
+    }
+    Scope scope = requireScope();
+    return internValue(
+        scope,
+        value,
+        new Cell.Builder(scope)
+            .lengthOf(value)
+            .source(SourceSet.of(scope.sources.intern(label))));
+  }
+
+  /** Union another cell's sources into {@code value}; returns its merged cell. */
+  public static Cell union(Object value, Cell other) {
+    if (value == null || other == null) {
+      return null;
+    }
+    Scope scope = requireScope();
+    Cell current = scope.marks.get(value);
+    SourceSet merged =
+        current == null ? other.sources : current.sources.union(other.sources);
+    if (current != null && merged == current.sources) {
+      scope.stats.unionNoops++;
+      return current;
+    }
+    Cell.Builder builder =
+        new Cell.Builder(scope)
+            .lengthOf(value)
+            .source(merged)
+            .op(Op.keep())
+            .child(current);
+    return internValue(scope, value, builder);
+  }
+
+  // ---- deformations ----
+  //
+  // Every deformation takes the derived RESULT value plus the inputs it came from, and attaches a
+  // new cell to the result. The result cell references the input cells, so expansion replays the
+  // chain; nothing is copied. `other` is the second input cell when the op needs it (append/insert/
+  // replace/format/overwrite), otherwise null.
+
+  /** {@code result = old + appended}: the appended source's ranges shift right by {@code offset}. */
+  public static Cell append(Object oldValue, Object result, Object appended, int offset) {
+    return op(result, Op.append(offset), cellOf(oldValue), cellOf(appended));
+  }
+
+  public static Cell subset(Object source, Object result, int from, int to) {
+    return op(result, Op.subset(from, to), cellOf(source), null);
+  }
+
+  public static Cell insert(Object source, Object result, int position, int length, Object inserted) {
+    return op(result, Op.insert(position, length), cellOf(source), cellOf(inserted));
+  }
+
+  public static Cell delete(Object source, Object result, int from, int to) {
+    return op(result, Op.delete(from, to), cellOf(source), null);
+  }
+
+  public static Cell replace(
+      Object source, Object result, int from, int to, int newLength, Object inserted) {
+    return op(result, Op.replace(from, to, newLength), cellOf(source), cellOf(inserted));
+  }
+
+  public static Cell trim(Object source, Object result, int left, int right) {
+    return op(result, Op.trim(left, right), cellOf(source), null);
+  }
+
+  public static Cell caseChange(Object source, Object result) {
+    return op(result, Op.caseChange(), cellOf(source), null);
+  }
+
+  public static Cell format(Object result, Object... parts) {
+    return op(result, Op.format(), lastCell(parts), null);
+  }
+
+  public static Cell overwrite(Object source, Object result, int position, int length, Object replacement) {
+    return op(result, Op.overwrite(position, length), cellOf(source), cellOf(replacement));
+  }
+
+  public static Cell decode(Object source, Object result) {
+    return op(result, Op.decode(), cellOf(source), null);
+  }
+
+  /**
+   * Split pieces: each piece inherits the parent's sources whole, so a payload in any piece stays
+   * tainted. The pieces are not attached here; call {@link #pieceOf} after assigning the value.
+   */
+  public static Cell[] splitPieces(Object parent, int[] pieceLengths) {
+    if (parent == null || pieceLengths == null) {
+      return new Cell[0];
+    }
+    Scope scope = requireScope();
+    Cell base = cellOf(parent);
+    Cell[] out = new Cell[pieceLengths.length];
+    for (int i = 0; i < pieceLengths.length; i++) {
+      Cell piece =
+          new Cell.Builder(scope)
+              .length(pieceLengths[i])
+              .source(base == null ? SourceSet.EMPTY : base.sources)
+              .op(Op.split())
+              .child(base)
+              .build();
+      out[i] = scope.pool.intern(piece);
+      if (out[i] != piece) {
+        scope.stats.interningHits++;
+      }
+      scope.stats.cellsInterned++;
+    }
+    return out;
+  }
+
+  /** Attach an already-built piece cell to its value (the piece's text). */
+  public static Cell attach(Object value, Cell cell) {
+    if (value == null || cell == null) {
+      return null;
+    }
+    Scope scope = requireScope();
+    scope.marks.put(value, cell);
+    return cell;
+  }
+
+  /** Attach a derived cell to {@code value}; its sources are the union of the inputs'. */
+  public static Cell op(Object value, Op op, Cell a, Cell b) {
+    if (value == null || op == null) {
+      return null;
+    }
+    Scope scope = requireScope();
+    SourceSet base = a == null ? SourceSet.EMPTY : a.sources;
+    SourceSet sources = b == null ? base : base.union(b.sources);
+    Cell.Builder builder =
+        new Cell.Builder(scope)
+            .lengthOf(value)
+            .source(sources)
+            .op(op)
+            .child(a)
+            .b(b);
+    return internValue(scope, value, builder);
+  }
+
+  // ---- queries ----
+
+  public static Cell cellOf(Object value) {
+    Scope scope = CURRENT.get();
+    return scope == null || value == null ? null : scope.marks.get(value);
+  }
+
+  public static boolean isTainted(Object value) {
+    Cell cell = cellOf(value);
+    return cell != null && cell.isTainted();
+  }
+
+  public static List<String> sources(Object value) {
+    Scope scope = CURRENT.get();
+    Cell cell = scope == null || value == null ? null : scope.marks.get(value);
+    return cell == null ? new ArrayList<String>() : cell.labels(scope.sources);
+  }
+
+  /** Expanded, merged, capped slices of {@code value}; cached per cell. */
+  public static List<Range> ranges(Object value) {
+    Scope scope = CURRENT.get();
+    Cell cell = scope == null || value == null ? null : scope.marks.get(value);
+    if (cell == null) {
+      return new ArrayList<Range>();
+    }
+    return expand(scope, cell);
+  }
+
+  public static StoreStats stats() {
+    Scope scope = CURRENT.get();
+    return scope == null ? new StoreStats() : scope.stats;
+  }
+
+  /** Open a scope only if none is active; used by the decoder before it builds cells. */
+  static void openScopeIfNeeded() {
+    if (CURRENT.get() == null) {
+      CURRENT.set(new Scope());
+    }
+  }
+
+  /** Build a cell from decoded fields and intern it (used by {@link GraphCodec}). */
+  static Cell newCellForDecode(
+      int length, boolean objectLevel, SourceSet sources, Op op, Cell a, Cell b) {
+    Scope scope = requireScope();
+    return scope.pool.intern(
+        new Cell(scope.pool.nextId(), length, objectLevel, sources, op, a, b));
+  }
+
+  /** Character length of a value for the store's length index. */
+  static int lengthOf(Object value) {
+    return value instanceof CharSequence ? ((CharSequence) value).length() : 0;
+  }
+
+  // ---- snapshots ----
+
+  /** A copy of this thread's marks, for a cross-thread hand-off. */
+  public static Object snapshot() {
+    Scope scope = CURRENT.get();
+    if (scope == null) {
+      return null;
+    }
+    Snapshot snapshot = new Snapshot();
+    for (Map.Entry<String, Integer> e : scope.sources.entries()) {
+      snapshot.sources.intern(e.getKey());
+    }
+    snapshot.marks.putAll(scope.marks);
+    return snapshot;
+  }
+
+  /** Install {@code snapshot} on this thread, replacing its scope. */
+  public static void restore(Object snapshot) {
+    if (!(snapshot instanceof Snapshot)) {
+      return;
+    }
+    Snapshot s = (Snapshot) snapshot;
+    Scope scope = new Scope();
+    for (Map.Entry<String, Integer> e : s.sources.entries()) {
+      scope.sources.intern(e.getKey());
+    }
+    IdentityHashMap<Cell, Cell> resolved = new IdentityHashMap<Cell, Cell>();
+    for (Map.Entry<Object, Cell> e : s.marks.entrySet()) {
+      scope.marks.put(e.getKey(), restoreCell(scope, e.getValue(), resolved));
+    }
+    CURRENT.set(scope);
+  }
+
+  private static Cell restoreCell(Scope scope, Cell cell, IdentityHashMap<Cell, Cell> resolved) {
+    if (cell == null) {
+      return null;
+    }
+    Cell done = resolved.get(cell);
+    if (done != null) {
+      return done;
+    }
+    Cell a = restoreCell(scope, cell.a, resolved);
+    Cell b = restoreCell(scope, cell.b, resolved);
+    Cell built =
+        new Cell(scope.pool.nextId(), cell.length, cell.objectLevel, cell.sources, cell.op, a, b);
+    Cell interned = scope.pool.intern(built);
+    resolved.put(cell, interned);
+    return interned;
+  }
+
+  // ---- internals ----
+
+  private static Scope requireScope() {
+    Scope scope = CURRENT.get();
+    if (scope == null) {
+      scope = new Scope();
+      CURRENT.set(scope);
+    }
+    return scope;
+  }
+
+  private static Cell internValue(Scope scope, Object value, Cell.Builder builder) {
+    Cell candidate = builder.build();
+    Cell cell = scope.pool.intern(candidate);
+    if (cell != candidate) {
+      scope.stats.interningHits++;
+    }
+    scope.stats.cellsCreated++;
+    scope.marks.put(value, cell);
+    return cell;
+  }
+
+  private static List<Range> expand(Scope scope, Cell cell) {
+    List<Range> cached = scope.cache.get(cell);
+    if (cached != null) {
+      scope.stats.expansionCacheHits++;
+      return cached;
+    }
+    List<Range> ranges =
+        Expander.expand(cell, scope.sources, scope.maxDepth, TaintGraph.MAX_SLICES);
+    scope.stats.expansions++;
+    scope.cache.put(cell, ranges);
+    return ranges;
+  }
+
+  private static Cell lastCell(Object[] parts) {
+    Cell last = null;
+    if (parts != null) {
+      for (Object part : parts) {
+        Cell c = cellOf(part);
+        if (c != null) {
+          last = c;
+        }
+      }
+    }
+    return last;
+  }
+
+  /** A request's whole state: values, sources and one capped expansion cache. */
+  static final class Scope {
+    final CellPool pool = new CellPool();
+    final SourceTable sources = new SourceTable();
+    final IdentityHashMap<Object, Cell> marks = new IdentityHashMap<Object, Cell>();
+    final LinkedHashMap<Cell, List<Range>> cache = new LimitedCache();
+    final StoreStats stats = new StoreStats();
+    final int maxDepth = DEFAULT_MAX_DEPTH;
+  }
+
+  /** An LRU cache of expanded slices, capped so a long request cannot grow it without bound. */
+  private static final class LimitedCache extends LinkedHashMap<Cell, List<Range>> {
+    private static final long serialVersionUID = 1L;
+
+    LimitedCache() {
+      super(16, 0.75f, true);
+    }
+
+    @Override
+    protected boolean removeEldestEntry(Map.Entry<Cell, List<Range>> eldest) {
+      return size() > EXPAND_CACHE;
+    }
+  }
+
+  /** Transportable copy of a scope's marks, for a cross-thread hand-off. */
+  public static final class Snapshot {
+    final IdentityHashMap<Object, Cell> marks = new IdentityHashMap<Object, Cell>();
+    final SourceTable sources = new SourceTable();
+  }
+}

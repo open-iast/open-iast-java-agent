@@ -1,0 +1,170 @@
+package com.github.java.sec.openiast.store;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Reconstructs slices from a {@link Cell} graph on demand.
+ *
+ * <p>Each cell's slices live in its own coordinate space {@code [0, length)}. An op splits the
+ * requested window into the sub-windows that came from child {@code a} and child {@code b}, recurses
+ * in each child's own coordinates, and translates the child's slices back into the parent's space
+ * with a constant shift. Leaves (a source, or an op whose offsets cannot be recovered) emit directly.
+ *
+ * <p>The recursion is depth-capped: past {@code maxDepth} the prefix folds to a whole-value mark
+ * per source, so a very long chain cannot overflow the stack and never loses a source.
+ */
+public final class Expander {
+
+  private Expander() {
+  }
+
+  /** Expand {@code cell} to slices in its own coordinate space, merged and capped. */
+  public static List<Range> expand(Cell cell, SourceTable table, int maxDepth, int cap) {
+    List<Range> raw = new ArrayList<Range>();
+    expandInto(cell, 0, 0, cell.length, 0, table, maxDepth, raw);
+    return TaintGraph.normalize(raw, cap);
+  }
+
+  /** The raw spans before merge/cap (for tests and diffing). */
+  static List<Range> expandRaw(Cell cell, SourceTable table, int maxDepth) {
+    List<Range> out = new ArrayList<Range>();
+    expandInto(cell, 0, 0, cell.length, 0, table, maxDepth, out);
+    return out;
+  }
+
+  /**
+   * Emit slices for the window {@code [lo,hi)} of {@code cell}, translated into the output space by
+   * {@code shift} (so a child's coordinates become the parent's).
+   */
+  private static void expandInto(
+      Cell cell, int depth, int lo, int hi, int shift,
+      SourceTable table, int maxDepth, List<Range> out) {
+    if (cell == null) {
+      return;
+    }
+    int from = Math.max(0, Math.min(lo, cell.length));
+    int to = Math.max(from, Math.min(hi, cell.length));
+    if (from >= to) {
+      return;
+    }
+    if (cell.op.isWholeValue()) {
+      for (int id : cell.sources.ids()) {
+        out.add(new Range(shift, shift + cell.length, table.label(id)));
+      }
+      return;
+    }
+    if (cell.op.kind == OpKind.KEEP || cell.a == null) {
+      for (int id : cell.sources.ids()) {
+        out.add(new Range(from + shift, to + shift, table.label(id)));
+      }
+      return;
+    }
+    if (depth >= maxDepth) {
+      for (int id : cell.sources.ids()) {
+        out.add(new Range(shift, shift + cell.length, table.label(id)));
+      }
+      return;
+    }
+    int aLen = cell.a.length;
+    switch (cell.op.kind) {
+      case APPEND:
+      case CONCAT:
+        expandInto(cell.a, depth + 1, from, Math.min(to, aLen), shift, table, maxDepth, out);
+        if (cell.b != null) {
+          expandInto(
+              cell.b, depth + 1, Math.max(0, from - aLen), to - aLen,
+              shift + aLen, table, maxDepth, out);
+        }
+        break;
+      case SUBSET: {
+        int s = cell.op.p1;
+        int e = cell.op.p2;
+        expandInto(cell.a, depth + 1, from + s, Math.min(to + s, e), shift - s, table, maxDepth, out);
+        break;
+      }
+      case CASE:
+        expandInto(cell.a, depth + 1, from, Math.min(to, aLen), shift, table, maxDepth, out);
+        break;
+      case TRIM: {
+        int left = cell.op.p1;
+        int right = cell.op.p2;
+        expandInto(
+            cell.a, depth + 1, from + left, Math.min(to + left, aLen - right),
+            shift - left, table, maxDepth, out);
+        break;
+      }
+      case INSERT: {
+        int pos = cell.op.p1;
+        int len = cell.op.p2; // the inserted length
+        expandInto(cell.a, depth + 1, from, Math.min(to, pos), shift, table, maxDepth, out);
+        if (cell.b != null) {
+          expandInto(
+              cell.b, depth + 1, Math.max(0, from - pos), Math.min(to - pos, len),
+              shift + pos, table, maxDepth, out);
+        }
+        if (to > pos + len) {
+          expandInto(
+              cell.a, depth + 1, Math.max(pos, from - len), to - len,
+              shift + len, table, maxDepth, out);
+        }
+        break;
+      }
+      case DELETE: {
+        int dFrom = cell.op.p1;
+        int dTo = cell.op.p2;
+        int removed = dTo - dFrom;
+        expandInto(cell.a, depth + 1, from, Math.min(to, dFrom), shift, table, maxDepth, out);
+        if (to > dFrom) {
+          expandInto(
+              cell.a, depth + 1, Math.max(dTo, from + removed), to + removed,
+              shift - removed, table, maxDepth, out);
+        }
+        break;
+      }
+      case REPLACE: {
+        int rFrom = cell.op.p1;
+        int rTo = cell.op.p2;
+        int newLen = cell.op.p3;
+        int delta = newLen - (rTo - rFrom);
+        expandInto(cell.a, depth + 1, from, Math.min(to, rFrom), shift, table, maxDepth, out);
+        if (cell.b != null) {
+          expandInto(
+              cell.b, depth + 1, Math.max(0, from - rFrom), Math.min(to - rFrom, newLen),
+              shift + rFrom, table, maxDepth, out);
+        }
+        if (to > rFrom + newLen) {
+          expandInto(
+              cell.a, depth + 1, Math.max(rTo, from - delta), to - delta,
+              shift + delta, table, maxDepth, out);
+        }
+        break;
+      }
+      case OVERWRITE: {
+        int pos = cell.op.p1;
+        int len = cell.op.p2;
+        expandInto(cell.a, depth + 1, from, Math.min(to, pos), shift, table, maxDepth, out);
+        if (cell.b != null) {
+          expandInto(
+              cell.b, depth + 1, Math.max(0, from - pos), Math.min(to - pos, len),
+              shift + pos, table, maxDepth, out);
+        }
+        if (to > pos + len) {
+          expandInto(cell.a, depth + 1, Math.max(pos + len, from), to, shift, table, maxDepth, out);
+        }
+        break;
+      }
+      case SPLIT: {
+        int s = cell.op.p1;
+        int e = cell.op.p2;
+        expandInto(cell.a, depth + 1, from + s, Math.min(to + s, e), shift - s, table, maxDepth, out);
+        break;
+      }
+      default:
+        for (int id : cell.sources.ids()) {
+          out.add(new Range(from + shift, to + shift, table.label(id)));
+        }
+        break;
+    }
+  }
+}
