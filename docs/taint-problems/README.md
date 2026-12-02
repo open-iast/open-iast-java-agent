@@ -17,7 +17,8 @@ docs/taint-problems/
   README.md                     本文件：两类问题的总纲、术语、已知取舍
   01-amplification.md           问题一：放大（切片过多/存储与报告膨胀）
   02-deformation-and-breaks.md  问题二：变形与断链（污点在传递/变形处丢失）
-  (后续：03-xxx.md 每解决一个子问题新增一篇)
+  03-storage-engine.md         核心：引用式存储引擎设计（节点图 + 结构共享 + 按需展开）
+  (后续：04-xxx.md 每解决一个子问题新增一篇)
 ```
 
 ## 术语
@@ -65,7 +66,8 @@ ASan 的"影子"是**每个内存字节定长**（1 byte 标 1 byte 内存），
 | 导出放大：跨请求按 `(trace,sink,source,调用点)` 去重 | ✅ collector | [01](01-amplification.md) |
 | 变形断链：format/split 整值继承 | ✅ 底座 advice | [02](02-deformation-and-breaks.md) |
 | 变形边界策略：PROPAGATE/SANITIZE/STALE | ✅ 产品 `core/TransformTaint` | [02](02-deformation-and-breaks.md) |
-| 放大：按需切片（只在 sink 处还原精确度） | ⏳ 待设计 | [01](01-amplification.md) |
+| 放大：**存储引擎设计定稿**（引用图 + 结构共享 + 按需展开） | 📝 设计 | [03](03-storage-engine.md) |
+| 放大：按需切片（只在 sink 处还原精确度） | ⏳ 待实现（MVP） | [03](03-storage-engine.md) |
 | 放大：指纹化来源（同源合并、来源去重） | ⏳ 待设计 | [01](01-amplification.md) |
 | 断链：反射/序列化/集合遍历的自动传播 | ⏳ 待设计 | [02](02-deformation-and-breaks.md) |
 | 断链：跨消息队列/缓存 | ⏳ 待设计 | [02](02-deformation-and-breaks.md) |
