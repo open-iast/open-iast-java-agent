@@ -174,6 +174,15 @@ public final class Expander {
         }
         break;
       }
+      case UNION:
+        if (cell.a != null) {
+          expandInto(cell.a, depth + 1, 0, cell.a.length, shift, table, maxDepth, out);
+        }
+        if (cell.b != null) {
+          expandInto(cell.b, depth + 1, 0, cell.b.length, shift + (cell.a == null ? 0 : cell.a.length),
+              table, maxDepth, out);
+        }
+        break;
       case SPLIT: {
         int s = cell.op.p1;
         int e = cell.op.p2;

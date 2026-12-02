@@ -35,6 +35,8 @@ public enum OpKind {
   SPLIT,
   /** An encode: the result keeps the child's flow and gains an encoding tag on top. */
   ENCODE,
+  /** Merge two shapes: the result carries both children's flow. */
+  UNION,
   /** No change: a plain reference (a copy, a hand-off). */
   KEEP,
 }

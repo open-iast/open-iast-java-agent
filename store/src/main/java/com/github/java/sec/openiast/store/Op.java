@@ -81,6 +81,11 @@ public final class Op {
     return new Op(OpKind.ENCODE, 0, 0, 0);
   }
 
+  /** Merge two shapes: expansion emits both children's slices. */
+  public static Op union() {
+    return new Op(OpKind.UNION, 0, 0, 0);
+  }
+
   /** Whether this op makes the result inherit every parent source as a whole-value mark. */
   public boolean isWholeValue() {
     return kind == OpKind.FORMAT || kind == OpKind.DECODE || kind == OpKind.SPLIT;

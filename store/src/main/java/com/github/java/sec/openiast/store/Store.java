@@ -302,6 +302,148 @@ public final class Store {
         scope.pool.currentEpoch(), scope.stats.maxCells);
   }
 
+  // ---- query / traversal (no expansion) ----
+
+  /** Whether {@code value} has any source whose label starts with {@code prefix} (bitset-level). */
+  public static boolean hasSourcePrefix(Object value, String prefix) {
+    Scope scope = CURRENT.get();
+    Cell cell = scope == null || value == null ? null : scope.marks.get(value);
+    if (cell == null || prefix == null) {
+      return false;
+    }
+    for (int id : cell.sources.ids()) {
+      String label = scope.sources.label(id);
+      if (label != null && label.startsWith(prefix)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Number of distinct sources on {@code value}. */
+  public static int sourceCount(Object value) {
+    Cell cell = cellOf(value);
+    return cell == null ? 0 : cell.sources.size();
+  }
+
+  /** Number of tags on {@code value}. */
+  public static int tagCount(Object value) {
+    Cell cell = cellOf(value);
+    return cell == null ? 0 : cell.tags.size();
+  }
+
+  /** Field names of an object shape (empty for a string/source value). */
+  public static List<String> fieldNames(Object value) {
+    Cell cell = cellOf(value);
+    return cell == null ? new ArrayList<String>() : new ArrayList<String>(cell.fields.keySet());
+  }
+
+  /** Element keys of a container shape (empty for a non-container). */
+  public static List<String> elementKeys(Object value) {
+    Cell cell = cellOf(value);
+    return cell == null ? new ArrayList<String>() : new ArrayList<String>(cell.elements.keySet());
+  }
+
+  /** The shape of {@code value} as a tree: no slices are computed. */
+  public static GraphDescription describe(Object value) {
+    Scope scope = CURRENT.get();
+    Cell cell = scope == null || value == null ? null : scope.marks.get(value);
+    if (cell == null) {
+      return new GraphDescription(0, 0, new ArrayList<String>(), new ArrayList<String>(),
+          new ArrayList<String>(), new ArrayList<String>());
+    }
+    return new GraphDescription(
+        cell.length, depth(cell, 0),
+        new ArrayList<String>(cell.fields.keySet()),
+        new ArrayList<String>(cell.elements.keySet()),
+        cell.labels(scope.sources),
+        Provenance.of(cell, scope.sources, 64).isEmpty()
+            ? new ArrayList<String>()
+            : java.util.Collections.<String>emptyList());
+  }
+
+  private static int depth(Cell cell, int depth) {
+    if (cell == null || depth > 256) {
+      return depth;
+    }
+    int d = depth;
+    if (cell.a != null) {
+      d = Math.max(d, depth(cell.a, depth + 1));
+    }
+    if (cell.b != null) {
+      d = Math.max(d, depth(cell.b, depth + 1));
+    }
+    for (Cell f : cell.fields.values()) {
+      d = Math.max(d, depth(f, depth + 1));
+    }
+    for (Cell e : cell.elements.values()) {
+      d = Math.max(d, depth(e, depth + 1));
+    }
+    return d;
+  }
+
+  // ---- sub-tree access: the exact shape a sink cares about ----
+
+  /** The shape of {@code value}'s field {@code name}; expand it directly for that field's slices. */
+  public static Cell subtreeField(Object value, String name) {
+    Cell cell = cellOf(value);
+    return cell == null || name == null ? null : cell.fields.get(name);
+  }
+
+  /** The shape of {@code value}'s element {@code key}. */
+  public static Cell subtreeElement(Object value, String key) {
+    Cell cell = cellOf(value);
+    return cell == null || key == null ? null : cell.elements.get(key);
+  }
+
+  /** Expand a cell directly (bypassing the value map), for sub-tree sinks. */
+  public static List<Range> rangesOf(Cell cell) {
+    Scope scope = requireScope();
+    return expand(scope, cell);
+  }
+
+  // ---- merge two shapes into a new one ----
+
+  /**
+   * A new shape whose sources and tags are the union of {@code a} and {@code b}, with a {@code
+   * Union} op tying the two child trees together. Expansion emits the slices of both children.
+   * This is how {@code map.putAll}, {@code merge(dto)} and "two values into one" are modelled
+   * without copying either tree.
+   */
+  public static Cell unionCells(Object result, Cell a, Cell b) {
+    if (result == null) {
+      return null;
+    }
+    Scope scope = requireScope();
+    SourceSet sources = a == null ? SourceSet.EMPTY : a.sources;
+    TagSet tags = a == null ? TagSet.EMPTY : a.tags;
+    if (b != null) {
+      sources = sources.union(b.sources);
+      tags = tags.union(b.tags);
+    }
+    Cell cell =
+        scope.pool.intern(
+            new Cell.Builder(scope)
+                .lengthOf(result)
+                .source(sources)
+                .tags(tags)
+                .op(Op.union())
+                .child(a)
+                .b(b)
+                .build());
+    scope.stats.cellsCreated++;
+    scope.stats.maxCells = Math.max(scope.stats.maxCells, scope.pool.size());
+    scope.probe.track(cell);
+    Cell previous = scope.marks.put(result, cell);
+    if (previous != null && previous != cell && scope.roots.containsKey(previous)) {
+      scope.roots.remove(previous);
+      scope.roots.put(cell, Boolean.TRUE);
+      scope.pool.retainRoot(cell, previous);
+    }
+    maybeAutoCheckpoint(scope);
+    return cell;
+  }
+
   /** The logical reference count of {@code value}'s cell (a diagnostic; 0 = collectable). */
   public static int refCountOf(Object value) {
     Cell cell = cellOf(value);

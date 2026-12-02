@@ -20,6 +20,7 @@ docs/taint-problems/
   03-storage-engine.md         核心：引用式存储引擎完整实现（节点图 + 结构共享 + 按需展开）
   04-storage-abstract-upgrade.md 抽象升级：逻辑值层 + 结构污点 + 标签随传播 + 语义算子
   05-graph-storage-gc.md       图式存储 + 引用计数 GC（弱索引/引用计数/检查点/分代/预算熔断）
+  06-store-extensions.md       查询/子图/合并 + 性能护栏（断言式基准）
   (后续：04-xxx.md 每解决一个子问题新增一篇)
 ```
 
@@ -70,7 +71,8 @@ ASan 的"影子"是**每个内存字节定长**（1 byte 标 1 byte 内存），
 | 变形边界策略：PROPAGATE/SANITIZE/STALE | ✅ 产品 `core/TransformTaint` | [02](02-deformation-and-breaks.md) |
 | 放大：**存储引擎已实现**（Cell 引用图 + 位集来源共享 + 按需展开 + 图编解码） | ✅ `store/` 模块 | [03](03-storage-engine.md) |
 | 抽象升级：逻辑值/结构污点/标签/语义算子 | ✅ `store/` | [04](04-storage-abstract-upgrade.md) |
-| 图式存储 + GC：引用计数/检查点/分代/预算熔断 | ✅ `store/`（53 测试） | [05](05-graph-storage-gc.md) |
+| 图式存储 + GC：引用计数/检查点/分代/预算熔断 | ✅ `store/` | [05](05-graph-storage-gc.md) |
+| 查询/子图/合并 + 性能护栏 | ✅ `store/`（63 测试） | [06](06-store-extensions.md) |
 | 放大：按需切片（只在 sink 处还原精确度） | ✅ `Expander` 展开缓存 | [03](03-storage-engine.md) |
 | 放大：指纹化来源（同源合并、来源去重） | ⏳ 待设计 | [01](01-amplification.md) |
 | 断链：反射/序列化/集合遍历的自动传播 | ⏳ 待设计 | [02](02-deformation-and-breaks.md) |
