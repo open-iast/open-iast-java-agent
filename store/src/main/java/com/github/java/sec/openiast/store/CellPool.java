@@ -25,7 +25,9 @@ import java.util.Map;
 public final class CellPool {
 
   private final Map<Cell.Key, WeakReference<Cell>> index = new HashMap<Cell.Key, WeakReference<Cell>>();
-  private final IdentityHashMap<Cell, Boolean> tracked = new IdentityHashMap<Cell, Boolean>();
+  /** Weak handles to every interned cell: never strong, so the JVM collects what nothing uses. */
+  private final java.util.List<WeakReference<Cell>> tracked =
+      new java.util.ArrayList<WeakReference<Cell>>();
   private int nextId;
   private int epoch;
 
@@ -45,7 +47,7 @@ public final class CellPool {
       }
     }
     index.put(key, new WeakReference<Cell>(candidate));
-    tracked.put(candidate, Boolean.TRUE);
+    tracked.add(new WeakReference<Cell>(candidate));
     return candidate;
   }
 
@@ -122,7 +124,6 @@ public final class CellPool {
   }
 
   private void release(Cell cell) {
-    tracked.remove(cell);
     index.remove(keyOf(cell));
     if (cell.a != null) {
       unref(cell.a);
@@ -163,17 +164,19 @@ public final class CellPool {
     // 2. Sweep: every unreachable cell is released (generations only bias the incremental
     //    policy; a checkpoint always reclaims what the roots cannot reach, cycles included).
     int released = 0;
-    List<Cell> toDrop = new ArrayList<Cell>();
-    for (Map.Entry<Cell, Boolean> e : tracked.entrySet()) {
-      Cell cell = e.getKey();
-      if (!live.containsKey(cell)) {
-        toDrop.add(cell);
+    java.util.Iterator<WeakReference<Cell>> it = tracked.iterator();
+    while (it.hasNext()) {
+      WeakReference<Cell> ref = it.next();
+      Cell cell = ref.get();
+      if (cell == null) {
+        it.remove(); // a cleared handle: nothing to do
+        continue;
       }
-    }
-    for (Cell cell : toDrop) {
-      tracked.remove(cell);
-      index.remove(keyOf(cell));
-      released++;
+      if (!live.containsKey(cell)) {
+        index.remove(keyOf(cell));
+        it.remove();
+        released++;
+      }
     }
     return released;
   }
@@ -197,7 +200,17 @@ public final class CellPool {
 
   /** Cells still tracked (strongly reachable via roots/edges or not yet swept). */
   public int size() {
-    return tracked.size();
+    int n = 0;
+    java.util.Iterator<WeakReference<Cell>> it = tracked.iterator();
+    while (it.hasNext()) {
+      WeakReference<Cell> ref = it.next();
+      if (ref.get() == null) {
+        it.remove();
+      } else {
+        n++;
+      }
+    }
+    return n;
   }
 
   /** Distinct structure keys currently indexed. */
@@ -206,8 +219,9 @@ public final class CellPool {
   }
 
   public Cell get(int id) {
-    for (Cell cell : tracked.keySet()) {
-      if (cell.id == id) {
+    for (WeakReference<Cell> ref : tracked) {
+      Cell cell = ref.get();
+      if (cell != null && cell.id == id) {
         return cell;
       }
     }

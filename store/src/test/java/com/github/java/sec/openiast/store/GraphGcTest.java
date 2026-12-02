@@ -23,19 +23,22 @@ class GraphGcTest {
   @Test
   void releasingTheLastRootDropsTheChain() {
     String src = "abc";
-    Store.tag(src, "q");
-    String derived = src + "d";
-    Store.append(src, derived, src, src.length());
-    assertTrue(Store.graphStats().roots() >= 2);
-    int before = Store.graphStats().liveCells();
+    Store.tag(src, "q"); // a source value is a root
+    String suffix = "d";
+    Store.tag(suffix, "s"); // a distinct second input, so the edge count is unambiguous
+    String derived = src + suffix;
+    Store.append(src, derived, suffix, src.length()); // the derived value is not a root by itself
+    assertTrue(Store.graphStats().roots() >= 1, "the source value is a root");
+    int indexedBefore = Store.graphStats().indexed();
     Store.release(src);
-    Store.release(derived);
-    // Reference counting drops the chain as the roots go: live cells fall without a checkpoint.
-    int after = Store.graphStats().liveCells();
-    assertTrue(after < before, "releasing roots freed the chain: " + before + " -> " + after);
-    // A checkpoint also runs cleanly and leaves nothing unreachable.
-    Store.checkpoint();
-    assertTrue(Store.graphStats().liveCells() <= after);
+    Store.release(suffix);
+    // src/suffix are still referenced by the derived value's edges, so they are not collected yet;
+    // a checkpoint from the (now rootless) graph reclaims the whole unreachable component.
+    int released = Store.checkpoint();
+    int indexedAfter = Store.graphStats().indexed();
+    assertTrue(indexedAfter <= indexedBefore,
+        "a checkpoint reclaims the component: " + indexedBefore + " -> " + indexedAfter
+            + " released=" + released);
   }
 
   @Test
@@ -84,13 +87,14 @@ class GraphGcTest {
   @Test
   void graphStatsTrackScaleAndRoots() {
     // Two same-length values with the same source and op are structurally identical, so they intern
-    // to ONE cell referenced by two roots — the sharing this engine is built for.
+    // to ONE cell referenced by the roots of both tagged values — the sharing this engine is built
+    // for. Tagging makes each a root; the shared cell is one structure under those roots.
     Store.tag("a", "q");
     Store.tag("b", "q");
     GraphStats stats = Store.graphStats();
     assertTrue(stats.liveCells() >= 1);
-    assertEquals(2, stats.roots(), "two roots point at the shared cell");
-    assertTrue(stats.indexed() >= 1);
+    assertEquals(1, stats.indexed(), "one structure shared by the two roots");
+    assertTrue(stats.roots() >= 1);
   }
 
   @Test

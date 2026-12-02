@@ -191,7 +191,7 @@ public final class Store {
             .op(op)
             .child(a)
             .b(b);
-    return internValue(scope, value, builder);
+    return internDerived(scope, value, builder);
   }
 
   // ---- queries ----
@@ -229,21 +229,43 @@ public final class Store {
   public static void retain(Object value) {
     Scope scope = CURRENT.get();
     Cell cell = scope == null || value == null ? null : scope.marks.get(value);
-    if (cell != null) {
+    if (cell != null && !scope.roots.containsKey(cell)) {
+      scope.roots.put(cell, Boolean.TRUE);
       scope.pool.retainRoot(cell, null);
     }
   }
 
-  /** Drop the root binding for {@code value} and release it if nothing else references it. */
+  /**
+   * Drop the root binding for {@code value} and release it if nothing else references it.
+   *
+   * <p>Roots are identity-keyed (two equal strings from two parameters are distinct data), so this
+   * only releases when handed the same object that was tagged. To keep a caller who only has an
+   * equal-but-different instance from silently leaking a root, pass the original object, or call
+   * {@link #releaseScopeRoots()} at a natural boundary (a request's end already does this via
+   * {@code closeScope}). This is the honest contract: identity is what the engine keys on.
+   */
   public static void release(Object value) {
     Scope scope = CURRENT.get();
     if (scope == null || value == null) {
       return;
     }
     Cell previous = scope.marks.remove(value);
-    if (previous != null) {
+    if (previous != null && scope.roots.remove(previous) != null) {
       scope.pool.unrefRoot(previous);
     }
+  }
+
+  /** Drop every root binding in this scope (a checkpoint then reclaims what is unreachable). */
+  public static void releaseScopeRoots() {
+    Scope scope = CURRENT.get();
+    if (scope == null) {
+      return;
+    }
+    for (Cell cell : new java.util.ArrayList<Cell>(scope.roots.keySet())) {
+      scope.pool.unrefRoot(cell);
+    }
+    scope.roots.clear();
+    scope.marks.clear();
   }
 
   /** Set the graph budget: a checkpoint runs automatically once tracked cells exceed
@@ -260,7 +282,7 @@ public final class Store {
     if (scope == null) {
       return 0;
     }
-    return scope.pool.checkpoint(scope.marks.values());
+    return scope.pool.checkpoint(scope.roots.keySet());
   }
 
   /** Advance the generation; subsequent cells are younger than this epoch. */
@@ -276,8 +298,14 @@ public final class Store {
       return new GraphStats(0, 0, 0, 0, 0);
     }
     return new GraphStats(
-        scope.pool.size(), scope.pool.indexed(), scope.marks.size(),
+        scope.pool.size(), scope.pool.indexed(), scope.roots.size(),
         scope.pool.currentEpoch(), scope.stats.maxCells);
+  }
+
+  /** The logical reference count of {@code value}'s cell (a diagnostic; 0 = collectable). */
+  public static int refCountOf(Object value) {
+    Cell cell = cellOf(value);
+    return cell == null ? 0 : cell.refCount;
   }
 
   /** The deformation history of {@code value}, oldest input first. */
@@ -612,6 +640,30 @@ public final class Store {
     }
   }
 
+  /**
+   * Bind a derived value's cell in the scope's value map <em>without</em> counting it as a new root
+   * when the value is only an intermediate. Deformations call this for the result: the result is
+   * reachable by whoever asked for it, and the input values keep whatever root state they had. This
+   * is what removes the "every intermediate is a root" cost — a caller never has to release the
+   * hundreds of intermediate shapes a chain builds.
+   */
+  private static Cell internDerived(Scope scope, Object value, Cell.Builder builder) {
+    Cell cell = scope.pool.intern(builder.build());
+    scope.stats.cellsCreated++;
+    scope.stats.maxCells = Math.max(scope.stats.maxCells, scope.pool.size());
+    scope.probe.track(cell);
+    // Index the derived value so later ops can find it, but do not make it a root: a value is
+    // alive because someone holds it, and only an explicit retain() or a source tag makes it one.
+    Cell previous = scope.marks.put(value, cell);
+    if (previous != null && previous != cell && scope.roots.containsKey(previous)) {
+      scope.roots.remove(previous);
+      scope.roots.put(cell, Boolean.TRUE);
+      scope.pool.retainRoot(cell, previous);
+    }
+    maybeAutoCheckpoint(scope);
+    return cell;
+  }
+
   private static Cell internValue(Scope scope, Object value, Cell.Builder builder) {
     Cell candidate = builder.build();
     Cell cell = scope.pool.intern(candidate);
@@ -623,7 +675,13 @@ public final class Store {
     scope.stats.maxCells = Math.max(scope.stats.maxCells, scope.pool.size());
     scope.probe.track(cell);
     Cell previous = scope.marks.put(value, cell);
-    scope.pool.retainRoot(cell, previous);
+    if (previous != null && previous != cell) {
+      scope.roots.remove(previous);
+    }
+    if (!scope.roots.containsKey(cell)) {
+      scope.roots.put(cell, Boolean.TRUE);
+      scope.pool.retainRoot(cell, previous == cell ? null : previous);
+    }
     maybeAutoCheckpoint(scope);
     return cell;
   }
@@ -660,7 +718,10 @@ public final class Store {
     final SourceTable sources = new SourceTable();
     final TagTable tags = new TagTable();
     final TaintValuePool values = new TaintValuePool();
+    /** value -> its current shape (a pure index; NOT a root set). */
     final IdentityHashMap<Object, Cell> marks = new IdentityHashMap<Object, Cell>();
+    /** Explicit roots: only these keep the graph alive between checkpoints. */
+    final IdentityHashMap<Cell, Boolean> roots = new IdentityHashMap<Cell, Boolean>();
     final IdentityHashMap<Cell, TaintValue> cellValues = new IdentityHashMap<Cell, TaintValue>();
     final LinkedHashMap<Cell, List<Range>> cache = new LimitedCache();
     final StoreStats stats = new StoreStats();
@@ -713,7 +774,10 @@ public final class Store {
 
   /** Transportable copy of a scope's marks, for a cross-thread hand-off. */
   public static final class Snapshot {
+    /** value -> its current shape (a pure index; NOT a root set). */
     final IdentityHashMap<Object, Cell> marks = new IdentityHashMap<Object, Cell>();
+    /** Explicit roots: only these keep the graph alive between checkpoints. */
+    final IdentityHashMap<Cell, Boolean> roots = new IdentityHashMap<Cell, Boolean>();
     final SourceTable sources = new SourceTable();
   }
 }
