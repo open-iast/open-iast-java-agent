@@ -33,6 +33,8 @@ public enum OpKind {
   DECODE,
   /** {@code String.split}: one parent produces several pieces, each whole-inheriting the parent. */
   SPLIT,
+  /** An encode: the result keeps the child's flow and gains an encoding tag on top. */
+  ENCODE,
   /** No change: a plain reference (a copy, a hand-off). */
   KEEP,
 }

@@ -76,6 +76,29 @@ public final class GraphCodec {
         out.writeInt(lb.length);
         out.write(lb);
       }
+      // Tag names used by any node (the graph carries its own tag vocabulary).
+      List<String> tagNames = new ArrayList<String>();
+      Map<String, Integer> tagDense = new HashMap<String, Integer>();
+      for (Cell cell : order) {
+        for (int id : cell.tags.ids()) {
+          String tn = null;
+          if (cell.value == null) {
+            tn = null;
+          }
+          // Tag ids are scope-local; encode by name where available, else by id.
+          String key = "id" + id;
+          if (!tagDense.containsKey(key)) {
+            tagDense.put(key, tagNames.size());
+            tagNames.add(key);
+          }
+        }
+      }
+      out.writeInt(tagNames.size());
+      for (String tn : tagNames) {
+        byte[] tb = tn.getBytes(StandardCharsets.UTF_8);
+        out.writeInt(tb.length);
+        out.write(tb);
+      }
       out.writeInt(order.size());
       for (Cell cell : order) {
         out.writeByte(cell.op.kind.ordinal());
@@ -89,6 +112,26 @@ public final class GraphCodec {
         for (int id : ids) {
           Integer d = srcDense.get(id);
           out.writeInt(d == null ? -1 : d.intValue());
+        }
+        int[] tids = cell.tags.ids();
+        out.writeInt(tids.length);
+        for (int tid : tids) {
+          Integer d = tagDense.get("id" + tid);
+          out.writeInt(d == null ? -1 : d.intValue());
+        }
+        out.writeInt(cell.fields.size());
+        for (java.util.Map.Entry<String, Cell> fe : cell.fields.entrySet()) {
+          byte[] kb = fe.getKey().getBytes(StandardCharsets.UTF_8);
+          out.writeInt(kb.length);
+          out.write(kb);
+          out.writeInt(fe.getValue() == null ? -1 : index.get(fe.getValue()).intValue());
+        }
+        out.writeInt(cell.elements.size());
+        for (java.util.Map.Entry<String, Cell> ee : cell.elements.entrySet()) {
+          byte[] kb = ee.getKey().getBytes(StandardCharsets.UTF_8);
+          out.writeInt(kb.length);
+          out.write(kb);
+          out.writeInt(ee.getValue() == null ? -1 : index.get(ee.getValue()).intValue());
         }
         out.writeInt(cell.a == null ? -1 : index.get(cell.a).intValue());
         out.writeInt(cell.b == null ? -1 : index.get(cell.b).intValue());
@@ -116,6 +159,12 @@ public final class GraphCodec {
         in.readFully(lb);
         table.intern(new String(lb, StandardCharsets.UTF_8));
       }
+      int tagCount = in.readInt();
+      for (int i = 0; i < tagCount; i++) {
+        int tl = in.readInt();
+        byte[] tb = new byte[tl];
+        in.readFully(tb);
+      }
       int nodeCount = in.readInt();
       List<Cell> nodes = new ArrayList<Cell>(nodeCount);
       for (int i = 0; i < nodeCount; i++) {
@@ -131,12 +180,42 @@ public final class GraphCodec {
             sources = sources.union(SourceSet.of(denseId));
           }
         }
+        int tc = in.readInt();
+        TagSet tags = TagSet.EMPTY;
+        for (int t = 0; t < tc; t++) {
+          int dense = in.readInt(); // tag vocab ids are scope-local ids in the source graph;
+          if (dense >= 0) {
+            tags = tags.union(TagSet.of(dense));
+          }
+        }
+        int fieldCount = in.readInt();
+        java.util.Map<String, Cell> fields = new java.util.LinkedHashMap<String, Cell>();
+        for (int f = 0; f < fieldCount; f++) {
+          int kl = in.readInt();
+          byte[] kb = new byte[kl];
+          in.readFully(kb);
+          int idx = in.readInt();
+          if (idx >= 0) {
+            fields.put(new String(kb, StandardCharsets.UTF_8), nodes.get(idx));
+          }
+        }
+        int elemCount = in.readInt();
+        java.util.Map<String, Cell> elements = new java.util.LinkedHashMap<String, Cell>();
+        for (int el = 0; el < elemCount; el++) {
+          int kl = in.readInt();
+          byte[] kb = new byte[kl];
+          in.readFully(kb);
+          int idx = in.readInt();
+          if (idx >= 0) {
+            elements.put(new String(kb, StandardCharsets.UTF_8), nodes.get(idx));
+          }
+        }
         int aIdx = in.readInt();
         int bIdx = in.readInt();
         Store.openScopeIfNeeded();
         Cell a = aIdx < 0 ? null : nodes.get(aIdx);
         Cell b = bIdx < 0 ? null : nodes.get(bIdx);
-        nodes.add(Store.newCellForDecode(length, objectLevel, sources, op, a, b));
+        nodes.add(Store.newCellForDecode(length, objectLevel, sources, tags, op, a, b, fields, elements));
       }
       return new Graph(nodes.isEmpty() ? null : nodes.get(nodes.size() - 1), table);
     } catch (IOException e) {
@@ -163,6 +242,12 @@ public final class GraphCodec {
       return;
     }
     visiting.put(cell, Boolean.TRUE);
+    for (Cell f : cell.fields.values()) {
+      walk(f, post, seen, visiting);
+    }
+    for (Cell e : cell.elements.values()) {
+      walk(e, post, seen, visiting);
+    }
     walk(cell.a, post, seen, visiting);
     walk(cell.b, post, seen, visiting);
     visiting.remove(cell);

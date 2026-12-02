@@ -210,6 +210,198 @@ public final class Store {
     return expand(scope, cell);
   }
 
+  // ---- logical value (L4) ----
+
+  /**
+   * The logical data identity for {@code value}, interning one per unique source+tag set so N
+   * objects carrying the same logical datum share one row. The value's current cell adopts it.
+   */
+  public static TaintValue valueOf(Object value, String name) {
+    if (value == null) {
+      return null;
+    }
+    Scope scope = requireScope();
+    Cell cell = scope.marks.get(value);
+    if (cell == null) {
+      return null;
+    }
+    TaintValue v = scope.values.intern(name, cell.sources, cell.tags);
+    scope.stats.valueInterns++;
+    scope.cellValues.put(cell, v);
+    return v;
+  }
+
+  /** The logical value attached to {@code value}, or null. */
+  public static TaintValue value(Object value) {
+    Scope scope = CURRENT.get();
+    Cell cell = scope == null || value == null ? null : scope.marks.get(value);
+    return cell == null ? null : scope.cellValues.get(cell);
+  }
+
+  // ---- tags (L1/L2) ----
+
+  /** Add tags to {@code value}; the tags travel with its shape from now on. */
+  public static Cell tagValues(Object value, String... tagNames) {
+    if (value == null || tagNames == null) {
+      return null;
+    }
+    Scope scope = requireScope();
+    Cell current = scope.marks.get(value);
+    TagSet tags = current == null ? TagSet.EMPTY : current.tags;
+    for (String name : tagNames) {
+      tags = tags.union(TagSet.of(scope.tags.intern(name)));
+      scope.stats.tagInterns++;
+    }
+    if (current != null && tags == current.tags) {
+      return current;
+    }
+    return internValue(scope, value,
+        new Cell.Builder(scope)
+            .lengthOf(value)
+            .source(current == null ? SourceSet.EMPTY : current.sources)
+            .tags(tags)
+            .op(Op.keep())
+            .child(current));
+  }
+
+  /** The tag names carried by {@code value}. */
+  public static List<String> tags(Object value) {
+    Scope scope = CURRENT.get();
+    Cell cell = scope == null || value == null ? null : scope.marks.get(value);
+    if (cell == null) {
+      return new ArrayList<String>();
+    }
+    List<String> out = new ArrayList<String>();
+    for (int id : cell.tags.ids()) {
+      String name = scope.tags.name(id);
+      if (name != null) {
+        out.add(name);
+      }
+    }
+    return out;
+  }
+
+  /** Whether {@code value} carries tag {@code tagName}. */
+  public static boolean hasTag(Object value, String tagName) {
+    Scope scope = CURRENT.get();
+    Cell cell = scope == null || value == null ? null : scope.marks.get(value);
+    if (cell == null || tagName == null) {
+      return false;
+    }
+    Integer id = scope.tags.entry(tagName);
+    return id != null && cell.tags.contains(id.intValue());
+  }
+
+  // ---- encode / validate (op with tag semantics) ----
+
+  /** {@code result} is {@code source} put through an encoder that proves {@code encoding}. */
+  public static Cell encode(Object source, Object result, String encoding) {
+    return op(result, Op.encode(), cellOf(source), null, encoding, true);
+  }
+
+  /** {@code result} is {@code source} after a validator proved {@code tag} (e.g. validated). */
+  public static Cell validate(Object source, Object result, String tag) {
+    return op(result, Op.keep(), cellOf(source), null, tag, true);
+  }
+
+  // ---- structure: fields and elements ----
+
+  /** Read field {@code name} of {@code holder} as its own tainted datum. */
+  public static Cell fieldOf(Object fieldValue, Object holder, String name) {
+    if (fieldValue == null) {
+      return null;
+    }
+    Scope scope = requireScope();
+    Cell holderCell = scope.marks.get(holder);
+    Cell read = holderCell == null ? null : holderCell.fields.get(name);
+    if (read != null && scope.marks.get(fieldValue) == null) {
+      scope.marks.put(fieldValue, read);
+    }
+    return read;
+  }
+
+  /** Write {@code fieldShape} into {@code holder}'s field {@code name}; returns the new holder cell. */
+  public static Cell writeField(Object holder, String name, Cell fieldShape) {
+    if (holder == null || name == null || fieldShape == null) {
+      return cellOf(holder);
+    }
+    Scope scope = requireScope();
+    Cell current = scope.marks.get(holder);
+    java.util.Map<String, Cell> fields =
+        new java.util.LinkedHashMap<String, Cell>(
+            current == null ? java.util.Collections.<String, Cell>emptyMap() : current.fields);
+    fields.put(name, fieldShape);
+    return internValue(scope, holder,
+        new Cell.Builder(scope)
+            .length(0)
+            .source(current == null ? fieldShape.sources : current.sources.union(fieldShape.sources))
+            .tags(current == null ? TagSet.EMPTY : current.tags)
+            .op(Op.keep())
+            .fields(fields));
+  }
+
+  /** Read element {@code key} (an index or map key as text) of {@code container}. */
+  public static Cell elementOf(Object elementValue, Object container, String key) {
+    if (elementValue == null) {
+      return null;
+    }
+    Scope scope = requireScope();
+    Cell containerCell = scope.marks.get(container);
+    Cell read = containerCell == null ? null : containerCell.elements.get(key);
+    if (read != null && scope.marks.get(elementValue) == null) {
+      scope.marks.put(elementValue, read);
+    }
+    return read;
+  }
+
+  /** Put {@code elementShape} into {@code container}'s element {@code key}. */
+  public static Cell writeElement(Object container, String key, Cell elementShape) {
+    if (container == null || key == null || elementShape == null) {
+      return cellOf(container);
+    }
+    Scope scope = requireScope();
+    Cell current = scope.marks.get(container);
+    java.util.Map<String, Cell> elements =
+        new java.util.LinkedHashMap<String, Cell>(
+            current == null ? java.util.Collections.<String, Cell>emptyMap() : current.elements);
+    elements.put(key, elementShape);
+    return internValue(scope, container,
+        new Cell.Builder(scope)
+            .length(0)
+            .source(current == null ? elementShape.sources : current.sources.union(elementShape.sources))
+            .tags(current == null ? TagSet.EMPTY : current.tags)
+            .op(Op.keep())
+            .elements(elements));
+  }
+
+  private static Cell op(
+      Object value, Op op, Cell a, Cell b, String tagName, boolean addTag) {
+    if (value == null || op == null) {
+      return null;
+    }
+    Scope scope = requireScope();
+    SourceSet base = a == null ? SourceSet.EMPTY : a.sources;
+    SourceSet sources = b == null ? base : base.union(b.sources);
+    TagSet tags = a == null ? TagSet.EMPTY : a.tags;
+    if (addTag && tagName != null) {
+      tags = tags.union(TagSet.of(scope.tags.intern(tagName)));
+    }
+    return internValue(scope, value,
+        new Cell.Builder(scope)
+            .lengthOf(value)
+            .source(sources)
+            .tags(tags)
+            .op(op)
+            .child(a)
+            .b(b));
+  }
+
+  /** How many logical values the current scope has interned. */
+  public static int valuesCount() {
+    Scope scope = CURRENT.get();
+    return scope == null ? 0 : scope.values.size();
+  }
+
   public static StoreStats stats() {
     Scope scope = CURRENT.get();
     return scope == null ? new StoreStats() : scope.stats;
@@ -224,10 +416,12 @@ public final class Store {
 
   /** Build a cell from decoded fields and intern it (used by {@link GraphCodec}). */
   static Cell newCellForDecode(
-      int length, boolean objectLevel, SourceSet sources, Op op, Cell a, Cell b) {
+      int length, boolean objectLevel, SourceSet sources, TagSet tags, Op op, Cell a, Cell b,
+      java.util.Map<String, Cell> fields, java.util.Map<String, Cell> elements) {
     Scope scope = requireScope();
     return scope.pool.intern(
-        new Cell(scope.pool.nextId(), length, objectLevel, sources, op, a, b));
+        new Cell(scope.pool.nextId(), length, objectLevel, sources, tags, null, op, a, b,
+            fields, elements));
   }
 
   /** Character length of a value for the store's length index. */
@@ -303,6 +497,7 @@ public final class Store {
       scope.stats.interningHits++;
     }
     scope.stats.cellsCreated++;
+    scope.stats.maxCells = Math.max(scope.stats.maxCells, scope.pool.size());
     scope.marks.put(value, cell);
     return cell;
   }
@@ -337,7 +532,10 @@ public final class Store {
   static final class Scope {
     final CellPool pool = new CellPool();
     final SourceTable sources = new SourceTable();
+    final TagTable tags = new TagTable();
+    final TaintValuePool values = new TaintValuePool();
     final IdentityHashMap<Object, Cell> marks = new IdentityHashMap<Object, Cell>();
+    final IdentityHashMap<Cell, TaintValue> cellValues = new IdentityHashMap<Cell, TaintValue>();
     final LinkedHashMap<Cell, List<Range>> cache = new LimitedCache();
     final StoreStats stats = new StoreStats();
     final int maxDepth = DEFAULT_MAX_DEPTH;

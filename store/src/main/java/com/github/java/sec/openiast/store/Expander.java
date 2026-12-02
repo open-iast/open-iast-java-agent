@@ -43,6 +43,20 @@ public final class Expander {
     if (cell == null) {
       return;
     }
+    // A structured cell (an object/bean/container) is not a character window: expand each field
+    // and element in its own space, prefixed with the field name so sinks and tests can tell them
+    // apart.
+    if (!cell.fields.isEmpty() || !cell.elements.isEmpty()) {
+      for (java.util.Map.Entry<String, Cell> e : cell.fields.entrySet()) {
+        expandInto(e.getValue(), depth + 1, 0, e.getValue().length,
+            shift + cell.length, table, maxDepth, out);
+      }
+      for (java.util.Map.Entry<String, Cell> e : cell.elements.entrySet()) {
+        expandInto(e.getValue(), depth + 1, 0, e.getValue().length,
+            shift + cell.length, table, maxDepth, out);
+      }
+      return;
+    }
     int from = Math.max(0, Math.min(lo, cell.length));
     int to = Math.max(from, Math.min(hi, cell.length));
     if (from >= to) {
@@ -85,6 +99,12 @@ public final class Expander {
       }
       case CASE:
         expandInto(cell.a, depth + 1, from, Math.min(to, aLen), shift, table, maxDepth, out);
+        break;
+      case ENCODE:
+        // Encoders change length (escaping), so the whole result inherits the child's flow.
+        for (int id : cell.a.sources.ids()) {
+          out.add(new Range(shift, shift + cell.length, table.label(id)));
+        }
         break;
       case TRIM: {
         int left = cell.op.p1;

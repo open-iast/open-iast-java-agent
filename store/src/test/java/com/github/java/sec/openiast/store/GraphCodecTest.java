@@ -78,4 +78,28 @@ class GraphCodecTest {
     }
     return out.toString();
   }
+
+  @Test
+  void tagsAndFieldsSurviveTheRoundTrip() {
+    Object holder = new Object();
+    String field = "42 OR 1=1";
+    Store.tag(field, "q");
+    Store.tagValues(field, "untrusted");
+    Store.writeField(holder, "id", Store.cellOf(field));
+    Cell root = Store.cellOf(holder);
+    String before = expandRange(new GraphCodec.Graph(root, currentTable()));
+    byte[] payload = GraphCodec.encode(root, currentTable());
+    Store.closeScope();
+    Store.openScope();
+    GraphCodec.Graph graph = GraphCodec.decode(payload);
+    String after = expandRange(graph);
+    assertEquals(before, after);
+    assertTrue(after.contains("["));
+  }
+
+  private static SourceTable currentTable() {
+    SourceTable t = new SourceTable();
+    t.intern("q");
+    return t;
+  }
 }

@@ -10,6 +10,9 @@ public final class StoreStats {
   long expansionCacheHits;
   long unionNoops;
   int maxChainDepth;
+  int maxCells;
+  long valueInterns;
+  long tagInterns;
 
   public long cellsCreated() {
     return cellsCreated;
@@ -39,6 +42,18 @@ public final class StoreStats {
     return maxChainDepth;
   }
 
+  public int maxCells() {
+    return maxCells;
+  }
+
+  public long valueInterns() {
+    return valueInterns;
+  }
+
+  public long tagInterns() {
+    return tagInterns;
+  }
+
   void clear() {
     cellsCreated = 0;
     cellsInterned = 0;
@@ -47,6 +62,9 @@ public final class StoreStats {
     expansionCacheHits = 0;
     unionNoops = 0;
     maxChainDepth = 0;
+    maxCells = 0;
+    valueInterns = 0;
+    tagInterns = 0;
   }
 
   @Override
@@ -54,6 +72,6 @@ public final class StoreStats {
     return "StoreStats{cells=" + cellsCreated + ", interned=" + cellsInterned
         + ", hits=" + interningHits + ", expansions=" + expansions
         + ", cacheHits=" + expansionCacheHits + ", unionNoops=" + unionNoops
-        + ", maxChain=" + maxChainDepth + "}";
+        + ", maxChain=" + maxChainDepth + ", maxCells=" + maxCells + "}";
   }
 }

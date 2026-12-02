@@ -15,8 +15,11 @@ public final class CellPool {
   private int nextId;
 
   /** A fresh cell with a pool-assigned id (not interned). */
-  Cell create(int length, boolean objectLevel, SourceSet sources, Op op, Cell a, Cell b) {
-    return new Cell(nextId++, length, objectLevel, sources, op, a, b);
+  Cell create(
+      int length, boolean objectLevel, SourceSet sources, TagSet tags, TaintValue value,
+      Op op, Cell a, Cell b,
+      java.util.Map<String, Cell> fields, java.util.Map<String, Cell> elements) {
+    return new Cell(nextId++, length, objectLevel, sources, tags, value, op, a, b, fields, elements);
   }
 
   /** The next free id; used when rebuilding a cell during a snapshot restore. */
@@ -32,7 +35,8 @@ public final class CellPool {
     Cell.Key key =
         new Cell.Key(
             candidate.op, candidate.a, candidate.b, candidate.length,
-            candidate.objectLevel, candidate.sources);
+            candidate.objectLevel, candidate.sources, candidate.tags,
+            candidate.fields, candidate.elements);
     Cell existing = pool.get(key);
     if (existing != null) {
       return existing;

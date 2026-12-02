@@ -76,6 +76,11 @@ public final class Op {
     return new Op(OpKind.KEEP, 0, 0, 0);
   }
 
+  /** An encoder step: the result inherits the child's sources/tags plus an encoding tag. */
+  public static Op encode() {
+    return new Op(OpKind.ENCODE, 0, 0, 0);
+  }
+
   /** Whether this op makes the result inherit every parent source as a whole-value mark. */
   public boolean isWholeValue() {
     return kind == OpKind.FORMAT || kind == OpKind.DECODE || kind == OpKind.SPLIT;

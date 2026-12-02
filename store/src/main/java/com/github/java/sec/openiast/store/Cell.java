@@ -22,18 +22,38 @@ public final class Cell {
   /** True when the value is not a CharSequence: it is marked whole, not per character. */
   public final boolean objectLevel;
   public final SourceSet sources;
+  /** Tags carried by this shape (encoded/validated/...). Travels with the data. */
+  public final TagSet tags;
+  /** The logical data this shape carries, if any; several shapes may share one value. */
+  public final TaintValue value;
   public final Op op;
   public final Cell a;
   public final Cell b;
+  /** For an object shape: named fields ({@code F:name}) and their shapes. */
+  public final java.util.Map<String, Cell> fields;
+  /** For a container shape: element shapes by index (a list/array) or by key text (a map). */
+  public final java.util.Map<String, Cell> elements;
 
-  Cell(int id, int length, boolean objectLevel, SourceSet sources, Op op, Cell a, Cell b) {
+  Cell(
+      int id, int length, boolean objectLevel, SourceSet sources, TagSet tags, TaintValue value,
+      Op op, Cell a, Cell b,
+      java.util.Map<String, Cell> fields, java.util.Map<String, Cell> elements) {
     this.id = id;
     this.length = Math.max(0, length);
     this.objectLevel = objectLevel;
     this.sources = sources == null ? SourceSet.EMPTY : sources;
+    this.tags = tags == null ? TagSet.EMPTY : tags;
+    this.value = value;
     this.op = op == null ? Op.NONE : op;
     this.a = a;
     this.b = b;
+    this.fields = fields == null ? java.util.Collections.<String, Cell>emptyMap() : fields;
+    this.elements = elements == null ? java.util.Collections.<String, Cell>emptyMap() : elements;
+  }
+
+  /** The pre-upgrade constructor: no tags, no logical value, no structure. */
+  Cell(int id, int length, boolean objectLevel, SourceSet sources, Op op, Cell a, Cell b) {
+    this(id, length, objectLevel, sources, null, null, op, a, b, null, null);
   }
 
   /** A cell's structural key: identical keys mean the same data, and share one instance. */
@@ -44,14 +64,22 @@ public final class Cell {
     final int length;
     final boolean objectLevel;
     final SourceSet sources;
+    final TagSet tags;
+    final int fieldsHash;
+    final int elementsHash;
 
-    Key(Op op, Cell a, Cell b, int length, boolean objectLevel, SourceSet sources) {
+    Key(
+        Op op, Cell a, Cell b, int length, boolean objectLevel, SourceSet sources, TagSet tags,
+        java.util.Map<String, Cell> fields, java.util.Map<String, Cell> elements) {
       this.op = op;
       this.aId = a == null ? 0 : a.id + 1;
       this.bId = b == null ? 0 : b.id + 1;
       this.length = length;
       this.objectLevel = objectLevel;
       this.sources = sources;
+      this.tags = tags == null ? TagSet.EMPTY : tags;
+      this.fieldsHash = fields == null ? 0 : fields.keySet().hashCode() * 31 + fields.size();
+      this.elementsHash = elements == null ? 0 : elements.keySet().hashCode() * 31 + elements.size();
     }
 
     @Override
@@ -64,7 +92,8 @@ public final class Cell {
       }
       Key k = (Key) other;
       return length == k.length && objectLevel == k.objectLevel && aId == k.aId && bId == k.bId
-          && op.equals(k.op) && sources.equals(k.sources);
+          && fieldsHash == k.fieldsHash && elementsHash == k.elementsHash
+          && op.equals(k.op) && sources.equals(k.sources) && tags.equals(k.tags);
     }
 
     @Override
@@ -74,6 +103,9 @@ public final class Cell {
       h = 31 * h + bId;
       h = 31 * h + length;
       h = 31 * h + (objectLevel ? 1 : 0);
+      h = 31 * h + fieldsHash;
+      h = 31 * h + elementsHash;
+      h = 31 * h + tags.hashCode();
       return 31 * h + sources.hashCode();
     }
   }
@@ -84,9 +116,13 @@ public final class Cell {
     private int length;
     private boolean objectLevel;
     private SourceSet sources = SourceSet.EMPTY;
+    private TagSet tags = TagSet.EMPTY;
+    private TaintValue value;
     private Op op = Op.NONE;
     private Cell a;
     private Cell b;
+    private java.util.Map<String, Cell> fields;
+    private java.util.Map<String, Cell> elements;
 
     Builder(Store.Scope scope) {
       this.scope = scope;
@@ -123,8 +159,28 @@ public final class Cell {
       return this;
     }
 
+    Builder tags(TagSet tags) {
+      this.tags = tags;
+      return this;
+    }
+
+    Builder value(TaintValue value) {
+      this.value = value;
+      return this;
+    }
+
+    Builder fields(java.util.Map<String, Cell> fields) {
+      this.fields = fields;
+      return this;
+    }
+
+    Builder elements(java.util.Map<String, Cell> elements) {
+      this.elements = elements;
+      return this;
+    }
+
     Cell build() {
-      return scope.pool.create(length, objectLevel, sources, op, a, b);
+      return scope.pool.create(length, objectLevel, sources, tags, value, op, a, b, fields, elements);
     }
   }
 
