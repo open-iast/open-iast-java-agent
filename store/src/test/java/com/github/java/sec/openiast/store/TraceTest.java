@@ -67,7 +67,8 @@ class TraceTest {
     double perOp = (t1 - t0) / 1e6 / 5000.0;
     System.out.printf("[perf] sink record %.3f ms/call%n", perOp);
     assertTrue(perOp < 0.05, "sink recording is O(1), was " + perOp + "ms");
-    assertEquals(5000, trace.flows().size());
+    // One flow per (sink, source set, value): a loop hitting the same sink is one vulnerability.
+    assertEquals(1, trace.flows().size(), "repeated hits of one value+source collapse to one flow");
     Store.endTrace(trace);
   }
 

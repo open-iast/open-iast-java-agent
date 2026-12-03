@@ -41,6 +41,11 @@ final class BaseFindingListener implements TaintBridge.SinkObserver {
   @Override
   public void onFinding(String sourceLabel, String sinkKind, String argument, int start, int end) {
     try {
+      // Fold the base's own sinks (jdbc SQL, command execution) into the execution subgraph.
+      StoreEngine engine = StoreEngine.current();
+      if (engine != null) {
+        engine.onBaseFinding(sourceLabel, sinkKind, argument, start, end);
+      }
       StackTraceElement caller = callerFrame();
       String traceId = null;
       String spanId = null;

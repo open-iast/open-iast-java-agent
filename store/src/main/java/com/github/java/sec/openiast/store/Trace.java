@@ -79,6 +79,15 @@ public final class Trace {
     if (cell == null || !cell.isTainted()) {
       return null; // a value with no source is not a flow from source to sink
     }
+    // One flow per (sink kind, source set, value): a product sink and the base listener both
+    // observe the same hit, and a loop hitting the same sink is one vulnerability, not N.
+    java.util.List<String> sources = cell.labels(sourceTable);
+    for (Flow existing : flows) {
+      if (existing.cell() == cell && existing.sinkKind().equals(sinkKind)
+          && existing.sources().equals(sources)) {
+        return existing;
+      }
+    }
     Flow flow = new Flow(sinkKind, cell, System.currentTimeMillis(), this);
     flows.add(flow);
     return flow;

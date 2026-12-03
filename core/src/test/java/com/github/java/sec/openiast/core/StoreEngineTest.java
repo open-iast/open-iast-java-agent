@@ -106,6 +106,17 @@ class StoreEngineTest {
   }
 
   @Test
+  void aBaseSinkJoinsTheSubgraph() {
+    engine.begin("GET /search");
+    // The base jdbc sink: only the rendered argument and its source label reach this point.
+    engine.onBaseFinding("http.parameter:q", "sql", "SELECT * FROM t WHERE id = '1'", 0, 32);
+    List<Flow> flows = engine.end();
+    assertEquals(1, flows.size());
+    assertEquals("sql", flows.get(0).sinkKind());
+    assertTrue(flows.get(0).sources().contains("http.parameter:q"));
+  }
+
+  @Test
   void traceIsObservable() {
     engine.begin("t");
     assertNotNull(engine.trace());

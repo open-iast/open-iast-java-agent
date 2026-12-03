@@ -123,6 +123,29 @@ final class StoreEngine {
     }
   }
 
+  /**
+   * A sink the BASE engine fired (jdbc SQL, command execution): only the source label and the
+   * rendered argument reach this point, not the original object. Materialise a store cell for the
+   * argument tagged with that source and record the flow, so built-in sinks join the execution
+   * subgraph alongside the product's own.
+   */
+  void onBaseFinding(String sourceLabel, String sinkKind, String argument, int start, int end) {
+    if (!recording || trace == null || argument == null || sourceLabel == null) {
+      return;
+    }
+    try {
+      // The base renders the argument as a fresh string; tag it with its source so the flow has
+      // provenance, then record the sink. (The precise slice start/end is kept in the base finding;
+      // the store flow carries source + sink + path, which is what the report needs.)
+      if (Store.cellOf(argument) == null) {
+        Store.tag(argument, sourceLabel);
+      }
+      trace.sink(sinkKind, argument);
+    } catch (Throwable ignored) {
+      // recording never breaks the base finding path
+    }
+  }
+
   /** Close the subgraph and return the flows it captured, youngest last. */
   List<Flow> end() {
     List<Flow> flows = new ArrayList<Flow>();
