@@ -8,6 +8,9 @@ plugins:
   open-iast:
     enabled: true
     rulesPath: DEMO_ROOT/config/demo-rules.yml
+    # The execution subgraph the store records per request, and where its flows are reported.
+    store:
+      flowFile: DEMO_ROOT/target/open-iast-flows.jsonl
     # The demo identifies a caller by a "uid" cookie (used only for the optional cross-identity
     # signal; the primary IDOR judgement is the taint one — a request id reaching an object access
     # without an authorizer having sanitised it).

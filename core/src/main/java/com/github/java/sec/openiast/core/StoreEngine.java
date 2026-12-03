@@ -108,6 +108,15 @@ final class StoreEngine {
       return null;
     }
     try {
+      // The taint may have been applied by the base engine (Taint.tag), which the store does not
+      // mirror. Materialise a store cell for the value from the base's current sources so the
+      // trace can record it as a flow.
+      if (Store.cellOf(value) == null) {
+        java.util.List<String> sources = com.github.cc11001100.weavergirl.api.taint.Taint.sources(value);
+        for (String source : sources) {
+          Store.tag(value, source);
+        }
+      }
       return trace.sink(sinkKind, value);
     } catch (Throwable ignored) {
       return null;
