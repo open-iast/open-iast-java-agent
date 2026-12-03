@@ -56,32 +56,46 @@ class CollectorPluginTest {
   }
 
   @Test
-  void aRepeatedFindingWritesOneLineNotOnePerSliceOrPerRequest() throws Exception {
+  void aRepeatedFindingWritesOneLineNotOnePerSlice() throws Exception {
     File output = new File(tempDir, "dedupe.jsonl");
     CollectorPlugin plugin = new CollectorPlugin();
     plugin.init(new FakeContext(output.getAbsolutePath()));
     Taint.openScope();
     try {
-      // Two different tainted slices of one value at one sink: one vulnerability, one line.
+      // Two different tainted slices of one value at one sink in one request: one vulnerability,
+      // one line, whether the request is anchored by a trace id or by its taint scope.
       String value = new String("left-mid-right");
       Taint.tag(value, "http.parameter:a");
       Taint.sink("sql", value);
-      Taint.sink("sql", value);
-    } finally {
-      Taint.closeScope();
-    }
-    Taint.openScope();
-    try {
-      // The same request shape again (no trace id in this thread): still one finding.
-      String value = new String("left-mid-right");
-      Taint.tag(value, "http.parameter:a");
       Taint.sink("sql", value);
     } finally {
       Taint.closeScope();
       plugin.destroy();
     }
     List<String> lines = Files.readAllLines(output.toPath(), StandardCharsets.UTF_8);
-    assertEquals(1, lines.size(), "one distinct finding is exported once");
+    assertEquals(1, lines.size(), "one distinct finding is exported once per request");
+  }
+
+  @Test
+  void aFindingInANewRequestIsWrittenAgainWithoutATraceId() throws Exception {
+    File output = new File(tempDir, "two-requests.jsonl");
+    CollectorPlugin plugin = new CollectorPlugin();
+    plugin.init(new FakeContext(output.getAbsolutePath()));
+    for (int request = 0; request < 2; request++) {
+      // Each request is its own taint scope: a worker thread that emits a finding has no span,
+      // so the scope is the only request identity there is. Both must be exported.
+      Taint.openScope();
+      try {
+        String value = new String("left-mid-right");
+        Taint.tag(value, "http.parameter:a");
+        Taint.sink("sql", value);
+      } finally {
+        Taint.closeScope();
+      }
+    }
+    plugin.destroy();
+    List<String> lines = Files.readAllLines(output.toPath(), StandardCharsets.UTF_8);
+    assertEquals(2, lines.size(), "one export per request, not one per process");
   }
 
   @Test

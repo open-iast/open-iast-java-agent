@@ -155,10 +155,24 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
       // Trace correlation is best-effort.
     }
 
-    // One line per distinct finding: the same (trace, sink, source, call site) seen again is the
+    // One line per distinct finding: the same (request, sink, source, call site) seen again is the
     // same vulnerability, whether it is a second slice of the same value or a later request.
+    // The request identity is the trace id when there is one; a worker thread carrying a task
+    // has a taint scope but no span, so the scope id stands in. Only when neither exists (no
+    // trace, no scope: a static initialiser, say) does the key fall back to the sink and source
+    // alone, which is the one case where a duplicate is better than a miss.
+    long scopeId = 0L;
+    try {
+      scopeId = com.github.cc11001100.weavergirl.api.taint.Taint.currentScopeId();
+    } catch (Throwable ignored) {
+      // An older api without the accessor: fall through with no scope identity.
+    }
+    String requestIdentity =
+        traceId != null
+            ? "trace:" + traceId
+            : (scopeId != 0L ? "scope:" + scopeId : "");
     String key =
-        (traceId == null ? "" : traceId)
+        requestIdentity
             + '|' + sinkKind
             + '|' + sourceLabel
             + '|' + (callerClass == null ? "" : callerClass)
