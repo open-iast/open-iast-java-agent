@@ -3,6 +3,19 @@
 > 靶场：`~/github/open-iast/open-iast-taint-bench`（1850 个 case，`drive-cases.py` 逐 case 回放，
 > 对比 `expect`（正确引擎应报）与实测 `actual`）。评测指标：COVERED / GAP（漏报）/ INACCURACY（误报）。
 
+## 〇、本轮权威评测结果（1850 case，官方 drive-cases 串行回放）
+
+| 指标 | 基线（改动前） | 本轮（改动后） | 变化 |
+| --- | --- | --- | --- |
+| COVERED（与正确引擎一致） | 1644 | **1705** | **+61** |
+| GAP（漏报） | 199 | **138** | **−61** |
+| INACCURACY（误报） | 7 | 7 | — |
+| 覆盖率 | 88.9% | **92.2%** | +3.3pt |
+
+剩余 138 GAP 的分布（5 类 × 19 + 少量明细）：`intern`、`ctorCodepoint`、`ctorBuilder`、
+`builderGetChars`、`base64Decode`，加上 9 个"污点对象完整度"、8 个"污点链路"、5 个"截取非污点部分"。
+其中前三类与 `builderGetChars` 是平台限制（见 §三），`base64Decode` 可补但未做。
+
 ## 一、基线（改动前，2026-12-04 首次实跑）
 
 | 指标 | 数量 |
