@@ -138,3 +138,31 @@ The product's shipped jars are `open-iast-agent-*.jar` (the core plugin, with pr
 and shaded ASM/SnakeYAML) and `open-iast-collector-*.jar` (the exporter). They go in the
 `plugins/` directory next to `weaver-girl-agent.jar`. The product does **not** ship the base
 agent or the base's capability jars — the deployment pins the base version separately.
+
+## The graph store (the taint engine's heap)
+
+`store/` decouples the engine's cost from how often data is propagated. A value is a pointer to one
+immutable `Cell` (length + shared source bitset + an `Op` + child refs); propagation adds one O(1)
+cell, cells are structurally de-duplicated per request scope, and slices are reconstructed only at
+a sink by replaying the Op chain. A small GC keeps a long request from growing the graph without
+bound: weak index + reference count + mark checkpoint (cycles included) + generation/budget.
+`GraphCodec` moves a sub-graph across a process boundary.
+
+Above the cells sit the execution-unit types:
+
+- `Trace` — one interface call's subgraph: the piece of the running program's graph this request
+  carved out. It owns the `Flow`s that hit a sink.
+- `Flow` — one source→sink sub-link: sink kind, sources, and the deformation path (`Provenance`).
+
+`core/StoreEngine` binds the upper engine to this store: `CrossServiceInterceptor` opens a `Trace`
+at the servlet entry, `SourceInterceptor`/`PropagatorInterceptor`/`SinkInterceptor` record
+source/derivation/sink, `BaseFindingListener` folds the base's own sinks (jdbc SQL, command) in, and
+`StoreEngine.end()` writes the trace's flows to `target/open-iast-flows.jsonl`. Deeper design notes
+are under [`taint-problems/`](taint-problems/README.md).
+
+## Verification benches (outside this repo, under the open-iast org dir)
+
+- `../open-iast-idor-bench` — IDOR shapes, asserting the identity/resource correlation.
+- `../open-iast-taint-bench` — taint-propagation shapes (12 endpoints: direct/method/bean/
+  container/format/split/trim/thread/amplify/encode + two controls), with `verify.sh` asserting
+  hit/miss per shape. Use it to catch propagation regressions the demo's seven sinks would miss.
