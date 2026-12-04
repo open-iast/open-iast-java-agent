@@ -92,3 +92,17 @@ JVM**"——比"hook 不上"更糟。
 
 剩余 77 GAP：`intern`(19, native) + `ctorCodepoint`(19, 数字不追踪) + 基本类型(9) + `hexEncode`/`unicodeEscape`(12,
 都是 `String.format` 作用于 byte/char 原始数字，设计不追踪) + `gzip`(10, 需 hook GZIPOutputStream 写) + 零散准确度。
+
+## 八、进一步实测（2026-12-05）
+
+在 §六 的突破基础上继续攻剩余 GAP：
+
+- **trim 精确化**（`propagateTrim`，按实际裁掉的空白量平移切片）：可消除"污点只在被裁空白里"的误报。
+  但当前分支的改动被并行会话覆盖，需重做（见下）。
+- **`StringBuilder(String)` 构造**：`ByteBuddy` 构造 advice 与自研 fold hook 对 JDK 内建
+  `StringBuilder` 都**不生效**（它的字节码不被重定义，与 `Arrays` 同类），所以 `"clean"+value`
+  拼进 builder 后仍是整值标记，`substring(0,5)` 会误报（`ex-acc-sb-substr-clean`）。
+  已提供 `propagateSliceCopy` 助手，但目前无生效的注入点。
+- **`gzip`/`hex`/`unicode` 等 deform**：`hex`/`unicode` 是 `String.format("%02x", (byte)b)`
+  作用在**原始数字**上，属"数字不追踪"设计（不可修）；`gzip` 需 hook `GZIPOutputStream.write`
+  → `ByteArrayOutputStream.toByteArray` 的多级传递（工作量大、边际收益低）。
