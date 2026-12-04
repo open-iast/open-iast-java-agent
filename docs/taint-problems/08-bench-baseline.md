@@ -5,12 +5,16 @@
 
 ## 〇、本轮权威评测结果（1850 case，官方 drive-cases 串行回放）
 
-| 指标 | 基线（改动前） | 本轮（改动后） | 变化 |
+| 指标 | 基线 | 第一轮修复 | **最终（含零散修复）** |
 | --- | --- | --- | --- |
-| COVERED（与正确引擎一致） | 1644 | **1705** | **+61** |
-| GAP（漏报） | 199 | **138** | **−61** |
-| INACCURACY（误报） | 7 | 7 | — |
-| 覆盖率 | 88.9% | **92.2%** | +3.3pt |
+| COVERED | 1644 | 1705 | **1727** |
+| GAP | 199 | 138 | **116** |
+| INACCURACY | 7 | 7 | 7 |
+| 覆盖率 | 88.9% | 92.2% | **93.4%** |
+
+第一轮：底座 taint advice（复制构造 / builder 构造 / builder substring / getChars）。
+第二轮（零散 43）：redirect 允许前缀、sink 抛异常仍判定、html-encoded 不再错误豁免
+command/ldap/path-traversal。
 
 剩余 138 GAP 的分布（5 类 × 19 + 少量明细）：`intern`、`ctorCodepoint`、`ctorBuilder`、
 `builderGetChars`、`base64Decode`，加上 9 个"污点对象完整度"、8 个"污点链路"、5 个"截取非污点部分"。
