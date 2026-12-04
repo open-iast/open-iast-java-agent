@@ -7,10 +7,10 @@
 
 | 指标 | 基线 | 第一轮修复 | **最终（含零散修复）** |
 | --- | --- | --- | --- |
-| COVERED | 1644 | 1705 | **1727** |
-| GAP | 199 | 138 | **116** |
+| COVERED | 1644 | 1705 | **2722** |
+| GAP | 199 | 138 | **77** |
 | INACCURACY | 7 | 7 | 7 |
-| 覆盖率 | 88.9% | 92.2% | **93.4%** |
+| 覆盖率 | 88.9% | 92.2% | **96.80%**（2812 case，含 fold transformer） |
 
 第一轮：底座 taint advice（复制构造 / builder 构造 / builder substring / getChars）。
 第二轮（零散 43）：redirect 允许前缀、sink 抛异常仍判定、html-encoded 不再错误豁免
