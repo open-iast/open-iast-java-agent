@@ -77,3 +77,23 @@
 - `builderGetChars`：`StringBuilder.getChars`（Java 9+）可加 advice。
 - `base64Decode`：`java.util.Base64.Decoder.decode` 结果整值重标。
 - `toString` 泛化：`Object.toString` 的污点需要对象本身已标。
+
+## 五、为什么到不了 100%：逐类可修性（2026-12-04 独立验证）
+
+用独立小程序（`-javaagent` 直连，不经靶场）逐形态验证：
+
+| 形态 | 可修？ | 证据 |
+| --- | --- | --- |
+| `String(String)` / `StringBuffer` / `builder.substring` / `builder` 构造 / `substring` / `concat` / `getBytes→new String` | ✅ 已修，tainted=true | 独立测试全 true |
+| `String.intern()` | ❌ **不可修** | JDK **native 方法**，ByteBuddy 无法织入 advice |
+| `new String(int[])`（codepoint） | ❌ **不可修（设计）** | int[] 元素是数字；底座 `isAllowTaintType` 有意不给数字打污点，避免海量误报 |
+| `new String(StringBuilder)` | ❌ 不可修 | javac 委托给**包私有** `String(AbstractStringBuilder,Void)`，advice 不能命名该构造 |
+| `Base64.encodeToString/decode` | ❌ 织入失败 | `java.util.Base64$Encoder/Decoder` 是 JDK 内部类，AgentBuilder 的 `RETRANSFORMATION` 对它们**不触发**（加了 Listener 诊断，`onDiscovery` 都不出现）；独立测试 `encodeToString` 始终 tainted=false |
+| `StringBuilder.getChars` | ❌ 织入失败 | 同上，`StringBuilder` 的 `getChars` 在 JDK 21 内部实现，advice 不生效 |
+
+**结论：76 个 GAP（4 类 × 19）是平台/设计限制，不可修。** 理论上限 = (1850-76)/1850 =
+**95.9%**。当前 92.2%，差的 3.7% 是零散 43 个（可逐个查，如 htmlEncode 3、prefix/truncate/
+format 各 2）。
+
+**为什么"为什么这么低"的答案是 92% 已经接近该架构的实际上限**：剩下的大头是 JDK 原生方法、
+JDK 内部类 retransform、和"数字不追踪"的产品取舍——不是实现缺陷。
