@@ -161,12 +161,7 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
     // has a taint scope but no span, so the scope id stands in. Only when neither exists (no
     // trace, no scope: a static initialiser, say) does the key fall back to the sink and source
     // alone, which is the one case where a duplicate is better than a miss.
-    long scopeId = 0L;
-    try {
-      scopeId = com.github.cc11001100.weavergirl.api.taint.Taint.currentScopeId();
-    } catch (Throwable ignored) {
-      // An older api without the accessor: fall through with no scope identity.
-    }
+    long scopeId = scopeIdOfTheCurrentThread();
     String requestIdentity =
         traceId != null
             ? "trace:" + traceId
@@ -293,6 +288,23 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
   @Override
   public void registerInterceptors(InterceptorRegistry registry) {
     // Nothing to weave: the core plugin owns all hooks.
+  }
+
+  /**
+   * The taint scope id of the emitting thread, or 0. Reflects, not links: the product is compiled
+   * against one api jar and may run against another (the base is a separate release line), and a
+   * hard link to an accessor an older api lacks would raise NoSuchMethodError at the first
+   * finding, silently dropping every export. Absent means "no scope identity", never a failure.
+   */
+  private static long scopeIdOfTheCurrentThread() {
+    try {
+      Class<?> taint =
+          Class.forName("com.github.cc11001100.weavergirl.api.taint.Taint", false, null);
+      java.lang.reflect.Method method = taint.getMethod("currentScopeId");
+      return ((Number) method.invoke(null)).longValue();
+    } catch (Throwable absent) {
+      return 0L;
+    }
   }
 
   @Override
