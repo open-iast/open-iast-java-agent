@@ -106,3 +106,36 @@ JVM**"——比"hook 不上"更糟。
 - **`gzip`/`hex`/`unicode` 等 deform**：`hex`/`unicode` 是 `String.format("%02x", (byte)b)`
   作用在**原始数字**上，属"数字不追踪"设计（不可修）；`gzip` 需 hook `GZIPOutputStream.write`
   → `ByteArrayOutputStream.toByteArray` 的多级传递（工作量大、边际收益低）。
+
+
+## 九、最终归因：不是织女框架的局限，是污点路径缺一个 AgentBuilder 配置（2026-12-05）
+
+用户追问"是不是织女切面框架本身的局限"。逐层实验后的结论：**不是框架局限**。
+
+### 两个独立的切面路径
+
+织女里其实是**两条各自安装的 AgentBuilder**：
+
+1. **通用 AOP 切面**：`WeaverTransformer.install()` —— 拦截器注册表驱动的业务切面。配置里有
+   `InjectionStrategy.UsingInstrumentation`，**能织入 `java.util.Arrays`**（实测 advice 执行）。
+2. **污点 JDK advice**：`TaintInstrumentation.instrumentJdk()` —— String/Base64/executor 等。它
+   **没有 `InjectionStrategy`**，所以对 bootstrap 类（Arrays/Base64 内部类）**静默织不上**。
+
+### 决定性实验
+
+用与 `WeaverTransformer` **完全相同**的 AgentBuilder 配置（含 `InjectionStrategy` +
+`RETRANSFORMATION` + `BatchAllocator` + `Explicit(emptySet())`）hook `java.util.Arrays`：
+```
+[FB] transform called for java.util.Arrays
+[FB-ADV] Arrays.copyOf advice RAN     ← 执行了
+```
+给 `TaintInstrumentation` 补上 `InjectionStrategy.UsingInstrumentation` 后，**关掉自研 fold
+transformer**，`Arrays.copyOf(char[],int)` → `new String(copy)` 依然 `tainted=true`。
+
+### 所以
+
+- **织女的通用切面框架（ByteBuddy AgentBuilder）本身足够强**，`java.util.Arrays` 完全能织。
+- 过去"JDK 内部类 hook 不上"，是**污点路径那份 AgentBuilder 少了 `InjectionStrategy`**（bootstrap
+  类要独立注入 jar 才能定义辅助类）。补上即解决（提交 `1ab021ce`）。
+- `TransformIgnorePolicy` 排除 `java.lang.*`/`java.util.regex.*` 是**通用的业务切面**有意为之
+  （防 `ClassCircularityError`），**不影响污点路径**（污点用另一份 AgentBuilder）。
