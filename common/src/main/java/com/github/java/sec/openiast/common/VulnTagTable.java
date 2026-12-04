@@ -95,7 +95,11 @@ public final class VulnTagTable {
         asList(TaintTag.UNTRUSTED), asList(TaintTag.SQL_ENCODED, TaintTag.NUMERIC_LIMITED_CHARS)));
     map.put("hql", check(
         asList(TaintTag.UNTRUSTED), asList(TaintTag.SQL_ENCODED, TaintTag.NUMERIC_LIMITED_CHARS)));
-    map.put("ldap", check(asList(TaintTag.UNTRUSTED), commonEncodings));
+    // HTML encoding leaves LDAP metacharacters (*)(|) intact, so it does not neutralise LDAP.
+    // Only encodings that break the LDAP syntax (LDAP/URL/Base64 re-encoding) count.
+    map.put("ldap", check(
+        asList(TaintTag.UNTRUSTED),
+        asList(TaintTag.LDAP_ENCODED, TaintTag.URL_ENCODED, TaintTag.BASE64_ENCODED)));
     map.put("xpath", check(
         asList(TaintTag.UNTRUSTED), asList(TaintTag.XML_ENCODED, TaintTag.XPATH_ENCODED, TaintTag.NUMERIC_LIMITED_CHARS)));
     // HTML/URL/LDAP/SQL encodings do NOT neutralise a shell: a shell treats "&amp;" as the
@@ -103,10 +107,10 @@ public final class VulnTagTable {
     // number (NUMERIC_LIMITED_CHARS) is safe to hand to a command.
     map.put("command-execution", check(
         asList(TaintTag.UNTRUSTED), asList(TaintTag.NUMERIC_LIMITED_CHARS)));
+    // HTML encoding does not touch "../" (dot and slash are not HTML metacharacters), so it does
+    // not neutralise a path traversal. A value proven numeric cannot be "../..", so that stays.
     map.put("path-traversal", check(
-        asList(TaintTag.UNTRUSTED),
-        asList(TaintTag.BASE64_ENCODED, TaintTag.HTML_ENCODED, TaintTag.URL_ENCODED,
-            TaintTag.XML_ENCODED, TaintTag.XPATH_ENCODED, TaintTag.NUMERIC_LIMITED_CHARS)));
+        asList(TaintTag.UNTRUSTED), asList(TaintTag.NUMERIC_LIMITED_CHARS)));
     map.put("ssrf", check(asList(TaintTag.UNTRUSTED), asList(TaintTag.XSS_ENCODED)));
     map.put("redirect", check(asList(TaintTag.UNTRUSTED), asList(TaintTag.XSS_ENCODED, TaintTag.HTML_ENCODED)));
     map.put("template", check(asList(TaintTag.UNTRUSTED), asList(TaintTag.URL_ENCODED, TaintTag.HTML_ENCODED)));
