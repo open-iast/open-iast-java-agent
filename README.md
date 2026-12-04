@@ -55,6 +55,7 @@ Each request produces a graded finding. Full deployment instructions:
 | IDOR detection: taint semantics, value tracking, bench repo | [docs/idor.md](docs/idor.md) |
 | Triage: the decision layer over plain taint (heuristic + LLM) | [docs/triage.md](docs/triage.md) |
 | `ai`: the generic AI foundation (LLM client + JEV-style decision engine) | [docs/ai.md](docs/ai.md) |
+| The web console: ingest API and the UI findings land in | [open-iast-console](https://github.com/open-iast/open-iast-console) |
 
 ## Modules
 
