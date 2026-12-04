@@ -98,7 +98,11 @@ public final class VulnTagTable {
     map.put("ldap", check(asList(TaintTag.UNTRUSTED), commonEncodings));
     map.put("xpath", check(
         asList(TaintTag.UNTRUSTED), asList(TaintTag.XML_ENCODED, TaintTag.XPATH_ENCODED, TaintTag.NUMERIC_LIMITED_CHARS)));
-    map.put("command-execution", check(asList(TaintTag.UNTRUSTED), commonEncodings));
+    // HTML/URL/LDAP/SQL encodings do NOT neutralise a shell: a shell treats "&amp;" as the
+    // literal characters & a m p, still attacker-controlled. Only a value proven to be a plain
+    // number (NUMERIC_LIMITED_CHARS) is safe to hand to a command.
+    map.put("command-execution", check(
+        asList(TaintTag.UNTRUSTED), asList(TaintTag.NUMERIC_LIMITED_CHARS)));
     map.put("path-traversal", check(
         asList(TaintTag.UNTRUSTED),
         asList(TaintTag.BASE64_ENCODED, TaintTag.HTML_ENCODED, TaintTag.URL_ENCODED,

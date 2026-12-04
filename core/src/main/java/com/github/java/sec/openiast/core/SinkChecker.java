@@ -126,11 +126,21 @@ final class SinkChecker {
   /** Redirect: the target is a URL whose host is attacker data, or a scheme-relative URL. */
   private static boolean hasAttackerRedirectTarget(Object value) {
     String text = String.valueOf(value);
+    // An absolute or scheme-relative target the attacker supplied is the classic open redirect.
+    // The URL need not start the value: a template/prefix may precede it ("a" + attackerUrl), and
+    // the attacker still controls where the redirect goes. So look for the scheme inside a tainted
+    // slice rather than requiring it at index 0.
+    List<TaintRange> ranges = Taint.ranges(value);
+    for (String prefix : new String[] {"http://", "https://", "//"}) {
+      int at = text.indexOf(prefix);
+      if (at >= 0 && coversTaint(ranges, at, at + prefix.length())) {
+        return true;
+      }
+    }
+    // A value whose whole text is the attacker-supplied absolute URL (no clean prefix).
     if (text.startsWith("//") || text.startsWith("http://") || text.startsWith("https://")) {
-      // An absolute or scheme-relative target the attacker supplied is the classic open redirect.
       return Taint.isTainted(value);
     }
-    // A relative path is a redirect within the site; not an open redirect by itself.
     return false;
   }
 }

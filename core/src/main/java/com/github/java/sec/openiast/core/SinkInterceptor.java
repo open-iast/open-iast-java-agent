@@ -73,6 +73,21 @@ final class SinkInterceptor implements Interceptor {
     }
   }
 
+  /**
+   * A sink that throws still received the attacker's value: the data reached the sink regardless
+   * of whether the call then failed (a bad class name to {@code Class.forName}, a malformed query,
+   * a shell that rejected the argument). Report on the exception path too, or a sink whose action
+   * naturally fails on the probe payload would never be seen.
+   */
+  @Override
+  public void onException(MethodInvocation inv) {
+    try {
+      reportIfTainted(inv);
+    } catch (Throwable ignored) {
+      // See after().
+    }
+  }
+
   private void reportIfTainted(MethodInvocation inv) {
     Object tainted = firstExploitablePosition(inv);
     if (tainted != null) {
