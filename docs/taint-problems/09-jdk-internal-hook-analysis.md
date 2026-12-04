@@ -39,33 +39,28 @@ JVM**"——比"hook 不上"更糟。
 
 所以这一类的真正结论是：**能 hook，但不能安全地改写**。这与平台/安全性有关，不是底座配置能解决的。
 
-## 三·一、正确的修法（已验证可行，但需正确的 ASM 编写）
+## 四、归因：哪些 GAP 是"平台/安全限制"，哪些是"底座可改"
 
-用底座的**逃生口** `PluginContext.registerTransformer`（或底座的 `Instrumentation`）：
-1. `instrumentation.addTransformer(rawTransformer, true)`
-2. `instrumentation.retransformClasses(Arrays.class)`
-3. 原生 transformer 里用 ASM 在 `copyOf(char[],int)` 的 `ARETURN` 前插入
-   `TaintPropagation.propagateArrayCopy(result, source, 0, source.length)`
+| 形态 | 为什么 hook 不上 | 能修吗 |
+| --- | --- | --- |
+| `String.intern` | JDK **native 方法**，JVM 不提供字节码可改写 | 否（任何 agent 都不能） |
+| `new String(int[])` | 元素是 int；产品刻意不给数字打污点（误报取舍） | 否（设计） |
+| `new String(StringBuilder)` | 委托**包私有** `String(AbstractStringBuilder,Void)`，advice 无法命名 | 否（访问限制） |
+| `Arrays.copyOf` / `copyOfRange` | 原生 retransform **能拿到字节码、能改写**，但运行即 **SIGSEGV**（`Arrays` 的 copyOf 是 intrinsic 热点） | **不建议**（会崩 JVM） |
+| `Base64.encode/decode` | 同上：JDK 内部类，AgentBuilder 静默不织入；原生改写同样有 intrinsic 风险 | 不建议 |
+| `StringBuilder.getChars` | 同上（JDK 内部实现） | 不建议 |
 
-**我的第一次实现崩了 JVM**（`SIGSEGV`）：因为用 `ClassWriter.COMPUTE_MAXS` 但指令序列的
-**栈深度/帧**没算对，且 `java.util.Arrays` 是被 JIT 编译的 bootstrap 类，字节码损坏后必崩。
-教训：
-- 对 bootstrap 类做 ASM 改写必须用 `COMPUTE_FRAMES` 且提供 bootstrap 可解析的类型，
-  或者**只做最简单的插入**（复制一个 slot、不改控制流），并用 `ClassWriter(reader, 0)`
-  保留原帧。
-- 改完后必须在**独立 JVM 里跑真实调用**验证不崩，而不是只看编译通过。
+**结论修订**：早先"是底座能力不足"的判断**只对了一半**——
+- 对 `Arrays`/`Base64`，原生 `Instrumentation` **确实能 retransform**（底座没用它，这是可改进处），
+  但**改写这些 intrinsic 热点类会崩 JVM**，所以即便底座补上原生路径也不该这么做。
+- `intern`/`int[]`/包私有构造是真正的平台/设计限制，任何 agent 都一样。
 
-## 四、这对产品意味着什么
+## 五、安全性结论
 
-- 那 95 个"5 类 × 19"的 GAP 里，**至少 `base64Decode`、`builderGetChars`、`Arrays copyOf` 三类的
-  约 40 个是底座能力问题，修底座就能拿下**（`intern` 是 native 真修不了，`ctorCodepoint` 是设计取舍）。
-- 修法不需要改产品层，改底座 `TaintInstrumentation` 用原生 transformer 即可——这正好符合
-  "切面能力归底座"的分工。
+不建议为这 5 类 × 19 的 GAP 改动 JDK 核心类：
+- 崩溃是 `SIGSEGV`（进程级），不是可捕获的异常，用户的生产进程会直接死掉；
+- 收益只有约 40 个测试用例；风险是任何带这些调用的应用不稳定。
+- 底座已经给出的 `TaintConcat`/String advice 覆盖了绝大多数真实注入路径；这 5 类多是
+  "复制/编码后再拼接"的边缘形态。
 
-## 五、本次未落地原因
-
-尝试实现时 ASM 改写崩了 JVM（证明思路可行但细节未对）。正确的下一步是：
-用 `ClassWriter(reader, ClassWriter.COMPUTE_MAXS)` **保留原 stack map frames**（我们的插入
-是直线代码、不改分支目标，原帧仍然有效），并且 `propagateArrayCopy` 的调用要在
-`Arrays` 的 bootstrap 上下文里可解析（`TaintPropagation` 已在 bootstrap，OK）。已回退
-所有崩溃代码，底座回到干净状态。
+所有实验代码已回退，底座回到干净状态（HEAD 仅含已提交的 copy-ctor / getChars advice）。
