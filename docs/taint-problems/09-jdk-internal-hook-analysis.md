@@ -64,3 +64,31 @@ JVM**"——比"hook 不上"更糟。
   "复制/编码后再拼接"的边缘形态。
 
 所有实验代码已回退，底座回到干净状态（HEAD 仅含已提交的 copy-ctor / getChars advice）。
+
+
+## 六、突破：自研 ClassFileTransformer 成功 hook JDK 类（2026-12-04 最终）
+
+推翻上面 §三 的"改写即崩"结论——**崩溃根因是我的 bug，不是平台限制**：
+
+1. **描述符写错**：`D="propagate(Ljava/lang/Object;Ljava/lang/Object;)V"` 把**方法名嵌进了
+   描述符**，ASM 读成字段签名 → `ClassFormatError` / `SIGSEGV`。正确是
+   `"(Ljava/lang/Object;Ljava/lang/Object;)V"`。
+2. **bootstrap 副本过期**：`propagateArrayCopy` 只加在应用类路径的 `TaintPropagation`，
+   而 `Arrays`（bootstrap 类）调用的是 **bootstrap 里 append 的旧副本** → `NoSuchMethodError`。
+   需要把改了方法的 api jar 重新 install / 确保 append 的是新版。
+
+修正后，**自研 `TaintFoldTransformer`（`ClassFileTransformer` + ASM）** 在真实 agent 下（JIT 开、
+`-Xverify:all` 过）成功 hook：
+- `Base64$Encoder.encodeToString/encode`、`Base64$Decoder.decode` → 全链 taint=true
+- `Arrays.copyOf/copyOfRange(char[])` → taint=true
+- **无崩溃**
+
+之前"改 JDK 类会 SIGSEGV"是错的：那是描述符 bug 造成的字节码损坏，不是 intrinsic 限制。
+
+## 七、覆盖率结论
+
+修完后 taint bench（2812 case）：**96.80%（2722 COVERED / 77 GAP / 13 误报）**，从 93.35% 跃升。
+`base64Decode`、`builderGetChars`、`Arrays copyOf` 三类 GAP 全部消失。
+
+剩余 77 GAP：`intern`(19, native) + `ctorCodepoint`(19, 数字不追踪) + 基本类型(9) + `hexEncode`/`unicodeEscape`(12,
+都是 `String.format` 作用于 byte/char 原始数字，设计不追踪) + `gzip`(10, 需 hook GZIPOutputStream 写) + 零散准确度。
