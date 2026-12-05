@@ -8,6 +8,7 @@ import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStreamWriter;
+import java.io.IOException;
 import java.io.Writer;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -65,6 +66,25 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
   private volatile boolean enabled;
 
   /**
+   * When {@code findingUrl} is set the findings go to a console instead of the JSONL file:
+   * the console's ingest API is the product's reporting path, and a file is the offline
+   * fallback for a machine that has no console to talk to.
+   */
+  private String findingUrl;
+  private String findingToken;
+  private CollectorRemote remote;
+  /** One-batch buffer: a POST per finding would be one request per sink hit, not a batch. */
+
+  /** Drains the buffer off the request threads; the request path only appends. */
+  private final java.util.concurrent.ScheduledExecutorService flusher =
+      java.util.concurrent.Executors.newSingleThreadScheduledExecutor(
+          runnable -> {
+            Thread thread = new Thread(runnable, "open-iast-collector-flush");
+            thread.setDaemon(true);
+            return thread;
+          });
+
+  /**
    * A bounded set of {@code (trace, sink, source, call site)} keys already exported. Within one
    * request the base fires one finding per tainted slice, and the same sink can be reached on
    * every retry of a long-lived string; without a key, the same vulnerability is written once per
@@ -107,6 +127,22 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
     if (!enabled) {
       return;
     }
+    this.findingUrl = context.getConfig("findingUrl", "");
+    this.findingToken = context.getConfig("findingToken", "");
+    if (findingUrl != null && !findingUrl.trim().isEmpty()) {
+      if (findingToken == null || findingToken.trim().isEmpty()) {
+        context.getLogger().error("findingUrl is set but findingToken is empty; not exporting", null);
+        return;
+      }
+      this.remote = new CollectorRemote(findingUrl, findingToken);
+      TaintBridge.addObserver(this);
+      // One POST per 100 findings, or per second, whichever comes first: the agent's request
+      // thread only appends, and a console that is slow or down costs the collector nothing
+      // but the retry buffer.
+      flusher.scheduleWithFixedDelay(this::flushRemote, 1, 1, java.util.concurrent.TimeUnit.SECONDS);
+      context.getLogger().info("exporting findings to console " + findingUrl);
+      return;
+    }
     try {
       String path = context.getConfig("findingFile", "open-iast-findings.jsonl");
       writer =
@@ -130,7 +166,10 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
   }
 
   private void emit(String sourceLabel, String sinkKind, String argument, int start, int end) {
-    if (!enabled || writer == null || sinkKind == null) {
+    // A remote exporter has no file writer; the guard must accept one destination or the other,
+    // otherwise the remote branch below is unreachable and every finding is silently dropped.
+    boolean sinkReady = remote != null || writer != null;
+    if (!enabled || !sinkReady || sinkKind == null) {
       return;
     }
     String[] grade = DEFAULT_GRADES.get(sinkKind);
@@ -184,6 +223,10 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
     String json =
         json(ruleId, severity, sinkKind, sourceLabel, argument, start, end,
             callerClass, callerMethod, line, traceId, spanId);
+    if (findingUrl != null && !findingUrl.trim().isEmpty()) {
+      enqueueRemote(json);
+      return;
+    }
     synchronized (writeLock) {
       if (writer == null) {
         return;
@@ -307,8 +350,42 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
     }
   }
 
+  /**
+   * Buffer the finding for the next batch. This runs on the application's request thread, so
+   * the only work here is an append; the POST runs when the buffer is full.
+   */
+  private void enqueueRemote(String json) {
+    if (remote == null) {
+      return;
+    }
+    remote.add(json);
+  }
+
+  /**
+   * One POST for whatever the client has buffered, on the flusher thread or at shutdown. A
+   * console that is down costs an exception and a retry; the finding itself has already
+   * returned to the application.
+   */
+  void flushRemote() {
+    try {
+      remote.flush();
+    } catch (Exception e) {
+      System.err.println("[open-iast-collector] upload failed: " + e);
+    }
+  }
+
   @Override
   public void destroy() {
+    if (findingUrl != null && !findingUrl.trim().isEmpty()) {
+      flusher.shutdownNow();
+      flushRemote();
+      try {
+        TaintBridge.removeObserver(this);
+      } catch (Throwable ignored) {
+        // The bridge is a bootstrap singleton; removal is safe even at shutdown.
+      }
+      return;
+    }
     try {
       TaintBridge.removeObserver(this);
     } catch (Throwable ignored) {

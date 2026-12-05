@@ -122,9 +122,22 @@ of the argument that is tainted, the application call site, and the trace/span i
 | --- | --- | --- |
 | `plugins.open-iast.enabled` | `true` | load the product's rules |
 | `plugins.open-iast.rulesPath` | — | the YAML rule pack |
-| `plugins.open-iast-collector.findingExportEnabled` | `true` | write the JSONL file |
-| `plugins.open-iast-collector.findingFile` | `open-iast-findings.jsonl` | the output path |
+| `plugins.open-iast-collector.findingExportEnabled` | `true` | export findings at all |
+| `plugins.open-iast-collector.findingFile` | `open-iast-findings.jsonl` | the JSONL output path (offline mode) |
+| `plugins.open-iast-collector.findingUrl` | — | the console's ingest URL; when set, the JSONL file is not written |
+| `plugins.open-iast-collector.findingToken` | — | the agent key the console issued; required with `findingUrl` |
 | `taint` (launch) | `false` | **must be true** for String/StringBuilder/process propagation |
+
+Reporting to a console: create a project and an agent in the console, then launch with
+
+```bash
+-Dweavergirl.plugin.open-iast-collector.findingUrl=https://console.example/api/v1/agent/ingest \
+-Dweavergirl.plugin.open-iast-collector.findingToken=oiak_...
+```
+
+The collector batches findings and POSTs them from a daemon thread, so a slow or unreachable
+console costs the application nothing; the console answers `queued`/`rejected` per batch and
+folds re-reports by fingerprint.
 
 All the `plugins.open-iast.*` keys can also be written as `-Dweavergirl.plugin.open-iast.*` or
 under `plugins:` in the YAML config (see the base's `yaml-config-reference.md`).
