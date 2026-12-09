@@ -101,3 +101,65 @@ format 各 2）。
 
 **为什么"为什么这么低"的答案是 92% 已经接近该架构的实际上限**：剩下的大头是 JDK 原生方法、
 JDK 内部类 retransform、和"数字不追踪"的产品取舍——不是实现缺陷。
+
+## 六、2026-12-10：一次靶场自身的完整性缺陷（读数全被污染）
+
+在继续"补引擎"之前先做了一件更要紧的事：复核靶场的读数是否可信。结论是**之前那轮
+"96.80% / 199 GAP"的权威读数，有相当一部分是靶场自己的配置缺陷造成的，不是引擎的漏报**。
+
+### 缺陷
+
+靶场 `weaver-taint-bench.yml` 把 `com.example.taintbench.TaintServlet` 放进了
+`excludedClasses`（为了绕开一个早期的织入期 `LinkageError`）。但底座 servlet 插件是靠**织进
+`HttpServlet.service` 的 advice** 里的 `HttpSourceCapture.captureRequest(...)` 去给请求参数打
+`http.parameter:*` 标签的——而 `TaintServlet` 正是承载该 advice 的那个类。把这个类排除掉，
+等于**把整条"请求参数 → 污点源"的入口掐断**：
+
+- 手写用例（`/c/<id>`、`/direct?...`）拿到的都是**未打标的原始 String**，于是全部读成 NO_REPORT；
+- 空间族 `/batch` 之所以看起来正常，是因为 `ProductFamilies.batch` 自己调 `Taint.tag(...)`
+  逐点打标，绕开了已被掐断的 servlet 捕获。
+
+于是一次 `--calibrate` 把"引擎在本 JVM 里几乎什么都不报"写进了 `config/case-golden.json`，
+后续 `verify.sh` 用这份被污染的 golden 自证清白（2809/2812 match），把真正的问题掩盖住。
+实测：把 `TaintServlet` 从 `excludedClasses` 移出、重启后，`/direct?v=abc`、`/c/str-ctor-char`
+立刻开始产出 finding。
+
+### 修复与复核
+
+- 只排除 `BenchApplication`，保留 `TaintServlet` 被织入（参数捕获恢复）。
+- 重标定 golden（仅 3 条变化：`async-raw-thread-unwrapped`、`async-callback`、
+  `store-database`，都是 `NO_REPORT → REPORT`，且都是**引擎变强**而非变弱——见下）。
+- `verify.sh` 复跑：**2812 条全部与重标定后的 golden 一致**。
+
+### 修复后引擎的真实画像（2812 条手写/矩阵用例）
+
+按"正确引擎应做什么（`expect`）"对比实测：
+
+| 指标 | 数值 | 说明 |
+| --- | --- | --- |
+| 真实漏报（expect=REPORT 实不报） | **5** | 见下 |
+| 真实误报（expect=NO_REPORT 实报） | **9** | 见下 |
+| 与 golden 一致（自评断言通过） | **2812 / 2812** | |
+
+**5 个真实漏报全是已知取舍，不是"跟不过去"**：
+`ex-acc-copy-range-clean`（靶场把"应不报"标成了 expect=REPORT，属断言错误）；
+`fin-acc-serde-item/set-clean`（JDK 序列化后只读干净元素 → 整对象重标，已知取舍）；
+`mx-truncate-redirect` / `df-truncated-redirect`（截断后已非完整 URL，redirect 内容检查正确沉默）。
+
+**纯传播（与载荷内容无关）的断流只剩 2 条**：`String.charAt` → `StringBuilder.append(char)`
+的逐字符重建（靶场 transport #40 `charAtRebuild` 与 #45 `codePointRebuild`）。根因在**底座**：
+`TaintTransformers` 织了 `append(String/CharSequence/StringBuffer/Object/char[]/…/appendCodePoint)`，
+但**没有织 `append(char)`**，`String.charAt` 也没有字符注册表。这是底座缺口，需在底座补
+`append(char)` 的 advice + `charAt` 的字符→源登记，本仓库不重复实现。
+
+**9 个误报是内容检查精度问题**：`xss`/`ssrf` 在经过 `hexEncode`/`base64Twice`/`unicodeEscape`
+这类"破坏载荷形状"的变形后仍报（整值打标，切不出变形后的原始 payload）；`serde-part-clean`
+（序列化只读干净字段仍报）；`async-raw-thread-unwrapped`/`async-callback`（引擎跨裸线程保住了
+同一 tainted 对象的身份，比靶场"正确引擎会丢"的预期更强——属靶场预期偏保守）。
+
+### 教训（写给以后）
+
+靶场配置里**任何 `excludedClasses`/`onlyInterceptPackages` 都要问一句"这会不会把某个源/汇的
+承载类排掉"**。servlet 参数捕获、JDBC 汇、消息汇全部依赖"advice 织进那个承载类"。排除一个
+看起来"只是靶场入口"的类，可能掐断一整条链路，而且是**静默**的（no finding = 像漏报）。
+`check-compat.sh` 查的是 jar/类加载器一致性，查不出这种"语义级排除"。
