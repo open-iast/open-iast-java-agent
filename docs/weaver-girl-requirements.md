@@ -268,6 +268,11 @@ self 引擎在 `MethodWeaver.weave` 产出新字节时记入 `wovenClasses`（�
 
 ## R7．`StringBuilder.append(char)` 与 `String.charAt` 无数值/字符注册【中，2026-12-10 实测】
 
+> **2026-12-10 复核（底座 release `1.1.0`，`5fe2791b`）**：R7 **仍未补**。在 1.1.0 上重跑靶场，
+> `verify.sh` 2812/2812、真实 5 漏报/9 误报（99.50%），纯传播断流仍精确落在 `x-sink` 的
+> transport #40 `charAtRebuild` / #45 `codePointRebuild` 两条。产品与靶场已对齐到 1.1.0
+> （`weaver-girl.version=1.1.0`，靶场脚本 `WEAVER_VERSION=1.1.0`）。
+
 ### 现象
 `String.charAt(i) → StringBuilder.append(char)` 的逐字符重建，污点在 `append(char)` 处断掉。
 靶场 `open-iast-taint-bench` 的 `x-sink` 空间里，`sql` 汇（整值判定、与载荷内容无关）在全部

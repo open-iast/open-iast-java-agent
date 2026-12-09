@@ -152,6 +152,11 @@ JDK 内部类 retransform、和"数字不追踪"的产品取舍——不是实�
 但**没有织 `append(char)`**，`String.charAt` 也没有字符注册表。这是底座缺口，需在底座补
 `append(char)` 的 advice + `charAt` 的字符→源登记，本仓库不重复实现。
 
+> **2026-12-10 二次复核（底座 release `1.1.0`）**：底座已由 `1.0.0-SNAPSHOT` 转为 `1.1.0`
+> release，产品 `weaver-girl.version` 与靶场脚本均已对齐 1.1.0。在 1.1.0 上重跑：`verify.sh`
+> 仍 **2812/2812**，真实 5 漏报/9 误报（**99.50%**），纯传播断流仍只剩 #40/#45 两条（R7 未补）。
+> 结论不变，只是换到正式版本上复证。
+
 **9 个误报是内容检查精度问题**：`xss`/`ssrf` 在经过 `hexEncode`/`base64Twice`/`unicodeEscape`
 这类"破坏载荷形状"的变形后仍报（整值打标，切不出变形后的原始 payload）；`serde-part-clean`
 （序列化只读干净字段仍报）；`async-raw-thread-unwrapped`/`async-callback`（引擎跨裸线程保住了
