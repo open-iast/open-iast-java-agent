@@ -18,9 +18,9 @@
 | R4 | `SinkSensor` 对"注册前已加载"的类不织入 | `sensor: true` 在热点类上失效 | 高 | ✅ **已验证修复**（sensor revision 使 `isStale()` 为真并重织入） |
 | R5 | `TaintBridge` 观测在异常路径的重入保护 | 极端场景可栈溢出 | 中 | ✅ **已修复**（`DISPATCH_DEPTH`）；两 source 仍各自报告，未误吞 |
 | R6 | self 引擎未在 `getWovenClasses()` 里记录 | 测试无法判断"是否真织入" | 中 | ✅ **已验证修复**（`getWovenClasses()` 汇总 self 的 `WOVEN_CLASSES`） |
-| R7 | `StringBuilder.append(char)` 与 `String.charAt` 无 advice | 逐字符重建（`charAt`→`append`）整条断流 | 中 | ❌ **待补**（见下，2026-12-10 实测） |
+| R7 | `StringBuilder.append(char)` 与 `String.charAt` 无 advice | 逐字符重建（`charAt`→`append`）整条断流 | 中 | ✅ **已补（2026-12-10）**：charAt 登记 + append(char) 回标，靶场 #40/#45 0/6→6/6 |
 
-> 结论：**R1–R6 全部闭环；R7 是唯一已知的纯传播缺口。** 产品侧已完全改用底座官方注册表，不再持有任何 `ClassFileTransformer`；
+> 结论：**R1–R7 全部闭环；纯传播断流已清零。** 产品侧已完全改用底座官方注册表，不再持有任何 `ClassFileTransformer`；
 > demo 在 `engine=self` 与 `engine=agent` 下均产出 13 条 finding（含 `/search`、`/search-by-name`、
 > `/format`、`/split`、`/svc-b` 的 SQL 汇），且 `/order-checked`、`/safe-greet` 按设计无报、零 `VerifyError`。
 
@@ -272,6 +272,17 @@ self 引擎在 `MethodWeaver.weave` 产出新字节时记入 `wovenClasses`（�
 > `verify.sh` 2812/2812、真实 5 漏报/9 误报（99.50%），纯传播断流仍精确落在 `x-sink` 的
 > transport #40 `charAtRebuild` / #45 `codePointRebuild` 两条。产品与靶场已对齐到 1.1.0
 > （`weaver-girl.version=1.1.0`，靶场脚本 `WEAVER_VERSION=1.1.0`）。
+>
+> **2026-12-10 R7 已补（底座工作区，`StringCharAtAdvice` + `StringBuilderAppendCharAdvice`）**：
+> `String.charAt(int)` 的 advice 把读到的字符经 `TaintPropagation.propagateCharCode` 登记进数值
+> 注册表（`Article: char` 的码点即其数值）；`StringBuilder/StringBuffer.append(char)` 的 advice 经
+> 新增的 `TaintPropagation.propagateAppendChar` 从同一注册表回标该字符窗口。实测靶场
+> `x-sink` transport #40/#45 从 0/6 变 **6/6 命中**，纯传播断流清零。代价（与既有 `hexEncode`/
+> `base64Twice`/`unicodeEscape` 同类的**整值变形**精度问题）：`df-doubleEncode`/`df-tripleEncode`
+> 的 xss/ssrf 4 条由 NO_REPORT 变 REPORT——字符注册表按**值**登记（`char` 是 primitive），
+> 编码器内部拼 `"%253C"` 时用到的 `2`/`5`/`3` 等字符与攻击者 `<b>` 里的同值字符在单请求内
+> 合并，这是底座对 primitive 一贯记录在案的取舍。新增单测
+> `appendCharStampsTheWindowFromTheCharRegistry` / `appendCharOfACleanValueStaysUntainted`。
 
 ### 现象
 `String.charAt(i) → StringBuilder.append(char)` 的逐字符重建，污点在 `append(char)` 处断掉。

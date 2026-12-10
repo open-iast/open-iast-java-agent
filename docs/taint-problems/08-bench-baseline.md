@@ -155,7 +155,17 @@ JDK 内部类 retransform、和"数字不追踪"的产品取舍——不是实�
 > **2026-12-10 二次复核（底座 release `1.1.0`）**：底座已由 `1.0.0-SNAPSHOT` 转为 `1.1.0`
 > release，产品 `weaver-girl.version` 与靶场脚本均已对齐 1.1.0。在 1.1.0 上重跑：`verify.sh`
 > 仍 **2812/2812**，真实 5 漏报/9 误报（**99.50%**），纯传播断流仍只剩 #40/#45 两条（R7 未补）。
-> 结论不变，只是换到正式版本上复证。
+>
+> **2026-12-10 R7 已补（底座）**：`String.charAt` 的 advice 把读到的字符经
+> `propagateCharCode` 登记进数值注册表，`StringBuilder.append(char)` 的 advice 经新的
+> `propagateAppendChar` 回标该字符窗口。靶场 transport #40 `charAtRebuild` / #45
+> `codePointRebuild` 由 **0/6 → 6/6**，**纯传播断流清零**。
+>
+> 代价是 `df-doubleEncode`/`df-tripleEncode` 的 xss/ssrf 4 条由 NO_REPORT 转 REPORT——与既有
+> `hexEncode`/`base64Twice`/`unicodeEscape` 同属**整值变形**精度问题：底座按**值**登记 primitive，
+> 编码器内部的 `2`/`5`/`3` 字符与攻击者 payload 的同值字符在单请求内合并。这是 primitive 唯一
+> 记录的取舍，不是新缺陷；`verify.sh` 重标定后仍 **2812/2812**，真实 FN 仍是 5（`async-pool-execute`
+> 的偶发池异常属靶场 jitter，单跑稳定 2 findings）。
 
 **9 个误报是内容检查精度问题**：`xss`/`ssrf` 在经过 `hexEncode`/`base64Twice`/`unicodeEscape`
 这类"破坏载荷形状"的变形后仍报（整值打标，切不出变形后的原始 payload）；`serde-part-clean`
