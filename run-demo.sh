@@ -12,7 +12,10 @@ cd "$(dirname "$0")"
 
 PORT=${PORT:-18080}
 WEAVER_ROOT=${WEAVER_ROOT:-/home/cc11001100/github/weaver-girl/weaver-girl}
-AGENT_JAR="$WEAVER_ROOT/weaver-girl-agent/target/weaver-girl-agent-1.0.0-SNAPSHOT.jar"
+# Must match ${weaver-girl.version} in the root pom: a base agent of a different version than the
+# api the plugin compiled against fails at load time with a link error, not a helpful message.
+WEAVER_VERSION=${WEAVER_VERSION:-1.1.0}
+AGENT_JAR="$WEAVER_ROOT/weaver-girl-agent/target/weaver-girl-agent-$WEAVER_VERSION.jar"
 BASE_PLUGINS="$WEAVER_ROOT/weaver-girl-agent/target/plugins"
 PLUGIN_DIR="target/iast-plugins"
 
@@ -31,12 +34,12 @@ mvn -q -o -DskipTests package
 echo "Staging plugins/ ..."
 rm -rf "$PLUGIN_DIR"
 mkdir -p "$PLUGIN_DIR"
-# The base capabilities this product relies on.
-cp "$BASE_PLUGINS"/weaver-girl-plugin-servlet-*.jar "$PLUGIN_DIR"/
-cp "$BASE_PLUGINS"/weaver-girl-plugin-jdbc-*.jar "$PLUGIN_DIR"/
-cp "$BASE_PLUGINS"/weaver-girl-runtime-taint-*.jar "$PLUGIN_DIR"/
-cp "$BASE_PLUGINS"/weaver-girl-runtime-json-events-*.jar "$PLUGIN_DIR"/
-cp "$BASE_PLUGINS"/weaver-girl-runtime-management-api-*.jar "$PLUGIN_DIR"/
+# The base capabilities this product relies on. The base's plugins/ directory holds every
+# published version side by side, so each copy is pinned: a glob would stage both the 1.0.0-SNAPSHOT
+# and the 1.1.0 jar of the same capability and whichever the loader picked first would win.
+for capability in plugin-servlet plugin-jdbc runtime-taint runtime-json-events runtime-management-api; do
+  cp "$BASE_PLUGINS/weaver-girl-$capability-$WEAVER_VERSION.jar" "$PLUGIN_DIR"/
+done
 # The product: the core plugin and the collector.
 cp agent/target/open-iast-agent-*.jar "$PLUGIN_DIR"/
 cp collector/target/open-iast-collector-*.jar "$PLUGIN_DIR"/
@@ -53,6 +56,6 @@ sed "s#DEMO_ROOT#$PWD#g" modules/src/main/resources/weaver-demo.yml > "$CONFIG"
 echo "Running demo with agent on port $PORT"
 exec java \
   -javaagent:"$AGENT_JAR"=plugins="$PLUGIN_DIR",config="$CONFIG",taint=true \
-  -Ddemo.port="$PORT" \
+  -Ddemo.port="$PORT" ${EXTRA_JAVA_OPTS:-} \
   -cp "modules/target/classes:modules/target/dependency/*" \
   com.example.openiast.demo.DemoApplication
