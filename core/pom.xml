@@ -49,13 +49,8 @@
             <artifactId>snakeyaml</artifactId>
             <version>2.3</version>
         </dependency>
-        <!-- Bytecode for the sensor transformer, the base's supported escape hatch. Shaded into
-             the plugin jar so the transformer does not depend on the host's ASM version. -->
-        <dependency>
-            <groupId>org.ow2.asm</groupId>
-            <artifactId>asm</artifactId>
-            <version>9.7.1</version>
-        </dependency>
+        <!-- No ASM here: sink sensors are declared through the base's registry and the base owns
+             the bytecode. A product plugin jar that shipped ASM would only bloat the loader. -->
         <!-- test harness: attaches the engine in-process and weaves only the classes a test names -->
         <dependency>
             <groupId>io.github.cc11001100</groupId>

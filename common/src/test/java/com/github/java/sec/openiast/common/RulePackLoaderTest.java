@@ -1,6 +1,7 @@
 package com.github.java.sec.openiast.common;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,13 @@ class RulePackLoaderTest {
             + "    severity: HIGH\n"
             + "    arguments: [1]\n"
             + "    sensor: true\n"
+            + "  - id: exec-call\n"
+            + "    className: java.lang.Runtime\n"
+            + "    methodName: exec\n"
+            + "    sinkKind: command-execution\n"
+            + "    positions: [P0]\n"
+            + "    callSite: true\n"
+            + "    block: true\n"
             + "sources:\n"
             + "  - id: json-body\n"
             + "    className: com.example.Json\n"
@@ -35,11 +43,19 @@ class RulePackLoaderTest {
     RulePackLoader.Loaded loaded = RulePackLoader.loadFromString(yaml);
 
     assertTrue(loaded.getWarnings().isEmpty(), loaded.getWarnings().toString());
-    assertEquals(3, loaded.getRules().size());
+    assertEquals(4, loaded.getRules().size());
     Rule xss = loaded.getRules().get("xss");
     assertEquals(RuleKind.SINK, xss.getKind());
     assertTrue(xss.isSensor());
+    assertFalse(xss.isCallSite());
+    assertFalse(xss.isBlock());
     assertEquals("xss", xss.getSinkKind());
+
+    Rule exec = loaded.getRules().get("exec-call");
+    assertTrue(exec.isCallSite(), "a callSite: true sink is a call-site check");
+    assertTrue(exec.isBlock(), "a block: true sink refuses the call on a hit");
+    assertFalse(exec.isSensor());
+    assertEquals(0, exec.getPositions().get(0).getParameterIndex());
     assertEquals(Severity.HIGH, Severity.parse(xss.getSeverity(), Severity.LOW));
     assertEquals("1", xss.getArguments()[0]);
 

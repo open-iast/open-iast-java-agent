@@ -259,6 +259,8 @@ public final class RulePackLoader {
         .tags(parseTags(map.get("tags")))
         .untags(parseTags(map.get("untags")))
         .sensor("true".equalsIgnoreCase(str(map.get("sensor"), "false")))
+        .callSite("true".equalsIgnoreCase(str(map.get("callSite"), "false")))
+        .block("true".equalsIgnoreCase(str(map.get("block"), "false")))
         .build();
   }
 

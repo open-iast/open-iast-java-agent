@@ -26,6 +26,8 @@ public final class Rule {
   private final boolean fromArgument;
   private final boolean fromReturnValue;
   private final boolean sensor;
+  private final boolean callSite;
+  private final boolean block;
   private final boolean enabled;
   private final java.util.List<TaintPosition> positions;
   private final java.util.List<TaintPosition> targets;
@@ -45,6 +47,8 @@ public final class Rule {
     this.fromArgument = builder.fromArgument;
     this.fromReturnValue = builder.fromReturnValue;
     this.sensor = builder.sensor;
+    this.callSite = builder.callSite;
+    this.block = builder.block;
     this.enabled = builder.enabled;
     this.positions = positionsOf(builder);
     this.targets = builder.targets == null
@@ -179,6 +183,30 @@ public final class Rule {
     return sensor;
   }
 
+  /**
+   * True when this sink is checked at the <em>call site</em> of another class's method (a JDK
+   * method, a library the product cannot weave). The woven check runs in the caller, before the
+   * callee executes, so a sink whose danger is in the callee running at all (a {@code Runtime.exec},
+   * a {@code URL.openConnection}) is seen.
+   *
+   * <p>{@code callSite} and {@code sensor} choose the two halves of the same idea: {@code sensor}
+   * weaves the check into the method whose body is the sink; {@code callSite} weaves it into the
+   * callers of a method the base can never touch.
+   */
+  public boolean isCallSite() {
+    return callSite;
+  }
+
+  /**
+   * True when a hit refuses the call (RASP) instead of only reporting it. A blocked call is still
+   * reported first; the refusal's shape (zero value vs {@link
+   * com.github.cc11001100.weavergirl.api.taint.TaintBlockedException}) is the engine-wide
+   * {@code Taint.setBlockThrows} setting.
+   */
+  public boolean isBlock() {
+    return block;
+  }
+
   public boolean isEnabled() {
     return enabled;
   }
@@ -218,6 +246,8 @@ public final class Rule {
     private boolean fromArgument;
     private boolean fromReturnValue;
     private boolean sensor;
+    private boolean callSite;
+    private boolean block;
     private boolean enabled = true;
     private java.util.List<TaintPosition> positions;
     private java.util.List<TaintPosition> targets;
@@ -297,6 +327,18 @@ public final class Rule {
 
     public Builder sensor(boolean sensor) {
       this.sensor = sensor;
+      return this;
+    }
+
+    /** A sink checked at the call site of a callee this product cannot weave. */
+    public Builder callSite(boolean callSite) {
+      this.callSite = callSite;
+      return this;
+    }
+
+    /** A sink whose hit refuses the call (RASP) after reporting it. */
+    public Builder block(boolean block) {
+      this.block = block;
       return this;
     }
 

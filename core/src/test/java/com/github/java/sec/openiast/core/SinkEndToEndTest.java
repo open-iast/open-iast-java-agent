@@ -64,6 +64,9 @@ class SinkEndToEndTest {
       harness
           .config("open-iast", "rulesPath", rules.getAbsolutePath())
           .install(plugin)
+          // weave() asserts the class really carries woven bytes. That assertion works on the self
+          // engine too since the base records its own woven classes (the base's R6 fix), so the
+          // test proves the check is in the bytecode rather than merely visited.
           .weave(Writer.class);
 
       Taint.openScope();

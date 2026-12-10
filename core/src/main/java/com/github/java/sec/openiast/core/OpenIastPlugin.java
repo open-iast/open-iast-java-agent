@@ -49,8 +49,10 @@ public final class OpenIastPlugin extends AbstractPlugin {
   private BaseFindingListener listener;
   private StoreEngine storeEngine;
   private com.github.java.sec.openiast.idor.IdorEngine idorEngine;
-  private com.github.cc11001100.weavergirl.api.plugin.InstrumentationHandle.Retransformation
-      sensorRegistration;
+  private final List<com.github.cc11001100.weavergirl.api.probe.SinkSensor> sinkSensors =
+      new ArrayList<com.github.cc11001100.weavergirl.api.probe.SinkSensor>();
+  private final List<com.github.cc11001100.weavergirl.api.probe.CallSiteSensor> callSiteSensors =
+      new ArrayList<com.github.cc11001100.weavergirl.api.probe.CallSiteSensor>();
   private PluginContext context;
 
   @Override
@@ -121,7 +123,7 @@ public final class OpenIastPlugin extends AbstractPlugin {
     registerRules(registry);
     registerCrossService(registry);
     registerIdorRequestEntry(registry);
-    installSensorTransformer();
+    installSensors();
   }
 
   /**
@@ -357,51 +359,49 @@ public final class OpenIastPlugin extends AbstractPlugin {
   }
 
   /**
-   * Sink rules whose target must be checked before the call body runs (a response writer flushes,
-   * a URL open connects, a template evaluates). Such a rule sets {@code sensor: true}; the sink
-   * kind selects the check. This half is independent of the interceptor half: a rule may be
-   * registered both ways if it wants.
+   * The sink-rule half done through the base's sensor registry instead of a product-owned
+   * transformer. Two declarations, both data:
+   *
+   * <ul>
+   *   <li>{@code sensor: true} — the base weaves one {@code Taint.sink} call into the named
+   *       method's own body, before it runs (a response writer that flushes, a URL that connects).
+   *   <li>{@code callSite: true} — the base weaves the check into the <em>callers</em> of a
+   *       callee the product cannot weave ({@code Runtime.exec}, a library's connect method).
+   * </ul>
+   *
+   * <p>{@code block: true} turns either declaration into a RASP decision: a hit is reported, then
+   * the call is refused. The refusal shape (zero value vs {@code TaintBlockedException}) is the
+   * engine-wide setting, read from {@code blockThrows}.
+   *
+   * <p>The base's registry governs retransform safety, class filters, late-loaded subclasses and
+   * lifecycle; the product no longer ships a {@code ClassFileTransformer} for this. A host whose
+   * context has no instrumentation handle gets the interceptor half only — the rules that name a
+   * method still report after the call.
    */
-  private void installSensorTransformer() {
-    List<SensorTransformer.SensorSpec> specs = new ArrayList<SensorTransformer.SensorSpec>();
-    for (Rule rule : rules.all()) {
-      if (rule.getKind() != RuleKind.SINK || !rule.isEnabled() || !rule.isSensor()) {
-        continue;
-      }
-      if (rule.getMatcher().getClassName() == null || rule.getMatcher().getMethodName() == null) {
-        continue;
-      }
-      // The sensor check takes a parameter, so only parameter positions apply; O/R are not
-      // checkable before the call body runs. An empty list defaults to the first parameter.
-      java.util.List<Integer> parameters = new ArrayList<Integer>();
-      for (com.github.java.sec.openiast.common.TaintPosition p : rule.getPositions()) {
-        if (p.isParameter()) {
-          parameters.add(p.getParameterIndex());
-        }
-      }
-      int[] argumentIndexes = new int[parameters.size()];
-      for (int i = 0; i < argumentIndexes.length; i++) {
-        argumentIndexes[i] = parameters.get(i);
-      }
-      for (int index : argumentIndexes.length == 0 ? new int[] {0} : argumentIndexes) {
-        specs.add(
-            new SensorTransformer.SensorSpec(
-                rule.getMatcher().getClassName(),
-                rule.getMatcher().getMethodName(),
-                index,
-                sinkKindOf(rule)));
-      }
-    }
-    if (specs.isEmpty()) {
+  private void installSensors() {
+    if (context == null || rules == null) {
       return;
     }
-    if (context == null || context.getInstrumentation() == null) {
-      return; // no handle: the interceptor half still runs if the rule names a method
+    if (context.getConfigBoolean("blockThrows", false)) {
+      com.github.cc11001100.weavergirl.api.taint.Taint.setBlockThrows(true);
     }
-    try {
-      sensorRegistration = context.registerTransformer(SensorTransformer.fromSpecs(specs));
-    } catch (Throwable e) {
-      context.getLogger().warn("could not register the sensor transformer: " + e);
+    for (com.github.cc11001100.weavergirl.api.probe.SinkSensor sensor
+        : SinkSensors.sinkSensors(rules)) {
+      try {
+        context.registerSinkSensor(sensor);
+        sinkSensors.add(sensor);
+      } catch (Throwable e) {
+        context.getLogger().warn("could not register a sink sensor: " + e);
+      }
+    }
+    for (com.github.cc11001100.weavergirl.api.probe.CallSiteSensor sensor
+        : SinkSensors.callSiteSensors(rules)) {
+      try {
+        context.registerCallSiteSensor(sensor);
+        callSiteSensors.add(sensor);
+      } catch (Throwable e) {
+        context.getLogger().warn("could not register a call-site sensor: " + e);
+      }
     }
   }
 
@@ -418,16 +418,27 @@ public final class OpenIastPlugin extends AbstractPlugin {
       BaseFindingListener.uninstall(listener);
       listener = null;
     }
-    if (sensorRegistration != null) {
-      sensorRegistration.close();
-      sensorRegistration = null;
-    }
+    // The base withdraws sensors registered through it when the plugin unloads or is destroyed;
+    // the local lists only exist so a test can observe what this plugin contributed.
+    sinkSensors.clear();
+    callSiteSensors.clear();
   }
 
   // --- accessors for tests and exporters ---
 
   public FindingStore store() {
     return store;
+  }
+
+  /** The sink sensors this plugin declared through the base's registry (for a test). */
+  public List<com.github.cc11001100.weavergirl.api.probe.SinkSensor> sinkSensors() {
+    return new ArrayList<com.github.cc11001100.weavergirl.api.probe.SinkSensor>(sinkSensors);
+  }
+
+  /** The call-site sensors this plugin declared through the base's registry (for a test). */
+  public List<com.github.cc11001100.weavergirl.api.probe.CallSiteSensor> callSiteSensors() {
+    return new ArrayList<com.github.cc11001100.weavergirl.api.probe.CallSiteSensor>(
+        callSiteSensors);
   }
 
   public FindingReporter reporter() {
