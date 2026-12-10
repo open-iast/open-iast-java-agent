@@ -136,6 +136,12 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
       }
       this.remote = new CollectorRemote(findingUrl, findingToken);
       TaintBridge.addObserver(this);
+      // The console's project -> application -> service -> API model is fed by the routes this
+      // agent can see. Off by config because it registers a ClassFileTransformer, which a
+      // restricted host may not allow; on by default because the level is otherwise empty.
+      if (context.getConfigBoolean("routeCollectEnabled", true)) {
+        registerRouteCollector(context);
+      }
       // One POST per 100 findings, or per second, whichever comes first: the agent's request
       // thread only appends, and a console that is slow or down costs the collector nothing
       // but the retry buffer.
@@ -222,7 +228,7 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
 
     String json =
         json(ruleId, severity, sinkKind, sourceLabel, argument, start, end,
-            callerClass, callerMethod, line, traceId, spanId);
+            callerClass, callerMethod, line, traceId, spanId, stackTrace());
     if (findingUrl != null && !findingUrl.trim().isEmpty()) {
       enqueueRemote(json);
       return;
@@ -239,6 +245,22 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
         System.err.println("[open-iast-collector] write failed: " + e);
       }
     }
+  }
+
+  /** True for a frame the product does not consider application code. */
+  private static boolean isEngineOrLibrary(String className) {
+    return className.startsWith("com.github.cc11001100.weavergirl.api.taint.")
+        || className.startsWith("com.github.java.sec.openiast.")
+        || className.startsWith("java.")
+        || className.startsWith("javax.")
+        || className.startsWith("jdk.")
+        || className.startsWith("sun.")
+        || className.startsWith("com.sun.")
+        || className.startsWith("net.bytebuddy.")
+        || className.startsWith("org.eclipse.jetty.")
+        || className.startsWith("org.h2.")
+        || className.startsWith("com.github.cc11001100.weavergirl.plugins.")
+        || className.startsWith("com.github.cc11001100.weavergirl.core.");
   }
 
   /** The first non-engine, non-library frame: the application code that reached the sink. */
@@ -268,10 +290,65 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
     return null;
   }
 
+  /**
+   * The route the current request entered through, as {@code "GET /orders/42"}, or null when
+   * this finding was not produced on a servlet request thread. Read from the ThreadContext the
+   * request-entry interceptor populated; best-effort, never throws.
+   */
+  private static String currentEntryRoute() {
+    try {
+      Object method = com.github.cc11001100.weavergirl.api.context.ThreadContext.get(
+          RequestRouteInterceptor.KEY_METHOD);
+      Object uri = com.github.cc11001100.weavergirl.api.context.ThreadContext.get(
+          RequestRouteInterceptor.KEY_URI);
+      if (uri == null || uri.toString().isEmpty()) {
+        return null;
+      }
+      return (method == null ? "" : method + " ") + uri;
+    } catch (Throwable ignored) {
+      return null;
+    }
+  }
+
+  /**
+   * The application frames from the entry to the sink, one per line, filtering the engine and
+   * library frames the same way the single caller frame is filtered. Bounded to a few frames:
+   * a full stack of a deep framework call is noise the console cannot use.
+   */
+  private static String stackTrace() {
+    StackTraceElement[] frames = new Throwable().getStackTrace();
+    StringBuilder out = new StringBuilder();
+    int kept = 0;
+    for (StackTraceElement frame : frames) {
+      if (isEngineOrLibrary(frame.getClassName())) {
+        continue;
+      }
+      if (kept > 0) {
+        out.append('\n');
+      }
+      out.append(frame.getClassName()).append('.').append(frame.getMethodName())
+          .append('(').append(frame.getLineNumber()).append(')');
+      if (++kept >= 12) {
+        break;
+      }
+    }
+    return out.length() == 0 ? null : out.toString();
+  }
+
+  private static String currentClientIp() {
+    try {
+      Object ip = com.github.cc11001100.weavergirl.api.context.ThreadContext.get(
+          RequestRouteInterceptor.KEY_CLIENT_IP);
+      return ip == null ? null : ip.toString();
+    } catch (Throwable ignored) {
+      return null;
+    }
+  }
+
   private static String json(
       String ruleId, String severity, String sink, String source, String argument,
       int start, int end, String callerClass, String callerMethod, int line,
-      String traceId, String spanId) {
+      String traceId, String spanId, String stackTrace) {
     StringBuilder out = new StringBuilder(256);
     out.append('{');
     field(out, "ruleId", ruleId).append(',');
@@ -286,6 +363,9 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
     out.append("\"line\":").append(line).append(',');
     field(out, "traceId", traceId).append(',');
     field(out, "spanId", spanId).append(',');
+    field(out, "entryRoute", currentEntryRoute()).append(',');
+    field(out, "clientIp", currentClientIp()).append(',');
+    field(out, "stackTrace", stackTrace).append(',');
     out.append("\"timestamp\":").append(System.currentTimeMillis());
     out.append('}');
     return out.toString();
@@ -330,7 +410,19 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
 
   @Override
   public void registerInterceptors(InterceptorRegistry registry) {
-    // Nothing to weave: the core plugin owns all hooks.
+    // One hook is the collector's own: the servlet entry, so a finding can name the route the
+    // request entered through (the console links a finding to that API). Everything else the
+    // core plugin owns.
+    for (String servlet : new String[] {"javax.servlet.http.HttpServlet", "jakarta.servlet.http.HttpServlet"}) {
+      registry.register(
+          new com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition(
+              NAME + "-request-route-" + servlet.split("\\.")[0],
+              new com.github.cc11001100.weavergirl.api.pointcut.Pointcut(
+                  com.github.cc11001100.weavergirl.api.matcher.ClassMatcher.bySuperClass(servlet),
+                  com.github.cc11001100.weavergirl.api.matcher.MethodMatcher.byName("service")),
+              new RequestRouteInterceptor(),
+              /* priority */ 10));
+    }
   }
 
   /**
@@ -359,6 +451,25 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
       return;
     }
     remote.add(json);
+  }
+
+  /**
+   * Register the route collector: a passive {@code ClassFileTransformer} that reads Spring's
+   * mapping annotations and hands the routes to {@link CollectorRemote}. Best-effort — a host
+   * without an instrumentation handle, or a plugin loaded before any controller, simply reports
+   * fewer routes; findings are unaffected.
+   */
+  private void registerRouteCollector(PluginContext context) {
+    try {
+      SpringRouteCollector collector = new SpringRouteCollector(remote);
+      // Passing every class through the reader is cheap and correct: it returns null (the
+      // original bytes, untouched) for anything that does not carry a mapping annotation.
+      context.registerTransformer(
+          (loader, className, classBeingRedefined, domain, bytes) -> collector.transform(bytes));
+      context.getLogger().info("route collection enabled (console asset model)");
+    } catch (Throwable e) {
+      context.getLogger().warn("route collection unavailable: " + e);
+    }
   }
 
   /**

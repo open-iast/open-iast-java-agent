@@ -17,6 +17,8 @@ final class CollectorRemote {
   private final String url;
   private final String token;
   private final List<String> pending = new ArrayList<>();
+  /** Routes the route collector saw. A route is static metadata, not per-request evidence. */
+  private final List<String> pendingRoutes = new ArrayList<>();
   private final Object lock = new Object();
 
   CollectorRemote(String url, String token) {
@@ -30,20 +32,41 @@ final class CollectorRemote {
     }
   }
 
-  /** One POST for everything buffered; a failure keeps the batch for the next attempt. */
-  void flush() throws IOException {
-    List<String> batch;
+  void addRoute(String routeJson) {
     synchronized (lock) {
-      if (pending.isEmpty()) {
+      pendingRoutes.add(routeJson);
+    }
+  }
+
+  /** Buffered routes not yet sent; a test asserts the collector's de-duplication on it. */
+  int queuedRouteCount() {
+    synchronized (lock) {
+      return pendingRoutes.size();
+    }
+  }
+
+  /**
+   * One POST for everything buffered; a failure keeps the batch for the next attempt. The
+   * {@code routes[]} block is only included when there is something to send, so a console
+   * that predates it never sees an unexpected field.
+   */
+  void flush() throws IOException {
+    List<String> findings;
+    List<String> routes;
+    synchronized (lock) {
+      if (pending.isEmpty() && pendingRoutes.isEmpty()) {
         return;
       }
-      batch = new ArrayList<>(pending);
+      findings = new ArrayList<>(pending);
+      routes = new ArrayList<>(pendingRoutes);
       pending.clear();
+      pendingRoutes.clear();
     }
     String body =
         "{\"batchId\":\"collector-" + System.currentTimeMillis() + "\",\"findings\":["
-            + String.join(",", batch)
-            + "]}";
+            + String.join(",", findings)
+            + "]"
+            + (routes.isEmpty() ? "" : ",\"routes\":[" + String.join(",", routes) + "]");
     HttpURLConnection connection = (HttpURLConnection) new URL(url).openConnection();
     try {
       connection.setRequestMethod("POST");
@@ -60,7 +83,8 @@ final class CollectorRemote {
       }
     } catch (IOException | RuntimeException e) {
       synchronized (lock) {
-        pending.addAll(0, batch);
+        pending.addAll(0, findings);
+        pendingRoutes.addAll(0, routes);
       }
       throw e;
     } finally {

@@ -16,12 +16,19 @@
     <description>A second plugin that ships in the same plugins/ directory and drains the base's
         taint findings to a JSON-lines file. Optional, and intentionally self-contained: it depends
         only on weaver-girl-api, because a separate plugin jar cannot see the core plugin's
-        classes at run time.</description>
+        classes at run time. ASM is bundled (shaded) so the route collector can read Spring's
+        mapping annotations without depending on an engine that is not on this plugin's classpath.</description>
 
     <dependencies>
         <dependency>
             <groupId>io.github.cc11001100</groupId>
             <artifactId>weaver-girl-api</artifactId>
+        </dependency>
+        <!-- Bytecode reading for the Spring route collector. Shaded into this jar below. -->
+        <dependency>
+            <groupId>org.ow2.asm</groupId>
+            <artifactId>asm</artifactId>
+            <version>9.7.1</version>
         </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
@@ -31,6 +38,42 @@
 
     <build>
         <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-shade-plugin</artifactId>
+                <version>3.6.0</version>
+                <executions>
+                    <execution>
+                        <phase>package</phase>
+                        <goals><goal>shade</goal></goals>
+                        <configuration>
+                            <createDependencyReducedPom>false</createDependencyReducedPom>
+                            <artifactSet>
+                                <includes>
+                                    <include>org.ow2.asm:asm</include>
+                                </includes>
+                            </artifactSet>
+                            <relocations>
+                                <relocation>
+                                    <pattern>org.objectweb.asm</pattern>
+                                    <shadedPattern>com.github.java.sec.openiast.collector.asm</shadedPattern>
+                                </relocation>
+                            </relocations>
+                            <filters>
+                                <filter>
+                                    <artifact>*:*</artifact>
+                                    <excludes>
+                                        <exclude>META-INF/*.SF</exclude>
+                                        <exclude>META-INF/*.DSA</exclude>
+                                        <exclude>META-INF/*.RSA</exclude>
+                                        <exclude>META-INF/MANIFEST.MF</exclude>
+                                    </excludes>
+                                </filter>
+                            </filters>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
