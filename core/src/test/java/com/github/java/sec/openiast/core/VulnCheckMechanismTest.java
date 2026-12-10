@@ -123,6 +123,46 @@ class VulnCheckMechanismTest {
     assertTrue(Taint.isTainted(tainted), "a tag sanitiser does not clear the source");
   }
 
+  /**
+   * The engine half of the same fact: a sanitiser tells the base its output is safe for the sink
+   * families this encoding neutralises, so a <em>base</em> sink (the JDBC plugin's SQL emit) skips
+   * that pair while every other sink still reports. Before this wiring, only the product's own tag
+   * check honoured the encoding; the base's {@code sql} sink fired regardless.
+   */
+  @Test
+  void aSanitiserExemptsItsOutputFromTheMatchingBaseSinks() {
+    String encoded = new String("name = 'o''brien'");
+    Taint.tag(encoded, "http.parameter:q");
+    TaggingSanitizerInterceptor sanitiser = new TaggingSanitizerInterceptor(TaintTag.SQL_ENCODED);
+    MethodInvocation inv = invocation();
+    inv.setReturnValue(encoded);
+    sanitiser.after(inv);
+
+    // The product's own sink check still reports it for kinds SQL encoding does not neutralise.
+    assertTrue(Taint.isTainted(encoded), "encoding does not clear the source");
+    assertEquals(
+        TaintTag.SQL_ENCODED, TaintTagStore.tagsOf(encoded).iterator().next());
+
+    // And the base itself now agrees: the sql sink skips the pair, another sink does not.
+    java.util.List<String> reported = new java.util.ArrayList<String>();
+    com.github.cc11001100.weavergirl.api.taint.TaintBridge.SinkObserver probe =
+        new com.github.cc11001100.weavergirl.api.taint.TaintBridge.SinkObserver() {
+          @Override
+          public void onFinding(String source, String sink, String argument, int s, int e) {
+            reported.add(sink);
+          }
+        };
+    com.github.cc11001100.weavergirl.api.taint.TaintBridge.addObserver(probe);
+    try {
+      Taint.sink("sql", encoded);
+      Taint.sink("xss", encoded);
+    } finally {
+      com.github.cc11001100.weavergirl.api.taint.TaintBridge.removeObserver(probe);
+    }
+    assertFalse(reported.contains("sql"), "sql-encoded output is exempt from the sql sink");
+    assertTrue(reported.contains("xss"), "a different sink still reports the flow: " + reported);
+  }
+
   @Test
   void pathTraversalFiresOnlyWhenTheTraversalIsAttackerData() {
     SinkInterceptor sink =

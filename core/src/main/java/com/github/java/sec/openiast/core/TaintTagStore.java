@@ -24,8 +24,24 @@ import java.util.Set;
  */
 final class TaintTagStore {
 
-  private static final ThreadLocal<IdentityHashMap<Object, LinkedHashSet<TaintTag>>> STORE =
-      new ThreadLocal<IdentityHashMap<Object, LinkedHashSet<TaintTag>>>();
+  /**
+   * A tag and the object that carried it when it was stamped. A sanitiser returns a new value, so
+   * the encoding it proves belongs to that value; when the value is later rebuilt (a substring, a
+   * concatenation) the tag must follow the data, or a perfectly encoded output is reported as an
+   * XSS again.
+   */
+  static final class TagMark {
+    final TaintTag tag;
+    final Object carrier;
+
+    TagMark(TaintTag tag, Object carrier) {
+      this.tag = tag;
+      this.carrier = carrier;
+    }
+  }
+
+  private static final ThreadLocal<IdentityHashMap<Object, LinkedHashSet<TagMark>>> STORE =
+      new ThreadLocal<IdentityHashMap<Object, LinkedHashSet<TagMark>>>();
 
   /** Whether this thread had a taint scope open the last time the store was touched. */
   private static final ThreadLocal<Boolean> IN_SCOPE = new ThreadLocal<Boolean>();
@@ -54,31 +70,78 @@ final class TaintTagStore {
       return;
     }
     rollIfNewRequest();
-    IdentityHashMap<Object, LinkedHashSet<TaintTag>> map = store();
-    LinkedHashSet<TaintTag> set = map.get(value);
+    IdentityHashMap<Object, LinkedHashSet<TagMark>> map = store();
+    LinkedHashSet<TagMark> set = map.get(value);
     if (set == null) {
-      set = new LinkedHashSet<TaintTag>();
+      set = new LinkedHashSet<TagMark>();
       map.put(value, set);
     }
     for (TaintTag tag : tags) {
-      if (tag != null) {
-        set.add(tag);
+      if (tag == null) {
+        continue;
+      }
+      boolean seen = false;
+      for (TagMark mark : set) {
+        if (mark.tag == tag) {
+          seen = true;
+          break;
+        }
+      }
+      if (!seen) {
+        set.add(new TagMark(tag, value));
       }
     }
   }
 
-  /** The tags on {@code value}, never null (empty when untagged). */
+  /**
+   * The tags on {@code value}, never null (empty when untagged).
+   *
+   * <p>The value's own stamps are the answer. A value that carries no stamp of its own but lies
+   * inside a stamped value's text (the application sliced or concatenated an encoded string)
+   * inherits the stamp — but only when the encoded carrier's whole text occurs in the value, which
+   * is what proves the encoded representation was not dismantled: a URL-encoded or URL-decoded
+   * copy no longer contains the encoded text verbatim, so it is not exempt.
+   */
   static Set<TaintTag> tagsOf(Object value) {
     if (value == null) {
       return Collections.emptySet();
     }
     rollIfNewRequest();
-    IdentityHashMap<Object, LinkedHashSet<TaintTag>> map = STORE.get();
+    IdentityHashMap<Object, LinkedHashSet<TagMark>> map = STORE.get();
     if (map == null) {
       return Collections.emptySet();
     }
-    LinkedHashSet<TaintTag> set = map.get(value);
-    return set == null ? Collections.<TaintTag>emptySet() : Collections.unmodifiableSet(set);
+    LinkedHashSet<TagMark> own = map.get(value);
+    LinkedHashSet<TaintTag> tags = new LinkedHashSet<TaintTag>();
+    if (own != null) {
+      for (TagMark mark : own) {
+        tags.add(mark.tag);
+      }
+    }
+    if (!(value instanceof CharSequence)) {
+      return tags.isEmpty() ? Collections.<TaintTag>emptySet() : Collections.unmodifiableSet(tags);
+    }
+    String text = value.toString();
+    for (Map.Entry<Object, LinkedHashSet<TagMark>> entry : map.entrySet()) {
+      Object carrier = entry.getKey();
+      if (carrier == value || !(carrier instanceof CharSequence)) {
+        continue;
+      }
+      String encoded = carrier.toString();
+      if (encoded.isEmpty() || !text.contains(encoded)) {
+        continue;
+      }
+      // Only a carrier that belongs to this request's data flow can lend its encoding once more:
+      // the store may still hold a previous request's marks on a pooled thread, and an encoded
+      // "abc" from another request must not exempt this request's "abc".
+      if (!com.github.cc11001100.weavergirl.api.taint.Taint.isTainted(carrier)) {
+        continue;
+      }
+      for (TagMark mark : entry.getValue()) {
+        tags.add(mark.tag);
+      }
+    }
+    return tags.isEmpty() ? Collections.<TaintTag>emptySet() : Collections.unmodifiableSet(tags);
   }
 
   /** Remove every tag from {@code value}. */
@@ -86,7 +149,7 @@ final class TaintTagStore {
     if (value == null) {
       return;
     }
-    IdentityHashMap<Object, LinkedHashSet<TaintTag>> map = STORE.get();
+    IdentityHashMap<Object, LinkedHashSet<TagMark>> map = STORE.get();
     if (map != null) {
       map.remove(value);
     }
@@ -99,21 +162,25 @@ final class TaintTagStore {
 
   /** Every tagged value on this thread and its tags, for a debug endpoint. */
   static Map<Object, List<TaintTag>> snapshot() {
-    IdentityHashMap<Object, LinkedHashSet<TaintTag>> map = STORE.get();
+    IdentityHashMap<Object, LinkedHashSet<TagMark>> map = STORE.get();
     if (map == null) {
       return Collections.emptyMap();
     }
     Map<Object, List<TaintTag>> out = new java.util.LinkedHashMap<Object, List<TaintTag>>();
-    for (Map.Entry<Object, LinkedHashSet<TaintTag>> e : map.entrySet()) {
-      out.put(e.getKey(), new ArrayList<TaintTag>(e.getValue()));
+    for (Map.Entry<Object, LinkedHashSet<TagMark>> e : map.entrySet()) {
+      List<TaintTag> tags = new ArrayList<TaintTag>();
+      for (TagMark mark : e.getValue()) {
+        tags.add(mark.tag);
+      }
+      out.put(e.getKey(), tags);
     }
     return out;
   }
 
-  private static IdentityHashMap<Object, LinkedHashSet<TaintTag>> store() {
-    IdentityHashMap<Object, LinkedHashSet<TaintTag>> map = STORE.get();
+  private static IdentityHashMap<Object, LinkedHashSet<TagMark>> store() {
+    IdentityHashMap<Object, LinkedHashSet<TagMark>> map = STORE.get();
     if (map == null) {
-      map = new IdentityHashMap<Object, LinkedHashSet<TaintTag>>();
+      map = new IdentityHashMap<Object, LinkedHashSet<TagMark>>();
       STORE.set(map);
     }
     return map;
