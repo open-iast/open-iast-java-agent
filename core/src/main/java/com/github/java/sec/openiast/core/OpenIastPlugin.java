@@ -262,7 +262,35 @@ public final class OpenIastPlugin extends AbstractPlugin {
         // A rule with no pointcut only fixes grading; the catalogue already carries it.
         continue;
       }
-      InterceptorDefinition definition = definitionFor(rule);
+      ClassMatcher classMatcher = classMatcher(rule);
+      String[] methods = namedMethods(rule);
+      if (methods.length > 1) {
+        // One definition per named method: the base's planning path decomposes only a pointcut
+        // with an ANY class half (a class-aware OR is filtered before its operands are seen), so
+        // "service or doFilter" is expressed as several definitions sharing the class matcher. Each
+        // definition's name carries the method, because the registry keys definitions by name and a
+        // second definition with the first's id would replace it rather than add to it.
+        for (String method : methods) {
+          InterceptorDefinition definition =
+              definitionFor(rule, new Pointcut(classMatcher, MethodMatcher.byName(method)));
+          if (definition == null) {
+            continue;
+          }
+          registry.register(
+              new InterceptorDefinition(
+                  definition.getName() + "-" + method,
+                  definition.getPointcut(),
+                  definition.getInterceptor(),
+                  definition.getPriority(),
+                  definition.getAdviceMode(),
+                  definition.isCallSiteTracking()));
+          registered++;
+        }
+        continue;
+      }
+      // One named method (or none, meaning the whole class / every method).
+      InterceptorDefinition definition =
+          definitionFor(rule, pointcut(rule, classMatcher, methods.length == 1 ? methods[0] : null));
       if (definition == null) {
         continue;
       }
@@ -274,13 +302,16 @@ public final class OpenIastPlugin extends AbstractPlugin {
     }
   }
 
-  private InterceptorDefinition definitionFor(Rule rule) {
-    ClassMatcher classMatcher =
-        rule.getMatcher().getClassName() != null
-            ? ClassMatcher.byName(rule.getMatcher().getClassName())
-            : ClassMatcher.byNamePattern(rule.getMatcher().getClassPattern());
-    MethodMatcher methodMatcher = methodMatcher(rule);
-    Pointcut pointcut = new Pointcut(classMatcher, methodMatcher);
+  /** The literal method names a rule names through {@code methods:}, or an empty array. */
+  private static String[] namedMethods(Rule rule) {
+    if (rule.getMatcher().getMethodName() != null
+        || rule.getMatcher().getMethodPattern() != null) {
+      return new String[0];
+    }
+    return rule.getMatcher().getMethods();
+  }
+
+  private InterceptorDefinition definitionFor(Rule rule, Pointcut pointcut) {
     String name = NAME + "-" + rule.getId();
 
     switch (rule.getKind()) {
@@ -341,6 +372,45 @@ public final class OpenIastPlugin extends AbstractPlugin {
       default:
         return null;
     }
+  }
+
+  /**
+   * The base class matcher a rule's class half becomes. Selection order is most-specific first:
+   * a literal name, a name regex, a superclass, an interface, an annotation. The names stay
+   * strings the base resolves against the loaded class, so a rule pack can name
+   * {@code javax.servlet.http.HttpServlet} without the plugin shipping a servlet interceptor.
+   */
+  private static ClassMatcher classMatcher(Rule rule) {
+    com.github.java.sec.openiast.common.RuleMatcher m = rule.getMatcher();
+    if (m.getClassName() != null) {
+      return ClassMatcher.byName(m.getClassName());
+    }
+    if (m.getClassPattern() != null) {
+      return ClassMatcher.byNamePattern(m.getClassPattern());
+    }
+    if (m.getSuperClass() != null) {
+      return ClassMatcher.bySuperClass(m.getSuperClass());
+    }
+    if (m.getInterfaceClass() != null) {
+      return ClassMatcher.byInterface(m.getInterfaceClass());
+    }
+    if (m.getClassAnnotation() != null) {
+      return ClassMatcher.byAnnotation(m.getClassAnnotation());
+    }
+    return ClassMatcher.any();
+  }
+
+  /**
+   * The rule's full pointcut: the class half and the method half. {@code singleMethod} is set when
+   * the caller already derived one name from a {@code methods:} list (one definition per name), so
+   * this method then only has to build the pointcut; otherwise it uses the rule's single method
+   * name, method pattern or the whole class.
+   */
+  private static Pointcut pointcut(Rule rule, ClassMatcher classMatcher, String singleMethod) {
+    if (singleMethod != null) {
+      return new Pointcut(classMatcher, MethodMatcher.byName(singleMethod));
+    }
+    return new Pointcut(classMatcher, methodMatcher(rule));
   }
 
   private static MethodMatcher methodMatcher(Rule rule) {

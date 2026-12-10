@@ -23,6 +23,40 @@ class RuleMatcherAndStoreTest {
   }
 
   @Test
+  void classShapesExtendInterfaceAndAnnotationMatchLoadedClasses() {
+    RuleMatcher bySuper = RuleMatcher.builder().superClass("java.util.ArrayList").build();
+    assertTrue(bySuper.hasClass());
+    assertTrue(bySuper.matchesLoadedClass(Holder.class));
+    assertFalse(bySuper.matchesLoadedClass(java.util.ArrayList.class));
+
+    RuleMatcher byInterface = RuleMatcher.builder().interfaceClass("java.lang.Runnable").build();
+    assertTrue(byInterface.matchesLoadedClass(Runner.class));
+    assertFalse(byInterface.matchesLoadedClass(Holder.class));
+
+    RuleMatcher byAnnotation = RuleMatcher.builder().classAnnotation("java.lang.Deprecated").build();
+    assertTrue(byAnnotation.matchesLoadedClass(Holder.class));
+    assertFalse(byAnnotation.matchesLoadedClass(Runner.class));
+
+    // A name-only caller cannot decide the reflective shapes; it gets true so the loaded class
+    // (the woven pointcut) makes the decision rather than a stale name filter.
+    assertTrue(bySuper.matchesClass("whatever.Name"));
+  }
+
+  @Test
+  void severalMethodNamesAreAnExactOr() {
+    RuleMatcher many = RuleMatcher.builder().className("a.B")
+        .methods(java.util.Arrays.asList("service", "doFilter", " ")).build();
+    assertTrue(many.hasMethod());
+    assertTrue(many.matchesMethod("service"));
+    assertTrue(many.matchesMethod("doFilter"));
+    assertFalse(many.matchesMethod("doGet"));
+    assertFalse(many.matchesMethod(""));
+    assertEquals(2, many.getMethods().length);
+    assertEquals("service", many.getMethods()[0]);
+    assertEquals("doFilter", many.getMethods()[1]);
+  }
+
+  @Test
   void storeDeduplicatesWithinOneTrace() {
     FindingStore store = new FindingStore();
     Finding first = finding("trace-1", "q");
@@ -50,6 +84,17 @@ class RuleMatcherAndStoreTest {
     String json = finding.toJson();
     assertTrue(json.contains("\"argument\":\"a\\\"b\""));
     assertTrue(json.contains("\"severity\":\"HIGH\""));
+  }
+
+  /** Extends ArrayList (a superclass shape target) and is annotated @Deprecated. */
+  @Deprecated
+  static class Holder extends java.util.ArrayList<String> {
+    private static final long serialVersionUID = 1L;
+  }
+
+  static class Runner implements Runnable {
+    @Override
+    public void run() {}
   }
 
   private static Finding finding(String trace, String source) {

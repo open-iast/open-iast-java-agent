@@ -44,7 +44,7 @@ decoder.
 sources:
   - id: json-body
     className: com.example.web.JsonBodyReader      # or classPattern: "com\\.example\\..*"
-    methodName: read                                # or methodPattern: "read.*"
+    methodName: read                                # or methodPattern: "read.*" or methods: [a, b]
     shape: RETURN                                   # or ARGUMENT (default)
     label: http.body.json                           # the taint label written on the value
     severity: HIGH
@@ -53,6 +53,32 @@ sources:
 - `shape: ARGUMENT` tags every String argument (and Strings inside arrays/collections).
 - `shape: RETURN` tags the method's return value after it runs.
 - `label` defaults to `source:<id>`.
+
+### Which classes (`classMatcher` shapes)
+
+The class half of any rule — source, sink, sanitiser, propagator, IDOR, authorizer — can be
+declared five ways, all mapped onto the base's own `ClassMatcher` (no interceptor code in this
+repository selects a framework class):
+
+| Key | Selects | Needs the loaded class |
+| --- | --- | --- |
+| `className` | that exact class | no (name) |
+| `classPattern` | classes whose full name matches the regex | no (name) |
+| `superClass` | classes that **extend** the named class (`HttpServlet` → app servlets) | yes (reflective) |
+| `interfaceClass` | classes that **implement** the named interface | yes (reflective) |
+| `classAnnotation` | classes carrying the named annotation (`@RestController`) | yes (reflective) |
+
+The method half is `methodName` (literal), `methodPattern` (regex), or `methods` (several literal
+names, each registered as its own pointcut — `methods: [service, doFilter]`). Precedence within
+the class half is most-specific first: `superClass`, `interfaceClass`, `classAnnotation`,
+`className`, `classPattern`.
+
+`superClass` / `interfaceClass` / `classAnnotation` need the loaded `Class`, so the base decides
+them reflectively. On the class-definition path (a class loaded *after* the agent is up) it reads
+the class-file header for the first two, and defers an annotation match to the install-time
+retransform — either way the class is woven, not silently skipped. A rule can therefore name
+`javax.servlet.http.HttpServlet` or `org.springframework.web.bind.annotation.RestController`
+without the product shipping a servlet/Spring interceptor.
 
 A propagator (a mapper that copies input to output) is a source with `shape: RETURN`; the
 interceptor also copies the marks already on the arguments onto the return value.

@@ -336,9 +336,27 @@ public final class RulePackLoader {
     return RuleMatcher.builder()
         .className(str(map.get("className"), null))
         .classPattern(str(map.get("classPattern"), null))
+        .superClass(str(map.get("superClass"), null))
+        .interfaceClass(str(map.get("interfaceClass"), null))
+        .classAnnotation(str(map.get("classAnnotation"), null))
         .methodName(str(map.get("methodName"), null))
         .methodPattern(str(map.get("methodPattern"), null))
+        .methods(strList(map.get("methods")))
         .build();
+  }
+
+  /** A list of method names ({@code methods: [service, doFilter]}); empty when absent. */
+  private static List<String> strList(Object raw) {
+    if (!(raw instanceof List)) {
+      return java.util.Collections.emptyList();
+    }
+    List<String> out = new ArrayList<String>();
+    for (Object item : (List<Object>) raw) {
+      if (item != null) {
+        out.add(String.valueOf(item));
+      }
+    }
+    return out;
   }
 
   private static String[] parseArguments(Map<String, Object> map) {
