@@ -91,9 +91,21 @@ same thing:
 This is the product's equivalent of HXSecurity DongTai's `TaintPosition` (`O`/`R`/`P<n>`,
 one-based there, zero-based here). See [`capability-audit.md`](capability-audit.md).
 
-- `sensor: true` wires the pre-call check through the transformer (for writers, clients,
-  template engines). Without it, the check runs after the method returns. A sensor checks only
-  parameter positions, since a receiver or return value is not available before the call runs.
+- `sensor: true` weaves the check through the base's **sensor registry**
+  (`PluginContext.registerSinkSensor`): `Taint.sink` runs inside the named method's own body,
+  before it runs (a writer that flushes, a client that connects, a template that evaluates).
+  The product ships no `ClassFileTransformer` for this any more. A sensor checks only parameter
+  positions, since a receiver or return value is not available before the call runs.
+- `callSite: true` weaves the check into the **callers** of a callee this product cannot touch
+  (a `Runtime.exec`, a library's `connect`, a `InitialDirContext.lookup`):
+  `PluginContext.registerCallSiteSensor`. Do not combine with `sensor` on the same rule.
+- `block: true` turns either declaration into a RASP decision: a hit is reported, then the call
+  is refused (zero value or `TaintBlockedException`, chosen by `plugins.open-iast.blockThrows`).
+
+All three flags are verified working on the current base (2026-12-10): a `callSite` rule reports
+from the caller with no `VerifyError`, and a sensor declared on an already-loaded class is woven
+when it is registered. The base gaps that used to block them are recorded — with their fix and
+re-verification — in [`weaver-girl-requirements.md`](weaver-girl-requirements.md).
 
 The sink labels the product understands out of the box (catalogue defaults):
 

@@ -70,8 +70,9 @@ lifecycle:
    - `SANITIZER` → the base's `TaintSanitizerInterceptor` (and the tag-aware sanitizer) on the
      return value;
    - `IDOR` / `AUTHORIZER` → the IDOR engine's object-access and check interceptors.
-   Rules that opt in with `sensor: true` also feed the sensor transformer.
-4. **`destroy`** unregisters the observer and closes the transformer.
+   Rules that opt in with `sensor: true` / `callSite: true` are also declared through the
+   base's sensor registry (`SinkSensors`), which weaves the check into the body or the callers.
+4. **`destroy`** unregisters the observer; the base withdraws the sensors it registered.
 
 Everything the plugin tags or checks goes through the base's `Taint` API. The product never
 implements propagation, scope, or sink emission — that is the engine's job.
@@ -101,23 +102,32 @@ miss findings published by another. The first integration attempt registered a l
 events; registering a `TaintBridge.SinkObserver` fixed it. The bridge is the one object every
 loader shares, so it is the correct seam for a product that reports findings.
 
-## The sensor transformer (the only bytecode the product touches)
+## Sink checks that run before the body (the base's sensor registry)
 
 Some sinks must be checked **before** the call body runs (a response writer flushes, a URL
 connects, a template evaluates). For those, a sink rule sets `sensor: true`, and the plugin
-registers a `ClassFileTransformer` through the base's supported escape hatch
-(`PluginContext.registerTransformer`, governed by `InstrumentationHandle`).
+declares a `SinkSensor` through the base's registry
+(`PluginContext.registerSinkSensor`) — no bytecode is written by this repository.
 
-- It edits the class with **ASM**, which the distribution shades into the plugin jar.
-- It prepends a single `Taint.sink(kind, value)` call — **only** the base's public API, never a
-  product class, because the woven call runs in the application loader, which cannot see the
-  plugin's classes (a product class there would `NoClassDefFoundError`).
-- It adds no method and no branch, so retransform keeps the class's shape (the JVM refuses a
-  retransform that adds members).
-- It is idempotent (a re-run sees the `Taint.sink` call) and never throws.
+- The base weaves one `Taint.sink(kind, value)` call into the named method's own body, governed
+  by its own retransform safety, class filters and lifecycle (`SinkSensors.sinkSensors`).
+- `callSite: true` is the opposite side: `PluginContext.registerCallSiteSensor` weaves the check
+  into the **callers** of a callee the product cannot touch (a `Runtime.exec`, a library's
+  connect), because those arguments exist on the caller's stack and the callee's class is never
+  rewritten.
+- `block: true` raises either declaration to RASP: the hit is reported, then the call is refused.
+
+`SinkSensors` is the only class that touches this surface; it builds the declarative
+`SinkSite`/`CallSite` lists from the loaded rules and hands them to the base.
+
+The base gaps that once blocked these flags (`VerifyError` from a call-site plan, a sensor not
+woven for an already-loaded class, name-regex pointcuts never planned) are fixed and re-verified:
+the demo's `template-callsite` rule is enabled and reports from the caller, and every sink class
+already loaded at registration time is still checked. See
+[`weaver-girl-requirements.md`](weaver-girl-requirements.md) for the per-issue evidence.
 
 The product carries no engine of its own: there is no `AgentBuilder`, no advice inlining, no
-`InstanceInjectLogic`. The transformer is a plain edit of bytes the base already handed over.
+`ClassFileTransformer` in this reactor.
 
 ## The rule model
 

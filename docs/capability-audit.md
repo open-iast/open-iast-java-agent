@@ -21,15 +21,15 @@
 | 10 | 内置命令执行汇 | 无（规则声明 `sink.command-execution`） | 底座 `taint=true` 的 `Runtime.exec`/`ProcessBuilder.start` advice | 否 |
 | 11 | 净化（`Taint.untaint` / `TaintSanitizerInterceptor`） | `TaintSanitizerInterceptor.returnValue()` | 底座 api | 否 |
 | 12 | findings 事件出口 | 无（产品只订阅） | 底座 `TaintBridge`（bootstrap 共享）的 `SinkObserver` + `InterceptorEventPublisher` | 否 |
-| 13 | **sensor 织入**（前置 `Taint.sink` 调用） | `SensorTransformer implements java.lang.instrument.ClassFileTransformer` | **底座逃生口** `PluginContext.registerTransformer`（`InstrumentationHandle`） | 用底座提供的 API；ASM 只改字节码、只调 `Taint.sink`，无自建引擎 |
+| 13 | **sensor 织入**（前置 `Taint.sink` 调用） | `SinkSensors`（2026-12-09 起；自写 `SensorTransformer` 已删除） | **底座注册表** `PluginContext.registerSinkSensor` / `registerCallSiteSensor` | 否：产品一行字节码都不写 |
 | 14 | 导出（JSONL） | `CollectorPlugin` | 底座 `TaintBridge` observer + 自有写文件 | 切面来自底座，写文件是纯 IO |
 
-**结论：没有一个切面能力是自建的。** 唯一"直接接触字节码"的是 #13 的 `SensorTransformer`，
-但它：
-- 通过底座的 `PluginContext.registerTransformer` 注册（底座管理其生命周期、隔离、清理）；
-- 只前置一个 `Taint.sink` 调用（直接调底座 api，不调产品类、不内联 advice）；
-- 不加方法/分支，不改类形状（retransform 安全）；
-- 没有 `AgentBuilder`、没有 advice 模板、没有自建 transformer 链。
+**结论：没有一个切面能力是自建的。** 曾经"直接接触字节码"的 `SensorTransformer` 已在
+2026-12-09 迁移中删除，改为底座注册表（`SinkSensors`）：
+- sensor / callSite 两类声明都交给 `PluginContext.registerSinkSensor` / `registerCallSiteSensor`；
+- 织入、重织入、类过滤、生命周期全部由底座负责；
+- 本仓库因此不再持有任何 `ClassFileTransformer`、没有 `AgentBuilder`、没有 ASM 编辑。
+（`core` 仍依赖 ASM，仅用于 `SpringRouteCollector` 读取注解——collector 模块，属纯读不写。）
 
 ## 二、底座依赖的边界核查
 

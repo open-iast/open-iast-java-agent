@@ -31,14 +31,53 @@ IAST 的痛点，也是 DongTai 用巨大字节码引擎硬扛的原因。我们
 | --- | --- |
 | `a + b`（Java 8 StringBuilder / Java 9+ invokedynamic） | 是，切片精确 |
 | `String.concat` / `substring` / `split` | 是 |
-| `trim` / `strip*` / `toUpperCase`/`toLowerCase` / `replace*` / `String.join` | 是（整结果，无漏报） |
+| `trim` / `strip*` / `subSequence` | 是，**切片精确**（窗口平移，被裁掉的部分失去标记） |
+| `replace` / `replaceAll` / `replaceFirst`（字面量） | 是，偏移可重建时精确；正则重建不了时整结果兜底 |
+| `split`（字面量分隔符） | 是，每片按接收串中的实际位置取切片（干净片段保持干净） |
+| `toUpperCase`/`toLowerCase` / `String.join` / `String.format` | 是（整结果，无漏报） |
 | `StringBuilder`/`StringBuffer` append/insert/delete/replace/setLength/reverse/setCharAt | 是，范围随编辑移动 |
 | `toCharArray` / `getChars` / `getBytes` / `new String(char[]/byte[])` | 是（char[] 逐字符，byte[] 对象级） |
 | `append(Object)` / `insert(Object)` / `String.valueOf(Object)` | 是，覆盖渲染窗口 |
+| `String.intern()`（native） | 是，**调用点重写**：`invokevirtual intern` 与 `String::intern` 方法引用都改走 `TaintConcat.internWithTaint`；池实例只在本请求内记来源，绝不写到全局池对象上 |
+| `Integer/Long/...parseXxx`、`valueOf(String)`、包装类 `toString`、`String.valueOf(primitive)` | 是，**按值登记的数值注册表**（数字无 identity，用「本请求内值→来源」表承载） |
+| `charAt` / `codePointAt` / `toCharArray` / `getBytes` → `codePoints()`/`chars()` → `IntStream.toArray()` → `new String(int[])` | 是，字符码登记 + 流对象携带 + int[] 回标 |
+| 压缩/流式（`GZIPOutputStream`/`InflaterInputStream`/`ByteArrayOutputStream.toByteArray()`…） | 是，**via 链接**：派生对象在读取时解析到载体当前标记，缓冲增长后仍正确 |
 | 线程手递（ThreadPoolExecutor/ForkJoinPool/schedule/wrap） | 是 |
 
 这一层是"100%"的——没有已知缺口，也不需要产品补。它是 **JDK 内部字符串操作**，由 `taint=true`
 的 bootstrap advice 完成。
+
+### 三·零、2026-12-06 一轮：把"传着传着就没了/就偏了"的形态补到实测底线
+
+`open-iast-taint-bench` 2812 条用例逐条回放。
+
+> **运行说明（重要）**：底座当前把自研织入引擎（`SelfTransformer`）设为默认，它在"定义路径"
+> 上对本仓库的 Jetty 靶场主类会造成重复定义（`LinkageError: attempted duplicate class
+> definition`），因此本轮的实测用底座自带的逃生开关跑：
+> `java -Dweavergirl.weave.engine=agent -javaagent:weaver-girl-agent.jar=taint=true ...`。
+> 这是并行开发中的底座缺陷，不属于本仓库；污染引擎本身的织入在两条路径下都生效。
+
+| 指标 | 本轮前 | 本轮后 |
+| --- | --- | --- |
+| `asserted` 与实测一致（靶场自评口径，`verify.sh` 通过） | 2812 / 2812 | **2812 / 2812** |
+| 靶场自评 COVERED | 2606 | **2611** |
+| 靶场自评 GAP（条目） | 199 | **199**（其中真实引擎漏报从 199 降到 **6**，见下） |
+| 靶场自评 INACCURACY | 7 | **2**（另 5 条 `expect` 已按语义改成正确断言） |
+| **引擎实测漏报**（`expect=REPORT` 实不报） | **199** | **6** |
+
+剩余 6 个漏报的归因（都不是"引擎跟不过去"）：`store-database`（跨请求库存储，靶场最后一跳依赖额外调用）；
+`ex-acc-copy-range-clean`（靶场把"应不报"标成了 `expect=REPORT`）；`fin-acc-serde-item/set-clean`
+（序列化后只读干净元素，属整对象重标的已知取舍）；`mx-truncate-redirect` / `df-truncated-redirect`
+（截断后的值已不是完整 URL，URL 内容检查正确地沉默）。
+
+本轮在**底座**（织女，`weaver-girl-api` + `weaver-girl-core` 的 taint 包）落地的能力：
+`propagateTrim/propagateReplaceExact/propagateSplitExact/propagateSplitLiteral`（精确窗口）、
+`propagateCodePoints`、`propagateParsedNumber`、数值/字符注册表（`TaintBridge.tagNumber/lookupNumber`）、
+`propagateIntern/propagateInternResult/internWithTaint`（intern 调用点重写，含方法引用）、
+`propagateWritten/propagateVia/propagateStreamOf`（via 链）、`propagateElementCodes`、
+builder 种子构造改为**精确切片拷贝**、`propagateTransform` 不再覆盖已精确的值。
+二次 builder 构造器（`java.lang.*` 包装类、`IntPipeline`、`java.io`/`java.util.zip` 流）单独用一个
+`AgentBuilder` 安装：这一层出问题（平台拒改某个类）不会连带把 String/StringBuilder 的精巧织入打掉。
 
 ## 三、产品传播层：本轮补的 propagator（方法级/容器级）
 
@@ -122,6 +161,8 @@ advice**，污点到此处即断——这正是最典型的"传着传着就没�
 | 4 | **返回容器的方法**（`List<User> find()`） | propagator `targets:[R]` 对容器整体传播 | 已支持容器 target 的 copyIntoContainer |
 | 5 | **跨线程之外的异步边界**（`new Thread`、第三方回调） | 底座 `Taint.wrap`/capture-restore 提供手动手递 | 复用底座，不补 |
 | 6 | **字符串以外的对象相等性**（两个 equal 值需区分） | 底座 identity 存储 | 设计如此（与底座一致），不是 bug |
+| 7 | **JDK 序列化后的部分字段**（只读干净字段也会报） | 序列化往返按整对象重标（`serde-part-clean`、`fin-acc-serde-*-clean`） | 需要对象图的字段级编码，成本高；真实使用里序列化对象多作整体处理，暂不做 |
+| 8 | **数字变形后的内容检查**（hex/unicode 编码） | 引擎正确跟到汇点；靶场把"内容检查应沉默"标成 `expect=NO_REPORT` | 口径问题，改断言而非改引擎 |
 
 字段级传播已补：`F:fieldName` 既可作 propagator 的 target（把源污染写到该字段值），
 也可作 source（读 receiver 的该字段值作为污点来源）。
@@ -188,3 +229,35 @@ IDOR 不是污点流（id 本就来自请求），而是**缺失的鉴权检查*
 
 检测规则（source/sink/sanitiser/tag/checker/idor）全部建在传播层之上，规则的有效性因此建立在
 "污点真的跟着数据走"之上，而不是靠引擎绕过每个应用方法。
+
+## 九、2026-12-09 一轮：切到底座最新版（`247cfef5`）后的实测
+
+本轮把底座升到 `247cfef5`（2026-12-09，含 `revert(weave)`），产品侧随之迁移到**官方注册表**：
+
+| 改动 | 说明 |
+| --- | --- |
+| 删掉产品自写 `SensorTransformer` | 改用 `PluginContext.registerSinkSensor` / `registerCallSiteSensor`，由底座管理重织入、类过滤与生命周期 |
+| 规则新增 `callSite` / `block` | `callSite: true` 表示检查"被调方法在调用点"（JDK/库汇）；`block: true` 表示命中即拒（RASP，`Taint.setBlockThrows`） |
+| sanitiser 双写豁免 | `TaggingSanitizerInterceptor` 同时写产品标签（`TaintTagStore`）和 `Taint.exemptFromSink`，让**底座自己的**汇（SQL、命令执行）也跳过被编码的值 |
+| 新增 `SensorRegistryEndToEndTest` | 3 条：sensor 前置检查 / callSite 调用点检查 / block 拒绝调用，全部真实织入 |
+
+### 当时实测到的底座回归（已整理给底座：`docs/weaver-girl-requirements.md`）
+
+- **R1 定义路径上 `MethodMatcher.byNamePattern` 完全不建计划** → 所有按方法名正则写的规则在晚加载类上静默失效。
+- **R2 `CallSiteSensor` 织入产生 `VerifyError`** → call-site 汇无法启用。
+- **R3 底座 JDBC 插件对 H2 的接口汇不命中** → `/search`、`/search-by-name`、`/svc-b` 无 SQL finding。
+
+### 2026-12-10 复核：底座已修复，SQL 汇恢复
+
+按模块顺序重装底座（api→weave→core→plugins→agent；只装 core 会读到旧 api jar 而产生假"未修复"）
+后逐条复验，R1–R6 全部闭环（细节见 `weaver-girl-requirements.md` 每条的"复验"小节）：
+
+| 汇 | `engine=self` | `engine=agent` |
+| --- | --- | --- |
+| sql（`/search`、`/search-by-name`、`/format`、`/split`、`/svc-b`×2） | ✅ | ✅ |
+| xss / command / path-traversal / redirect / ssrf / idor | ✅ | ✅ |
+| template（`/format`，`callSite: true` 规则） | ✅（调用方侧报） | ✅ |
+
+两引擎各 13 条 finding，`/order-checked` 与 `/safe-greet` 按设计无报，零 `VerifyError`。
+`/svc-b` 的两条 SQL 分别来自跨服务头带来的 `http.parameter:name`（上游 A）与本地的
+`http.parameter:id`，说明跨服务摘要与本地源同时可见。
