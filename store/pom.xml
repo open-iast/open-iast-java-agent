@@ -39,6 +39,14 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <!-- The performance guardrails measure wall clock, and the rest of the reactor
+                         runs concurrently on a shared build machine. Run them in their own fork so a
+                         sibling module's JVM cannot borrow the cores mid-measurement; the budget
+                         itself is unchanged and still fails a genuine regression. -->
+                    <forkCount>1</forkCount>
+                    <reuseForks>false</reuseForks>
+                </configuration>
             </plugin>
         </plugins>
     </build>
