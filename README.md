@@ -1,60 +1,186 @@
 # open-iast-java-agent
 
-An IAST (Interactive Application Security Testing) product built on the
-[Weaver-Girl](https://github.com/weaver-girl/weaver-girl) hook base.
+**English** | [简体中文](README.zh-CN.md)
 
-**This repository does not implement bytecode interception.** Weaver-Girl is the cut-in base:
-it owns the ByteBuddy weaving, plugin lifecycle, class-loader isolation, the event bus and the
-taint engine. This product owns the other half of an IAST — the rules, the sources and sinks,
-the finding grading and the reporting. The division is Weaver-Girl's own
-([docs/positioning.md](https://github.com/weaver-girl/weaver-girl/blob/main/docs/positioning.md)),
-and it is the reason the product plugin depends on `weaver-girl-api` and nothing else:
+An **IAST (Interactive Application Security Testing)** Java agent built on the
+[Weaver-Girl](https://github.com/weaver-girl/weaver-girl) hook base. It follows every real
+request and decides whether attacker data reaches a sink — SQL, command, template, file,
+redirect, SSRF, deserialization and more — along the path it actually travels. Findings are
+operable: rule id, severity, the tainted **slice**, the application call site, the request
+route, the stack and a triage verdict.
 
-> | IAST | Source/sink rules, findings, reporting policy | Taint data flow, method/field/catch interception, event export |
+> **This repository implements no interception.** Bytecode weaving, plugin lifecycle,
+> class-loader isolation, the event bus and the taint engine all belong to Weaver-Girl. This
+> product owns the other half of an IAST: the rules, the sources and sinks, finding grading and
+> reporting. The split is Weaver-Girl's own
+> ([positioning](https://github.com/weaver-girl/weaver-girl/blob/main/docs/positioning.md)), and
+> it is why the product plugin compiles against `weaver-girl-api` and never against
+> `weaver-girl-core`.
+
+## Contents
+
+- [Why Weaver-Girl](#why-weaver-girl)
+- [What you get](#what-you-get)
+- [Quick start](#quick-start)
+- [Deploy into a real application](#deploy-into-a-real-application)
+- [Reading a finding](#reading-a-finding)
+- [Documentation](#documentation)
+- [Modules](#modules)
+- [Verification and benchmarks](#verification-and-benchmarks)
+- [Requirements](#requirements)
+- [License](#license)
+
+## Why Weaver-Girl
+
+Weaver-Girl's positioning table halves an IAST:
+
+| Half of an IAST | Owned by |
+| --- | --- |
+| Source/sink rules, findings, reporting policy | **this repository (the product half)** |
+| Taint data flow, method/field/catch interception, event export | Weaver-Girl (the base) |
+
+Every module here therefore compiles against `weaver-girl-api` (`provided` scope) only. The
+distribution ships no `weaver-girl-agent.jar`; at run time the product's plugin jars are dropped
+into the base's `plugins/` directory. When a new cut point is needed, the question is first
+"can the base's registry/plugin mechanism express it?"; only if it cannot does the product use
+the base's supported escape hatch, `PluginContext.registerTransformer`. Today no class in this
+reactor holds a `ClassFileTransformer`: sink checks run before the body / at the call site
+through the base's registry, `registerSinkSensor` / `registerCallSiteSensor`
+(see [docs/architecture.md](docs/architecture.md)).
 
 ## What you get
 
-- A single product plugin (`open-iast`) that ships in the Weaver-Girl `plugins/` directory.
-- Declarative, YAML-driven rules: **sources**, **sinks**, **sanitisers**, and grading for the
-  base's own sinks.
-- Findings with rule id, severity, source label, sink, the tainted **slice** of the argument,
-  the application call site, and trace/span ids.
-- A deliberately vulnerable demo application that proves SQL injection, XSS, command injection,
-  IDOR, path traversal, open redirect and SSRF end to end.
+### Taint propagation (the base's engine, reused)
+
+The base's `taint=true` handles JDK-internal String, container, thread and process propagation.
+On the 2812 measured cases of `open-iast-taint-bench` there is **no known pure-propagation
+break** (re-verified 2026-12-10). The product only fills what the base cannot see:
+application-level **propagator** rules (mappers, DTO copies, `Map.put`, serialization
+boundaries, …).
+
+### Detection capabilities
+
+| Category | Details |
+| --- | --- |
+| **Injection sinks** | SQL, command execution, template, LDAP, XPath, HQL, NoSQL, EL, JNDI, reflection, SMTP |
+| **Web sinks** | XSS, SSRF, open redirect, path traversal, file write, XXE, deserialization, ReDoS |
+| **Sources** | HTTP parameter / header / cookie / URI / body (servlet and Spring MVC) |
+| **Cross-service** | an `x-open-iast-taint` header carries the taint summary across an HTTP hop |
+| **IDOR / access control** | identity-resource correlation + cross-request comparison, with a cheap "missing check" signal |
+| **RASP** | a `block: true` rule reports a hit, then refuses the call (`Taint.setBlockThrows`) |
+| **Sanitisers and tags** | an encoding sanitiser writes both the product tag and the base's `Taint.exemptFromSink`, so a correctly encoded value is not re-reported |
+| **Triage** | heuristic (offline) or LLM judgement of exploitability / false-positive / remediation |
+
+Rules are **data**: sources, sinks, sanitisers, propagators and IDOR authorizers are written in
+YAML, loaded by `RulePackLoader` and mapped onto the base's interceptors. Only what a rule cannot
+express (a sink with "before the call" semantics) is written as code, behind `sensor: true`.
+Rule syntax is in [docs/rules.md](docs/rules.md).
+
+### Reporting and the console
+
+- **Offline JSONL**: one line per finding, `target/open-iast-findings.jsonl`.
+- **Console**: batched POSTs to `open-iast-console`'s agent ingest API, deduped by fingerprint.
+  Each finding carries `entryRoute` (e.g. `GET /orders/42`), `clientIp` and the application
+  stack, so it can be filed against a specific API.
+- **API mapping collection**: a passive reader of Spring MVC's `@RequestMapping` /
+  `@GetMapping` annotations (ASM shaded under a private package) that feeds the console's
+  "project → application → service → API" model.
 
 ## Quick start
 
 ```bash
-mvn clean package                 # builds the product plugin and the demo
-./run-demo.sh                     # launches the demo under the Weaver-Girl agent
+mvn clean package          # build the product plugin and the demo
+./run-demo.sh              # launch the demo under the Weaver-Girl agent (127.0.0.1:18080)
 ```
 
-Then (in another terminal):
+Then, in another terminal:
 
 ```bash
-curl "http://127.0.0.1:18080/search?q=1' UNION SELECT * FROM users"
-curl "http://127.0.0.1:18080/greet?name=<script>alert(1)</script>"
-curl "http://127.0.0.1:18080/exec?cmd=whoami"
+curl "http://127.0.0.1:18080/search?q=1'%20OR%20'1'='1"          # SQL injection
+curl "http://127.0.0.1:18080/greet?name=<script>alert(1)</script>"  # XSS
+curl "http://127.0.0.1:18080/exec?cmd=id"                            # command injection
+curl "http://127.0.0.1:18080/file?name=../../../etc/passwd"          # path traversal
+curl "http://127.0.0.1:18080/redirect?to=http://evil.example"        # open redirect
+curl "http://127.0.0.1:18080/ssrf?url=http://169.254.169.254/"       # SSRF
+curl "http://127.0.0.1:18080/order?id=42"                            # IDOR
 cat target/open-iast-findings.jsonl
 ```
 
 Each request produces a graded finding. Full deployment instructions:
 [docs/getting-started.md](docs/getting-started.md).
 
+## Deploy into a real application
+
+1. Put the Weaver-Girl agent and the capability jars you need into one `plugins/` directory.
+2. Put the product's plugin jars there too:
+
+   ```
+   plugins/
+     weaver-girl-plugin-servlet.jar        # opens the request taint scope, captures parameters
+     weaver-girl-plugin-jdbc.jar           # SQL sink
+     weaver-girl-runtime-taint.jar         # JDK string/container/process propagation
+     open-iast-agent.jar                   # this product: rules + grading
+     open-iast-collector.jar               # this product: JSONL / console reporting
+     open-iast-triage.jar                  # optional: the triage layer
+   ```
+
+3. Launch the application:
+
+   ```bash
+   java -javaagent:weaver-girl-agent.jar=plugins=/path/to/plugins,taint=true \
+        -Dweavergirl.plugin.open-iast.rulesPath=/path/to/rules.yml \
+        -jar your-app.jar
+   ```
+
+`taint=true` is required: without it, JDK String/process taint propagation is not woven. With no
+rule pack, the product still grades the base's built-in SQL, command and other sinks.
+
+## Reading a finding
+
+```json
+{
+  "ruleId": "sql-injection",
+  "severity": "CRITICAL",
+  "sink": "sql",
+  "source": "http.parameter:q",
+  "argument": "SELECT id, name FROM users WHERE name = '1' OR '1'='1'",
+  "start": 41,
+  "end": 53,
+  "className": "com.example.openiast.demo.Database",
+  "methodName": "findUser",
+  "line": 37,
+  "entryRoute": "GET /search",
+  "clientIp": "127.0.0.1",
+  "stackTrace": "com.example.openiast.demo.Database.findUser(37)\ncom.example.openiast.demo.VulnerableServlet.service(40)",
+  "traceId": "c1de871f7a0bf529aa1e2e30347fe960",
+  "timestamp": 1796914604611
+}
+```
+
+- `source` names where attacker data entered (`http.parameter:q`, `http.header:x`,
+  `http.cookie:sid`, `http.uri`, or a product source label).
+- `argument` is the value that reached the sink; `start`/`end` mark the tainted **slice** inside
+  it — only the slice is reported, not the whole value.
+- `className`/`methodName`/`line` are the **application** frame that reached the sink. Frames
+  belonging to the JDK, the container and the base's own plugins are filtered, so for SQL the
+  location is the method that built the statement, not the JDBC plugin's internal advice.
+- `entryRoute`/`clientIp`/`stackTrace` tie the finding directly to one request and one API.
+
 ## Documentation
 
 | Topic | File |
 | --- | --- |
 | Why the base is Weaver-Girl and how the split works | [docs/weaver-girl-integration.md](docs/weaver-girl-integration.md) |
-| Module graph, finding path, the sensor transformer | [docs/architecture.md](docs/architecture.md) |
+| Module graph, finding path, the sensor registry and request routes | [docs/architecture.md](docs/architecture.md) |
 | Deploy, run, switches, how to read a finding | [docs/getting-started.md](docs/getting-started.md) |
-| Rule pack format (sources, sinks, sanitisers, positions, grader) | [docs/rules.md](docs/rules.md) |
+| Rule pack format (sources, sinks, sanitisers, propagators, tags, grading) | [docs/rules.md](docs/rules.md) |
 | Per-cut capability audit (every hook on Weaver-Girl) + DongTai gap analysis | [docs/capability-audit.md](docs/capability-audit.md) |
 | Taint propagation engine: layers, coverage, remaining gaps | [docs/taint-engine.md](docs/taint-engine.md) |
 | Deep dive: the two hard taint problems — amplification & deformation/breaks | [docs/taint-problems/](docs/taint-problems/README.md) |
-| IDOR detection: taint semantics, value tracking, bench repo | [docs/idor.md](docs/idor.md) |
+| IDOR detection: identity-resource binding, value tracking, bench repo | [docs/idor.md](docs/idor.md) |
 | Triage: the decision layer over plain taint (heuristic + LLM) | [docs/triage.md](docs/triage.md) |
 | `ai`: the generic AI foundation (LLM client + JEV-style decision engine) | [docs/ai.md](docs/ai.md) |
+| The base requirements this product raised (and their re-verification) | [docs/weaver-girl-requirements.md](docs/weaver-girl-requirements.md) |
 | The web console: ingest API and the UI findings land in | [open-iast-console](https://github.com/open-iast/open-iast-console) |
 
 ## Modules
@@ -63,18 +189,42 @@ Each request produces a graded finding. Full deployment instructions:
 | --- | --- |
 | `common` | Rule model, `Finding`, YAML rule loader, taint-tag/position models — plain Java |
 | `iast-api` | `OpenIAST` facade other plugins call to tag/check |
-| `ai` | Generic AI foundation: OpenAI-compatible `LlmClient` + JEV-style decision engine (signal rules, LLM engine, fallback pipeline). No IAST knowledge — every AI feature builds on it |
+| `ai` | Generic AI foundation: OpenAI-compatible `LlmClient` + JEV-style decision engine. No IAST knowledge |
 | `idor` | The IDOR engine: identity-resource correlation (orthogonal to taint) |
+| `store` | A reference-graph storage heap for taint: checkpoints, refcount, budget, sub-tree/merge/query |
 | `core` | The `open-iast` WeaverPlugin: rules → interceptors, finding grading |
-| `agent` | The packaged plugin jar (SPI + shaded ASM/SnakeYAML) |
-| `collector` | Second plugin: JSONL exporter (self-contained) |
-| `triage` | Decision layer over `ai`: heuristic / LLM judgement of exploitability + false-positive + remediation |
-| `modules` | The vulnerable demo application |
+| `agent` | The packaged plugin jar (SPI + shaded SnakeYAML) |
+| `collector` | Second plugin: JSONL exporter + console reporting + route collection (self-contained) |
+| `triage` | Decision layer over `ai`: heuristic / LLM judgement |
+| `modules` | The deliberately vulnerable demo application |
+
+## Verification and benchmarks
+
+The repository's own rule is that delivery must **actually run**, not merely compile:
+
+- `mvn -o clean install` green (Java 8 bytecode, JUnit 5); `core`'s end-to-end tests weave real
+  classes in-process through the base's `weaver-girl-testkit`, not a simulation.
+- `./run-demo.sh` plus a set of requests reproduces 8 sink kinds + IDOR + cross-service flow,
+  all written to `target/open-iast-findings.jsonl`; `/order-checked` and `/safe-greet` stay
+  silent by design.
+
+The engine itself is verified continuously by two separate benches (same organisation,
+separate repositories, not in this repo):
+
+- `open-iast-taint-bench` — 2812 measured cases where coverage itself is the test; re-verified
+  2026-12-10 at 2812/2812 consistent with its assertions and **no pure-propagation break**.
+- `open-iast-idor-bench` — the IDOR value-tracking and cross-request bench.
 
 ## Requirements
 
-- JDK 8+ (the shipped bytecode targets Java 8).
-- The Weaver-Girl artifacts (`io.github.cc11001100:*:1.0.0-SNAPSHOT`) from JitPack or
-  `./mvnw install` in the Weaver-Girl checkout.
+- JDK 8+ (the shipped bytecode targets Java 8; the base and this product run on the same JVMs).
+- Maven 3.6+.
+- The Weaver-Girl artifacts (`io.github.cc11001100:*`, currently the `1.1.0` release), from
+  JitPack or `./mvnw install` in the Weaver-Girl checkout.
 - The Weaver-Girl agent and its capability jars at run time — this repository does not ship
-  them; the deployment pins the base version.
+  them; `run-demo.sh` uses `WEAVER_VERSION` (default `1.1.0`) to locate a base version that
+  matches the product pom.
+
+## License
+
+[MIT](LICENSE)

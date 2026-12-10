@@ -1,0 +1,217 @@
+# open-iast-java-agent
+
+[English](README.md) | **简体中文**
+
+一个构建在 [Weaver-Girl](https://github.com/weaver-girl/weaver-girl) 切面底座之上的
+**IAST（交互式应用安全测试）** Java 探针。它跟随每一次真实请求，在污点数据从 HTTP 入口
+传播到数据库、命令、模板、文件、重定向、SSRF、反序列化等汇点的路径上判定漏洞，并给出
+可运营的 finding：规则 id、严重级、污点切片、应用调用点、请求路由、调用栈与研判结论。
+
+> **本仓库不实现任何切面能力。** 字节码织入、插件生命周期、类加载器隔离、事件总线与
+> 污点引擎全部由 Weaver-Girl 提供。本产品只做 IAST 的另一半：规则、源汇、finding 分级
+> 与上报。这一分工来自 Weaver-Girl 自身的
+> [定位文档](https://github.com/weaver-girl/weaver-girl/blob/main/docs/positioning.md)，
+> 也是本产品插件只依赖 `weaver-girl-api`、从不依赖 `weaver-girl-core` 的原因。
+
+## 目录
+
+- [为什么是 Weaver-Girl](#为什么是-weaver-girl)
+- [能力总览](#能力总览)
+- [快速开始](#快速开始)
+- [接入真实应用](#接入真实应用)
+- [一条 finding 长什么样](#一条-finding-长什么样)
+- [文档](#文档)
+- [模块](#模块)
+- [验证与基准](#验证与基准)
+- [环境要求](#环境要求)
+- [许可证](#许可证)
+
+## 为什么是 Weaver-Girl
+
+Weaver-Girl 的定位表把 IAST 拆成两半：
+
+| IAST 的一半 | 属于谁 |
+| --- | --- |
+| 源/汇规则、finding、上报策略 | **本仓库（产品层）** |
+| 污点数据流、方法/字段/异常拦截、事件导出 | Weaver-Girl（底座） |
+
+所以本仓库的每一个模块只编译依赖 `weaver-girl-api`（`provided`）；发布物里不带
+`weaver-girl-agent.jar`，运行时把本仓库的插件 jar 放进底座的 `plugins/` 目录即可。需要
+新的切点时，先问底座的注册表/插件机制能否表达；能就用注册表，不能才用底座提供的逃生口
+`PluginContext.registerTransformer`。当前版本连一个 `ClassFileTransformer` 都不持有：
+sink 的"调用前 / 调用点"检查都通过底座注册表 `registerSinkSensor` /
+`registerCallSiteSensor` 表达（见 [docs/architecture.md](docs/architecture.md)）。
+
+## 能力总览
+
+### 污点传播（复用底座引擎）
+
+底座的 `taint=true` 负责 JDK 内部的字符串、容器、线程与进程传播。在
+`open-iast-taint-bench` 的 2812 条实测用例上，**没有已知的纯传播断点**（2026-12-10
+复核）；产品层只补底座看不见的部分：应用方法级的 **propagator** 规则（mapper、
+DTO 拷贝、`Map.put`、序列化边界…）。
+
+### 检测能力
+
+| 能力类别 | 说明 |
+| --- | --- |
+| **注入类 sink** | SQL、命令执行、模板、LDAP、XPath、HQL、NoSQL、EL、JNDI、反射、SMTP |
+| **Web 安全 sink** | XSS、SSRF、开放重定向、路径穿越、文件写入、XXE、反序列化、ReDoS |
+| **源面** | HTTP 参数 / 头 / Cookie / URI / 请求体（servlet 与 Spring MVC） |
+| **跨服务传播** | `x-open-iast-taint` 头把污点摘要随调用链带过 HTTP 边界 |
+| **IDOR / 越权** | 身份-资源绑定 + 跨请求比对，并对"缺失鉴权检查"给出廉价信号 |
+| **RASP 阻断** | `block: true` 规则命中后先报再拒绝调用（`Taint.setBlockThrows`） |
+| **净化与标签** | 编码净化器同时写产品标签与底座 `Taint.exemptFromSink`，避免误报 |
+| **研判层** | 启发式（离线）或 LLM 判定可利用性 / 误报 / 修复建议 |
+
+规则是**数据**：源、汇、净化器、传播器、IDOR 鉴权器都写在 YAML 里，由
+`RulePackLoader` 加载并映射成底座拦截器。只有规则表达不了的（例如需要"调用前"语义的
+汇）才写代码，并走 `sensor: true`。规则语法见 [docs/rules.md](docs/rules.md)。
+
+### 上报与控制台
+
+- **离线 JSONL**：每条 finding 一行，`target/open-iast-findings.jsonl`。
+- **控制台**：批量 POST 到 `open-iast-console` 的 agent 上报接口，控制台按指纹去重。
+  同一条 finding 同时携带 `entryRoute`（如 `GET /orders/42`）、`clientIp` 与应用调用栈，
+  便于把 finding 归到具体 API。
+- **API 映射采集**：被动读取 Spring MVC 的 `@RequestMapping` / `@GetMapping` 等注解
+  （ASM 私有 shade，不污染宿主），为控制台的 "项目 → 应用 → 服务 → API" 模型提供路由。
+
+## 快速开始
+
+```bash
+mvn clean package          # 构建产品插件与演示靶场
+./run-demo.sh              # 在 Weaver-Girl agent 下启动靶场（默认 127.0.0.1:18080）
+```
+
+另一个终端：
+
+```bash
+curl "http://127.0.0.1:18080/search?q=1'%20OR%20'1'='1"          # SQL 注入
+curl "http://127.0.0.1:18080/greet?name=<script>alert(1)</script>"  # XSS
+curl "http://127.0.0.1:18080/exec?cmd=id"                            # 命令注入
+curl "http://127.0.0.1:18080/file?name=../../../etc/passwd"          # 路径穿越
+curl "http://127.0.0.1:18080/redirect?to=http://evil.example"        # 开放重定向
+curl "http://127.0.0.1:18080/ssrf?url=http://169.254.169.254/"       # SSRF
+curl "http://127.0.0.1:18080/order?id=42"                            # IDOR
+cat target/open-iast-findings.jsonl
+```
+
+每条请求产生一条分级 finding。完整的部署与开关见
+[docs/getting-started.md](docs/getting-started.md)。
+
+## 接入真实应用
+
+1. 把 Weaver-Girl agent 与被织入的能力 jar 放进同一个 `plugins/` 目录。
+2. 把本产品的插件 jar 也放进该目录：
+
+   ```
+   plugins/
+     weaver-girl-plugin-servlet.jar        # 打开请求污点 scope、捕获参数
+     weaver-girl-plugin-jdbc.jar           # SQL 汇
+     weaver-girl-runtime-taint.jar         # JDK 字符串/容器/进程传播
+     open-iast-agent.jar                   # 本产品：规则与分级
+     open-iast-collector.jar               # 本产品：JSONL / 控制台上报
+     open-iast-triage.jar                  # 可选：研判层
+   ```
+
+3. 启动应用：
+
+   ```bash
+   java -javaagent:weaver-girl-agent.jar=plugins=/path/to/plugins,taint=true \
+        -Dweavergirl.plugin.open-iast.rulesPath=/path/to/rules.yml \
+        -jar your-app.jar
+   ```
+
+`taint=true` 是必须的：没有它，JDK 字符串/进程的污点传播不会生效。不提供规则包时，
+产品仍会对底座内置的 SQL、命令执行等汇做默认分级。
+
+## 一条 finding 长什么样
+
+```json
+{
+  "ruleId": "sql-injection",
+  "severity": "CRITICAL",
+  "sink": "sql",
+  "source": "http.parameter:q",
+  "argument": "SELECT id, name FROM users WHERE name = '1' OR '1'='1'",
+  "start": 41,
+  "end": 53,
+  "className": "com.example.openiast.demo.Database",
+  "methodName": "findUser",
+  "line": 37,
+  "entryRoute": "GET /search",
+  "clientIp": "127.0.0.1",
+  "stackTrace": "com.example.openiast.demo.Database.findUser(37)\ncom.example.openiast.demo.VulnerableServlet.service(40)",
+  "traceId": "c1de871f7a0bf529aa1e2e30347fe960",
+  "timestamp": 1796914604611
+}
+```
+
+- `source` 标明攻击者数据从哪个入口进入（`http.parameter:q`、`http.header:x`、
+  `http.cookie:sid`、`http.uri` 或产品自定义源标签）。
+- `argument` 是到达汇点的值；`start` / `end` 标出其中属于污点的**切片**，只报切片而非
+  整个值。
+- `className` / `methodName` / `line` 是**应用层**调用帧。JDK、容器与底座自身插件的帧
+  会被过滤，所以 SQL 类 finding 定位在构建 SQL 的应用方法，而不是 JDBC 插件的内部 advice。
+- `entryRoute` / `clientIp` / `stackTrace` 把 finding 直接归到一条请求与一个 API。
+
+## 文档
+
+| 主题 | 文件 |
+| --- | --- |
+| 为什么底座是 Weaver-Girl、产品层与底座如何分工 | [docs/weaver-girl-integration.md](docs/weaver-girl-integration.md) |
+| 模块图、finding 路径、传感器注册表与请求路由 | [docs/architecture.md](docs/architecture.md) |
+| 部署、运行、开关、如何读一条 finding | [docs/getting-started.md](docs/getting-started.md) |
+| 规则包格式（源、汇、净化器、传播器、标签、分级） | [docs/rules.md](docs/rules.md) |
+| 逐项切点能力审计（每个钩子落在 Weaver-Girl 的哪） + DongTai 差距分析 | [docs/capability-audit.md](docs/capability-audit.md) |
+| 污点传播引擎：分层、覆盖度、剩余缺口 | [docs/taint-engine.md](docs/taint-engine.md) |
+| 深潜：两大硬问题（区间放大、数据变形/断链） | [docs/taint-problems/](docs/taint-problems/README.md) |
+| IDOR 检测：身份-资源绑定、值追踪、独立靶场 | [docs/idor.md](docs/idor.md) |
+| 研判层：在纯污点之上的启发式/LLM 决策 | [docs/triage.md](docs/triage.md) |
+| `ai`：通用 AI 底座（LLM 客户端 + JEV 式判定引擎） | [docs/ai.md](docs/ai.md) |
+| 底座需求单（本产品对 Weaver-Girl 提出的问题与复验） | [docs/weaver-girl-requirements.md](docs/weaver-girl-requirements.md) |
+| 配套 Web 控制台：上报接口与 UI | [open-iast-console](https://github.com/open-iast/open-iast-console) |
+
+## 模块
+
+| 模块 | 职责 |
+| --- | --- |
+| `common` | 规则模型、`Finding`、YAML 规则加载、污点标签/位置模型——纯 Java |
+| `iast-api` | `OpenIAST` 门面，供其它插件调用打标/判定 |
+| `ai` | 通用 AI 底座：OpenAI 兼容 `LlmClient` + JEV 式判定引擎（信号规则、LLM 引擎、兜底流水线）。不含 IAST 知识 |
+| `idor` | IDOR 引擎：身份-资源关联（与污点正交） |
+| `store` | 污点图的引用式存储堆：检查点、引用计数、预算熔断、子图/合并/查询 |
+| `core` | `open-iast` WeaverPlugin：规则 → 拦截器，finding 分级 |
+| `agent` | 打包出的产品插件 jar（SPI + shade 的 SnakeYAML） |
+| `collector` | 第二个插件：JSONL 导出 + 控制台上报 + 路由采集（自包含） |
+| `triage` | 建立在 `ai` 之上的决策层：启发式 / LLM 研判 |
+| `modules` | 故意有漏洞的演示靶场 |
+
+## 验证与基准
+
+交付前本仓库的约定是必须**实际跑通**，而不是只编译：
+
+- `mvn -o clean install` 全绿（Java 8 字节码，JUnit 5）；`core` 的端到端测试用底座
+  `weaver-girl-testkit` 在进程内真实织入，不是模拟。
+- `./run-demo.sh` 起靶场后，一次请求复现 8 类 sink + IDOR + 跨服务传播，全部写入
+  `target/open-iast-findings.jsonl`；`/order-checked` 与 `/safe-greet` 按设计沉默。
+
+引擎本身由两个独立靶场持续验证（同组织下的单独仓库，不在本仓库内）：
+
+- `open-iast-taint-bench` —— 2812 条实测用例，覆盖度本身即测试；2026-12-10 复核为
+  2812/2812 与断言一致、**无纯传播断点**。
+- `open-iast-idor-bench` —— IDOR 的值追踪与跨请求比对靶场。
+
+## 环境要求
+
+- JDK 8+（发布字节码目标 Java 8；底座与本产品在同一批 JVM 上运行）。
+- Maven 3.6+。
+- Weaver-Girl 构件（`io.github.cc11001100:*`，当前 `1.1.0` release），来自 JitPack 或
+  在 Weaver-Girl 检出中 `./mvnw install`。
+- 运行时需要 Weaver-Girl agent 及其能力 jar——本仓库不发布它们；`run-demo.sh` 用
+  `WEAVER_VERSION`（默认 `1.1.0`）定位与产品 pom 一致的底座版本。
+
+## 许可证
+
+[MIT](LICENSE)
