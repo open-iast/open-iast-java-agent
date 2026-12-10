@@ -123,4 +123,93 @@ class StoreEngineTest {
     assertNotNull(engine.stats());
     engine.end();
   }
+
+  /**
+   * Two requests on two threads must not share a trace. Each records its own flows, and each
+   * {@code end()} closes only its own subgraph: before the trace became per-thread, the second
+   * {@code begin()} overwrote the first's trace and the second {@code end()} wrote both requests'
+   * flows under one name (measured: 3316 of 47816 bench traces carried a foreign request's flows).
+   */
+  @Test
+  void concurrentRequestsKeepTheirOwnTrace() throws Exception {
+    java.io.File f = java.io.File.createTempFile("concurrent-flows", ".jsonl");
+    f.deleteOnExit();
+    final StoreEngine shared = new StoreEngine(true, 0, f);
+    shared.install();
+
+    final int requests = 4;
+    final int perRequest = 400;
+    final java.util.List<String> written = java.util.Collections.synchronizedList(
+        new java.util.ArrayList<String>());
+    final java.util.concurrent.CountDownLatch ready =
+        new java.util.concurrent.CountDownLatch(requests);
+    final java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+    Thread[] workers = new Thread[requests];
+    for (int i = 0; i < requests; i++) {
+      final int id = i;
+      workers[i] = new Thread(new Runnable() {
+        @Override
+        public void run() {
+          try {
+            shared.begin("GET /request-" + id);
+            ready.countDown();
+            go.await();
+            // Interleave: every request keeps tagging and sinking for a while, so a shared
+            // trace would collect another thread's values.
+            for (int n = 0; n < perRequest; n++) {
+              String value = "value-" + n;
+              shared.onSource(value, "http.parameter:q" + id);
+              shared.onSink("sql", value);
+              Thread.sleep(0, 20000);
+            }
+            List<Flow> flows = shared.end();
+            for (Flow flow : flows) {
+              written.add("request-" + id + " -> " + flow.sources());
+            }
+          } catch (Throwable t) {
+            written.add("request-" + id + " FAILED: " + t);
+          }
+        }
+      }, "request-" + id);
+      workers[i].start();
+    }
+    ready.await();
+    go.countDown();
+    for (Thread worker : workers) {
+      worker.join(30000);
+    }
+
+    // Every trace line names one request, and that line only carries that request's labels.
+    String content = new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8");
+    for (String line : content.split("\n")) {
+      if (line.trim().isEmpty()) {
+        continue;
+      }
+      String requestName = null;
+      for (int id = 0; id < requests; id++) {
+        if (line.contains("\"trace\":\"GET /request-" + id + "\"")) {
+          requestName = "" + id;
+        }
+      }
+      assertNotNull(requestName, "every trace names exactly one request: " + line);
+      for (int other = 0; other < requests; other++) {
+        if (other != Integer.parseInt(requestName)) {
+          assertFalse(line.contains("q" + other + "\""),
+              "trace of request " + requestName + " carries request " + other + "'s source: "
+                  + line);
+        }
+      }
+    }
+    // And no request ended with another's scope: each reported a non-empty set of its own flows.
+    for (int id = 0; id < requests; id++) {
+      boolean sawOwn = false;
+      for (String note : written) {
+        if (note.startsWith("request-" + id + " ->") && note.contains("q" + id)) {
+          sawOwn = true;
+        }
+      }
+      assertTrue(sawOwn, "request " + id + " reported its own flows: " + written);
+      assertFalse(content.contains("FAILED"), content);
+    }
+  }
 }

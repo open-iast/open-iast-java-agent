@@ -325,6 +325,46 @@ String 整体的区间传播）时整段丢污点。属真实 IAST 漏报面，�
 
 ---
 
+## R8．`TaintBridge.capture()` 与并发写 `Scope.marks` 冲突，抛 `ConcurrentModificationException`【中，2026-12-11 实测】
+
+### 现象
+靶场 `verify.sh` 全量回放时，`async-pool-execute` 用例**每轮必现**一次 500：
+```
+java.util.ConcurrentModificationException
+    at java.util.IdentityHashMap$IdentityHashMapIterator.nextIndex(IdentityHashMap.java:756)
+    at java.util.IdentityHashMap$EntryIterator.next(IdentityHashMap.java:864)
+    at com.github.cc11001100.weavergirl.api.taint.TaintBridge.capture(TaintBridge.java:1552)
+    at com.github.cc11001100.weavergirl.api.taint.TaintBridge.wrap(TaintBridge.java:1468)
+    at java.util.concurrent.ThreadPoolExecutor.execute(ThreadPoolExecutor.java:1340)
+    at com.example.taintbench.cases.AsyncCases.lambda$register$1(AsyncCases.java:41)
+```
+`ThreadPoolExecutor.execute` 的 taint advice 在**提交线程**调 `TaintBridge.wrap(task)` → `capture()`，
+后者遍历 `scope.marks.entrySet()`。单个用例连打 240 次不重现、并发压测也不重现，只在
+**全量顺序回放**时必现一次——说明与回放序列留下的某段状态有关。
+
+### 根因（代码事实）
+`Scope.marks` 是普通 `IdentityHashMap`，没有同步；`Scope` 是 `Scope.marks` 的持有者，会被
+`capture()`/`restore()` 的 `SnapshotData` 在跨线程间搬运——`WrappedRunnable.run()` 先
+`capture()`（读本线程 scopes）再 `restore(snapshot)`（把快照**重新展开**成新的 `Scope`），
+而**提交线程在 `wrap()` 返回后仍在向自己的 `scope.marks` 续写**，worker 侧 `capture()` 又在
+遍历同一段生命周期内的表。`capture()` 只保证不修改它遍历的表，不保证别人不同时写。
+
+### 影响
+一次 `CME` 会让 `ThreadPoolExecutor.execute` 抛出、应用线程上的业务调用失败——对 IAST 是
+**观测副作用**（注入探针不该改变宿主行为），对 RASP 更不可接受。命中概率低但真实。
+
+### 期望行为 / 建议落点
+`capture()` 遍历某个 `Scope.marks` 期间，该表不能被结构性修改。最小落地二选一：
+1. 给 `Scope.marks` 换 `ConcurrentHashMap`（`IdentityHashMap` 的并发语义不可替代 identity 键，
+   需保持 identity —— 可改为包一层同步的 identity 表，或 `capture()` 在 `synchronized(scope)` 下读、写入侧同样加锁）；
+2. 或 `capture()` 先 `new IdentityHashMap<>(scope.marks)` 快照一份再迭代（`IdentityHashMap` 自带
+   拷贝构造器，一次 O(n) 复制，只在提交任务时发生，不在热路径）。
+
+> 本仓库不重复实现（污点引擎归底座）。修好后靶场 `verify.sh` 应恢复 2812/2812 零 DIFF（当前
+> 2811/2812，差的正是这一条）。
+
+---
+
 ## 附：本轮已用底座新能力落地的产品侧改造（供确认语义）
 
 | 产品能力 | 使用的底座 API | 状态 |

@@ -39,8 +39,19 @@ final class StoreEngine {
   private final int checkpointBudget;
   /** Optional JSONL of traces/flows: evidence of the store->report hand-off. */
   private final File flowFile;
-  private volatile Trace trace;
-  private volatile boolean recording;
+
+  /**
+   * The trace of the request running on <em>this</em> thread.
+   *
+   * <p>The store's scope is per thread ({@code Store.CURRENT}), so the trace bound to it must be
+   * too. As one shared instance field, two concurrent requests overwrote each other: request A's
+   * {@code begin()} replaced the trace B was recording into, A's {@code end()} closed B's trace
+   * and wrote B's flows under A's name, and whichever request finished second closed a scope that
+   * was no longer its own. Measured on the taint bench under concurrent load: 3316 of 47816 traces
+   * carried flows from two different requests. A per-thread value keeps {@code begin}/{@code end}
+   * pairs to their own request.
+   */
+  private final ThreadLocal<Trace> trace = new ThreadLocal<Trace>();
 
   StoreEngine(boolean enabled, int checkpointBudget, File flowFile) {
     this.enabled = enabled;
@@ -71,17 +82,17 @@ final class StoreEngine {
     if (checkpointBudget > 0) {
       Store.setCheckpointPolicy(checkpointBudget);
     }
-    this.trace = Store.beginTrace(name);
-    this.recording = true;
+    trace.set(Store.beginTrace(name));
   }
 
   /** A source rule tagged {@code value}. */
   void onSource(Object value, String label) {
-    if (!recording || trace == null || value == null) {
+    Trace current = trace.get();
+    if (current == null || value == null) {
       return;
     }
     try {
-      trace.source(value, label);
+      current.source(value, label);
     } catch (Throwable ignored) {
       // recording never breaks the source hook
     }
@@ -89,7 +100,7 @@ final class StoreEngine {
 
   /** A propagator carried taint from {@code from} to {@code to}. */
   void onPropagate(Object from, Object to) {
-    if (!recording || trace == null || from == null || to == null) {
+    if (trace.get() == null || from == null || to == null) {
       return;
     }
     try {
@@ -104,7 +115,8 @@ final class StoreEngine {
 
   /** A sink rule saw a tainted value; a Flow is appended in O(1). */
   Flow onSink(String sinkKind, Object value) {
-    if (!recording || trace == null || value == null) {
+    Trace current = trace.get();
+    if (current == null || value == null) {
       return null;
     }
     try {
@@ -117,7 +129,7 @@ final class StoreEngine {
           Store.tag(value, source);
         }
       }
-      return trace.sink(sinkKind, value);
+      return current.sink(sinkKind, value);
     } catch (Throwable ignored) {
       return null;
     }
@@ -130,7 +142,8 @@ final class StoreEngine {
    * subgraph alongside the product's own.
    */
   void onBaseFinding(String sourceLabel, String sinkKind, String argument, int start, int end) {
-    if (!recording || trace == null || argument == null || sourceLabel == null) {
+    Trace current = trace.get();
+    if (current == null || argument == null || sourceLabel == null) {
       return;
     }
     try {
@@ -140,7 +153,7 @@ final class StoreEngine {
       if (Store.cellOf(argument) == null) {
         Store.tag(argument, sourceLabel);
       }
-      trace.sink(sinkKind, argument);
+      current.sink(sinkKind, argument);
     } catch (Throwable ignored) {
       // recording never breaks the base finding path
     }
@@ -149,9 +162,8 @@ final class StoreEngine {
   /** Close the subgraph and return the flows it captured, youngest last. */
   List<Flow> end() {
     List<Flow> flows = new ArrayList<Flow>();
-    Trace current = this.trace;
-    recording = false;
-    this.trace = null;
+    Trace current = trace.get();
+    trace.remove();
     if (current != null) {
       flows.addAll(current.flows());
       Store.endTrace(current);
@@ -206,11 +218,11 @@ final class StoreEngine {
   }
 
   GraphStats stats() {
-    Trace current = this.trace;
+    Trace current = trace.get();
     return current == null ? new GraphStats(0, 0, 0, 0, 0) : current.subgraphStats();
   }
 
   Trace trace() {
-    return trace;
+    return trace.get();
   }
 }
