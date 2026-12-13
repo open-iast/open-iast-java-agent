@@ -85,4 +85,24 @@ class RulePackLoaderTest {
     assertEquals(0, loaded.getRules().size());
     assertEquals(Severity.HIGH, loaded.getSinks().get("sql").getSeverity());
   }
+
+  @Test
+  void aRuleIdReusedInTwoSectionsIsReported() {
+    // The same id under propagators and sanitizers collapses in the by-id map (the later section
+    // wins), which silently turns a [P0]->[R] propagator into a sanitizer that clears the mark.
+    String yaml =
+        "propagators:\n"
+            + "  - id: branch\n"
+            + "    className: com.example.Carrier\n"
+            + "    methodName: branch\n"
+            + "    positions: [P0]\n"
+            + "    targets: [R]\n"
+            + "sanitizers:\n"
+            + "  - id: branch\n"
+            + "    className: com.example.Carrier\n"
+            + "    methodName: branch\n";
+    RulePackLoader.Loaded loaded = RulePackLoader.loadFromString(yaml);
+    String joined = String.join(" | ", loaded.getWarnings());
+    assertTrue(joined.contains("duplicate rule id 'branch'"), joined);
+  }
 }

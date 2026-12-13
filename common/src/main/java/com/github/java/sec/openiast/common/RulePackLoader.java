@@ -207,6 +207,33 @@ public final class RulePackLoader {
       catalog = catalog.merge(SinkCatalog.of(fromSinkRules));
     }
 
+    // A rule id must be unique across every section. Two entries with the same id in different
+    // sections (typically a propagator also pasted under sanitizers) collapse silently in the
+    // RuleSet's by-id map: the LAST one wins, so a [P0]->[R] propagator can quietly become a
+    // sanitizer that clears the very mark it was meant to carry. Say so instead of guessing.
+    Map<String, String> firstSection = new LinkedHashMap<String, String>();
+    Map<String, String> duplicate = new LinkedHashMap<String, String>();
+    for (String section : new String[] {"sources", "sinks", "propagators", "idor", "authorizers",
+        "sanitizers"}) {
+      for (Map<String, Object> map : asList(root.get(section))) {
+        String id = str(map.get("id"), null);
+        if (id == null) {
+          continue;
+        }
+        String prior = firstSection.get(id);
+        if (prior == null) {
+          firstSection.put(id, section);
+        } else if (!prior.equals(section) && !duplicate.containsKey(id)) {
+          duplicate.put(id, prior + " vs " + section);
+        }
+      }
+    }
+    for (Map.Entry<String, String> e : duplicate.entrySet()) {
+      warnings.add(
+          "duplicate rule id '" + e.getKey() + "' in " + e.getValue()
+              + "; the later section's definition wins, so the rule may not behave as intended");
+    }
+
     return new Loaded(RuleSet.of(rules), catalog, SourceCatalog.of(sources), warnings);
   }
 
