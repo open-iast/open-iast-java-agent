@@ -123,5 +123,8 @@ al-int-clean             NO_REPORT（常量对照，仍不报）
   正确不报——值完全来自常量，靶场该用例的 `expect=REPORT` 属于口径问题。
 - 全值/切片精度：数字无切片，渲染窗口是"整段参数文本"，对 `sink` 的区间检查表现为整值命中，
   这是可接受的过近似（不会漏，只是不精确到数字内部的子串）。
+- **`arrayStore` 必须指名包**（`-Dweavergirl.taint.arrayStorePackages=com.example.app`）。
+  全应用织入会让某个库的热循环重新编译，实测在高压下以
+  `StackTraceElement.initStackTraceElements` 的原生 SIGSEGV 收场；指名包后稳定。
 - **采样**：以上所有数字都在 `adaptiveSampling: false` 下测得。默认的自适应采样在负载高时
   会把 hook 采样掉（实测从 rate 1 升到 50），断言型基准必须关闭，否则测的是采样率。
