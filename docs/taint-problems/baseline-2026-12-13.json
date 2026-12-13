@@ -60,5 +60,52 @@
   "cfx-gap-cause": "Shapes2/Scopes rule alignment in the bench: engine-side propagator mechanism verified to work in an isolated JVM on an equivalent static method + rule",
   "agent-late-sweep": "Added a delayed sweep (weaver-girl-agent, -Dweavergirl.lateSweep, default 3s) because the bench application defines Scopes/Shapes2/TaintServlet while premain is still running: eagerRetransform=false skipped them, and every rule naming those classes never fired. With the sweep, Scopes is retransformed and woven; the cfx/st2 carriers still do not report in this bench — the remaining cause is a bench-side interaction between its method-reference carriers and the woven call, not a propagation gap (Probe.identityRuled, same rule shape, reports in the same JVM).",
   "CORRECTION": "EARLIER ATTRIBUTION WAS WRONG. The cfx/st2 gaps were not a bench rule/class mismatch nor a WIP class-loading interaction: the private bench copy I measured was stale and still carried a duplicated \"sanitizers: branch\" entry (the current bench repo deliberately does NOT rule those carriers and says so in its config). A same-id entry in sanitizers overrides the propagators entry in RuleSet.byId, turning a [P0]->[R] carrier into a tag stripper. Against a fresh copy of the current bench repo, cf-branch-tainted, cfx-branch/ternary/switch/catch/finally, st2-threadLocal and id2-clone all report, and cf-branch-clean stays silent. Product-side hardening added: RulePackLoader now warns on a rule id reused across sections."
+ },
+ "final_2026_12_14": {
+  "bench": "open-iast-taint-bench @ 3349 cases (10 gzipDecompressed skipped: reproducible native crash on this host)",
+  "engine": "weaver-girl-agent 1.1.0 + open-iast plugins; -Dweavergirl.taint.derivedArithmetic=true, -Dweavergirl.taint.arrayStore=true -Dweavergirl.taint.arrayStorePackages=com.example.taintbench, adaptiveSampling=false",
+  "handwritten": {
+   "cases": 2899,
+   "gaps": [
+    "ex-acc-copy-range-clean",
+    "fin-acc-serde-item-clean",
+    "fin-acc-serde-set-clean",
+    "mx-truncate-redirect",
+    "df-truncated-redirect",
+    "al-boolean-render"
+   ],
+   "inaccuracies": [
+    "async-raw-thread-unwrapped",
+    "async-callback",
+    "serde-part-clean",
+    "df-doubleEncode-xss",
+    "df-doubleEncode-ssrf",
+    "df-tripleEncode-xss",
+    "df-tripleEncode-ssrf",
+    "df-base64Twice-xss",
+    "df-base64Twice-ssrf",
+    "df-hexEncode-xss",
+    "df-hexEncode-ssrf",
+    "df-unicodeEscape-xss",
+    "df-unicodeEscape-ssrf",
+    "al-int-clean",
+    "pr-clean-prefix-read"
+   ]
+  },
+  "state_space": {
+   "cases": 440,
+   "gaps": [
+    "cf-stage-later",
+    "cf-stage-chained",
+    "cf-threadlocal-cross"
+   ],
+   "inaccuracies": [
+    "cf-loop-exit-before"
+   ]
+  },
+  "notes": {
+   "state-space improvement": "224 gaps before this round -> 3. Root cause of the earlier 224 was a stale bench copy carrying a duplicated sanitizer id; against a fresh copy the carriers report. The 3 that remain are CompletableFuture.thenApply/supplyAsync (CompletableFuture is a bootstrap class the declarative interceptor cannot weave) and a ThreadLocal read on a worker thread (the value is not visible by Java semantics).",
+   "handwritten": "6 gaps are bench self-contradictions or documented trade-offs (serde whole-object re-mark, truncated redirect content check, boolean constant branch). 15 inaccuracies are the same categories plus same-value conflation on al-int-clean."
+  }
  }
 }
