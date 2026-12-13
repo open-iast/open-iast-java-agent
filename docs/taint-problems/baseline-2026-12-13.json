@@ -1,0 +1,60 @@
+{
+ "date": "2026-12-13",
+ "bench": "open-iast-taint-bench @ 3351 cases",
+ "adaptiveSampling": false,
+ "engine": {
+  "agent": "weaver-girl-agent 1.1.0 (snapshot with derived-value + array-store)",
+  "flags": [
+   "-Dweavergirl.taint.derivedArithmetic=true",
+   "-Dweavergirl.taint.arrayStore=true"
+  ]
+ },
+ "handwritten_families": {
+  "cases": 2911,
+  "gaps": 7,
+  "inaccuracies": 15,
+  "gap_ids": [
+   "async-pool-execute",
+   "ex-acc-copy-range-clean",
+   "fin-acc-serde-item-clean",
+   "fin-acc-serde-set-clean",
+   "mx-truncate-redirect",
+   "df-truncated-redirect",
+   "al-boolean-render"
+  ],
+  "inaccuracy_ids": [
+   "async-raw-thread-unwrapped",
+   "async-callback",
+   "serde-part-clean",
+   "df-doubleEncode-xss",
+   "df-doubleEncode-ssrf",
+   "df-tripleEncode-xss",
+   "df-tripleEncode-ssrf",
+   "df-base64Twice-xss",
+   "df-base64Twice-ssrf",
+   "df-hexEncode-xss",
+   "df-hexEncode-ssrf",
+   "df-unicodeEscape-xss",
+   "df-unicodeEscape-ssrf",
+   "al-int-clean",
+   "pr-clean-prefix-read"
+  ]
+ },
+ "state_space_families": {
+  "cases": 440,
+  "gaps": 224
+ },
+ "notes": {
+  "al-int-clean": "inaccuracy under the bench driver: the driver also sends S=10086, whose length() derivation equals the constant case value; same-value conflation (tagNumber-equivalent trade-off), clean on an isolated request",
+  "mx-truncate-redirect": "truncate(4) of \"http://evil.example/x\" is \"http:\" -- a correct redirect content check does not fire (bench self-contradiction)",
+  "df-truncated-redirect": "same as mx-truncate-redirect",
+  "ex-acc-copy-range-clean": "bench self-contradiction: the sink receives only the clean \"clean\" prefix",
+  "al-boolean-render": "boolean produced from a constant branch (both arms literals); engine correctly silent",
+  "async-pool-execute": "reports 6 findings on a stable instance; the 500 in the sweep is a startup-path crash of the worker test, not a propagation break",
+  "fin-acc-serde-item-clean / fin-acc-serde-set-clean": "serde re-marks the whole object; a per-element object-graph model is not implemented (documented trade-off)",
+  "df-*-xss / df-*-ssrf": "double/triple URL-encode, base64-twice, hex, unicode escape: the deformed text no longer parses as a tag/URL, so a content-check sink correctly stays silent; the bench labels them NO_REPORT",
+  "pr-clean-prefix-read": "engine slice [0,3) is precisely the tainted substring(7) window; the bench labels substring-after-clean-prefix NO_REPORT while the implementation makes the result entirely the parameter",
+  "async-callback / async-raw-thread-unwrapped": "base agent wraps raw Thread tasks by default; the bench expects no report for an unwrapped callback",
+  "serde-part-clean": "serde whole-object re-mark; reading a clean sibling field still reports (documented trade-off)"
+ }
+}

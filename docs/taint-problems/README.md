@@ -22,6 +22,7 @@ docs/taint-problems/
   05-graph-storage-gc.md       图式存储 + 引用计数 GC（弱索引/引用计数/检查点/分代/预算熔断）
   06-store-extensions.md       查询/子图/合并 + 性能护栏（断言式基准）
   07-execution-subgraph.md     执行子图：一次接口执行摘成一张图（Trace + Flow）
+  10-derived-values.md          原始值压成比特后的传播（数字/字符/数组槽/reader 往返）
   (后续：04-xxx.md 每解决一个子问题新增一篇)
 ```
 

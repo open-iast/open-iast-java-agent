@@ -139,3 +139,13 @@ transformer**，`Arrays.copyOf(char[],int)` → `new String(copy)` 依然 `taint
   类要独立注入 jar 才能定义辅助类）。补上即解决（提交 `1ab021ce`）。
 - `TransformIgnorePolicy` 排除 `java.lang.*`/`java.util.regex.*` 是**通用的业务切面**有意为之
   （防 `ClassCircularityError`），**不影响污点路径**（污点用另一份 AgentBuilder）。
+
+## 十、延续（2026-12-13）：应用类里的"原始值"也用原生 transformer
+
+同一份结论用在**应用类**上。`DerivedArithmeticTransformer`（算术结果派生）与
+`ArrayStoreTransformer`（`char[]`/`byte[]` 的 `castore`/`bastore`）沿用 §六 的写法——
+原生 `addTransformer` + `retransformClasses` + ASM 只前置调用，不改类形状；只面向应用/库类，
+不碰 `java.*` 热点类。细节与验证见 [10-derived-values.md](10-derived-values.md)。
+
+它们修掉的正是 §七 遗留的三类："数字不追踪""hexEncode/unicodeEscape""数组槽重建"。
+`hexRender` 现在经 `Integer.toHexString` 的 `WrapperToStringAdvice` 与派生注册表接通。

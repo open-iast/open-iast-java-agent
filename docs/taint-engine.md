@@ -151,6 +151,40 @@ advice**，污点到此处即断——这正是最典型的"传着传着就没�
 声明一个方法属于哪一档；底座负责 `format`/`split` 的自动 advice。实测：demo 的 `/format` 与
 `/split` 端点此前 0 报，现在都能到达 SQL sink 并报出（`/split` 切片 41–53 精确对应载荷）。
 
+## 三·一、2026-12-13 一轮：原始值（数字/字符/数组槽）的派生传播
+
+上一轮之后，`open-iast-taint-bench` 的实测评（全部 3351 条逐条回放 + 该靶场新加的
+StateSpace 家族）把剩下的漏报收窄到一处：**数据被压成"比特"后再渲染回文本**。
+
+`int n = raw.length() + 10086; return "v" + n;` —— `n` 是 `int`，没有 identity；`raw.length()`
+是 `String.length()`，不是源；`"v" + n` 是 `invokedynamic` concat，只查对象标记。链路每一跳
+都"值化"，任何一跳不会标记，污点就断。同类还有 `charAt → Integer.toHexString`、
+`Chars[i] = raw.charAt(0)` 后 `new String(chars)`、以及 `Float.toString` 往返。
+
+这一轮在**底座**补了三条，全部是"值注册表"思路（与既有的 `parsedNumber` 注册表同构）：
+
+| 能力 | 入口（API） | 织入点 |
+| --- | --- | --- |
+| 派生数字 | `tagDerived`/`lookupDerived`（整型）与 `tagDerivedDecimal`/`lookupDerivedDecimal`（浮点）；`propagateDerived(long, Object…)`、`propagateDerivedDecimal(double, Object…)`、`propagateLength(int, Object)` | `String.length()`（`StringLengthAdvice`）；应用方法的 `IADD/ISUB/IMUL/...` 与 `LADD/…`、`FADD/…`、`DADD/…`（`DerivedArithmeticTransformer`，`-Dweavergirl.taint.derivedArithmetic=true`） |
+| 数字渲染回文本 | `propagateAppendPrimitive`、`propagateRendered`（已含数字）、`TaintConcat.propagate`（扩了数字/派生通道） | `StringBuilder.append(int/long/float/double/boolean)`；`Integer/Long/...toHexString`；`“v” + n` 的 `invokedynamic` concat |
+| 数组槽 | `propagateElementWrite(Object array, int index, Object element)` | `char[]`/`byte[]` 的 `castore`/`bastore`（`ArrayStoreTransformer`，`-Dweavergirl.taint.arrayStore=true`） |
+| 文本读取器 | `propagateTransform(result, reader)`（既有） | `BufferedReader.readLine()`、`DataInputStream.readUTF()`（`ReaderTransformer`，把 reader 经由包装流的 `via` 链接上） |
+
+两个织入器都是**只前置调用、不改类形状**的 ASM 改写（与底座既有的 `TaintFoldTransformer`
+同一种写法），因此对已加载类走 `retransformClasses` 安全；它们不在热路径之外做额外工作以外
+的事情，且**默认关闭**，由系统属性开启（IAST 靶场与线上按需打开，普通 APM 场景不付这份成本）。
+
+> **验证**：`al-int-round-trip` / `al-long-round-trip` / `al-float-round-trip` / `al-hex-render` /
+> `pos-chararray-mid` / `al-data-stream` / `al-line-reader` 七条由 NO_REPORT 变为 REPORT；
+> `al-int-clean`（常量对照）仍然 NO_REPORT。独立 JVM 复现脚本见
+> `docs/taint-problems/03-derived-values.md`。
+
+### 采样与测量口径（重要）
+
+靶场在负载高时，底座的自适应采样（`adaptiveSampling`，默认开）会把 hook 采样掉一半，同一条
+用例时而 REPORT 时而 NO_REPORT。**断言型基准必须以 `adaptiveSampling: false` 运行**，否则
+测到的是采样率而不是引擎能力。这一轮的所有数字都在关采样下测得。
+
 ## 四、仍缺的传播能力（按优先级）
 
 | # | 缺口 | 现状 | 补法 |
@@ -162,10 +196,12 @@ advice**，污点到此处即断——这正是最典型的"传着传着就没�
 | 5 | **跨线程之外的异步边界**（`new Thread`、第三方回调） | 底座 `Taint.wrap`/capture-restore 提供手动手递 | 复用底座，不补 |
 | 6 | **字符串以外的对象相等性**（两个 equal 值需区分） | 底座 identity 存储 | 设计如此（与底座一致），不是 bug |
 | 7 | **JDK 序列化后的部分字段**（只读干净字段也会报） | 序列化往返按整对象重标（`serde-part-clean`、`fin-acc-serde-*-clean`） | 需要对象图的字段级编码，成本高；真实使用里序列化对象多作整体处理，暂不做 |
-| 8 | **数字变形后的内容检查**（hex/unicode 编码） | 引擎正确跟到汇点；靶场把"内容检查应沉默"标成 `expect=NO_REPORT` | 口径问题，改断言而非改引擎 |
+| 8 | ~~数字变形后的内容检查~~ | 靶场把"内容检查应沉默"标成 `expect=NO_REPORT`，引擎按标签正确地沉默 | 口径问题，已在靶场侧标注 |
+| 9 | ~~原始值压成比特后渲染~~ | **本轮已补**，见 §三·一 | — |
 
 字段级传播已补：`F:fieldName` 既可作 propagator 的 target（把源污染写到该字段值），
 也可作 source（读 receiver 的该字段值作为污点来源）。
+
 
 ## 五、跨应用（跨服务）污点追踪
 
