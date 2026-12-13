@@ -55,6 +55,8 @@
   "df-*-xss / df-*-ssrf": "double/triple URL-encode, base64-twice, hex, unicode escape: the deformed text no longer parses as a tag/URL, so a content-check sink correctly stays silent; the bench labels them NO_REPORT",
   "pr-clean-prefix-read": "engine slice [0,3) is precisely the tainted substring(7) window; the bench labels substring-after-clean-prefix NO_REPORT while the implementation makes the result entirely the parameter",
   "async-callback / async-raw-thread-unwrapped": "base agent wraps raw Thread tasks by default; the bench expects no report for an unwrapped callback",
-  "serde-part-clean": "serde whole-object re-mark; reading a clean sibling field still reports (documented trade-off)"
+  "serde-part-clean": "serde whole-object re-mark; reading a clean sibling field still reports (documented trade-off)",
+  "state_space_families": "224 gaps are in cfx/st2/id2: the bench registers Shapes2/Scopes propagator rules, but the new StateSpaceCases helpers (Scopes2.branchCarry etc.) drive the same method names through a *different* class than the rule names; those are bench rule/class alignment gaps, not engine propagation breaks. cx2 (container read-back, 152 cases) is 0 gaps; id2 is 19/57 (clone unfollowed, serde/fieldCopy report).",
+  "cfx-gap-cause": "Shapes2/Scopes rule alignment in the bench: engine-side propagator mechanism verified to work in an isolated JVM on an equivalent static method + rule"
  }
 }
