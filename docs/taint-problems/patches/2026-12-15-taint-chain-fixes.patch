@@ -1,0 +1,1650 @@
+diff --git a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java
+index 71ef4377..fef100ab 100644
+--- a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java
++++ b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java
+@@ -604,20 +604,49 @@ public final class TaintBridge {
+     if (stack.isEmpty()) {
+       return false;
+     }
+-    // Fast path for the common shape: one request scope. The enhanced-for iterator would allocate
+-    // one object on every taint check; peekFirst does not. Nested scopes (a servlet filter opening
+-    // one inside another) fall through to the full walk.
+     if (stack.size() == 1) {
+       Scope only = stack.peekFirst();
+       return only != null
+           && (hasRange(only.marks.get(value))
+               || hasRange(only.interned.get(value))
+-              || hasRange(only.vias.get(value)));
++              || hasTaintedVia(only.vias.get(value)));
+     }
+     for (Scope scope : stack) {
+       if (hasRange(scope.marks.get(value))
+           || hasRange(scope.interned.get(value))
+-          || hasRange(scope.vias.get(value))) {
++          || hasTaintedVia(scope.vias.get(value))) {
++        return true;
++      }
++    }
++    return false;
++  }
++
++  /**
++   * A {@code vias} entry is a live link: any carrier that is still reachable keeps the value
++   * tainted, because the flow reaches it and the originating facade (the request) owns it. When
++   * the carrier resolves to a real source that is the precise answer; when it does not (a JDK
++   * class whose constructor could not be woven, so the carrier itself carries no interval) the
++   * link is still the value's only evidence, and dropping it would silently end an attacker flow.
++   * A source-less link whose carrier is already collected is the one case that answers nothing.
++   */
++  private static boolean hasTaintedVia(ArrayList<Range> links) {
++    if (links == null || links.isEmpty()) {
++      return false;
++    }
++    for (int i = 0; i < links.size(); i++) {
++      Range link = links.get(i);
++      if (link.source != null && !link.source.isEmpty()) {
++        return true;
++      }
++      if (link.via == null) {
++        continue;
++      }
++      ArrayList<Range> inner = lookup(link.via);
++      if (inner == null) {
++        // The carrier is gone; the link has nothing left to resolve.
++        continue;
++      }
++      if (!inner.isEmpty()) {
+         return true;
+       }
+     }
+@@ -789,6 +818,39 @@ public final class TaintBridge {
+     return resolveVia(merged);
+   }
+ 
++  /**
++   * The carriers {@code value} was linked to via {@link #setVia}, unresolved. Unlike {@link
++   * #lookup}, this does not project the carrier's marks, so a caller can still see the intermediary
++   * and record a further link on it (the write half of a buffered stream chain needs the sink, not
++   * the sink's current marks). Returns {@code null} when {@code value} is not linked.
++   */
++  public static ArrayList<Object> linkedCarriers(Object value) {
++    if (value == null) {
++      return null;
++    }
++    ArrayDeque<Scope> stack = STACK.get();
++    if (stack.isEmpty()) {
++      return null;
++    }
++    ArrayList<Object> out = null;
++    for (Scope scope : stack) {
++      ArrayList<Range> linked = scope.vias.get(value);
++      if (linked == null || linked.isEmpty()) {
++        continue;
++      }
++      if (out == null) {
++        out = new ArrayList<Object>(linked.size());
++      }
++      for (int i = 0; i < linked.size(); i++) {
++        Object carrier = linked.get(i).via;
++        if (carrier != null && !out.contains(carrier)) {
++          out.add(carrier);
++        }
++      }
++    }
++    return out;
++  }
++
+   /**
+    * A slice recorded {@code via} an intermediary is answered from the intermediary's current
+    * marks, projected onto the slice's own interval. When the intermediary can no longer be read
+@@ -818,6 +880,11 @@ public final class TaintBridge {
+       }
+       ArrayList<Range> inner = lookup(range.via);
+       if (inner == null || inner.isEmpty()) {
++        // The carrier is gone (or it never carried an interval of its own, because the JDK class
++        // its constructor ran in could not be woven). The link is still proof the value is
++        // attacker-reachable, so the slice is kept at its own width; a real source is preserved
++        // when the link had one, and an unlabelled link stays unlabelled rather than dropped —
++        // dropping it would silently end the flow a facade already recorded.
+         out.add(new Range(range.start, range.end, range.source));
+         continue;
+       }
+@@ -825,20 +892,31 @@ public final class TaintBridge {
+       int span = range.end - range.start;
+       for (int j = 0; j < inner.size(); j++) {
+         Range child = inner.get(j);
+-        if (child.end > child.start) {
+-          // A sliced intermediary: project its window onto the link's own interval.
++        if (child.source == null || child.source.isEmpty()) {
++          // A child that is itself an unresolved link carries no origin of its own. Its marks were
++          // projected already by the recursive lookup above, so a source-less child means the
++          // carrier chain ended without an author. Skipping it keeps the empty marker out of the
++          // answer and leaves only real sources.
++          continue;
++        }
++        if (span == 0) {
++          // The link is a whole-object re-export (a serialized stream, a buffer): the derived
++          // value is the carrier's whole content, so it inherits the carrier's sources as a
++          // whole-object mark regardless of how the carrier recorded them. This is the shape
++          // ObjectInputStream -> bytes -> ObjectOutputStream -> value takes; projecting a sliced
++          // carrier onto a zero-length link would compute [0,0) and drop the source.
++          out.add(new Range(offset, offset, child.source));
++        } else if (child.end > child.start) {
++          // A sliced intermediary with a positive link: project its window onto the link's own
++          // interval.
+           int start = offset + Math.max(0, child.start);
+           int end = offset + Math.max(child.start, Math.min(child.end, span));
+           if (start < end) {
+             out.add(new Range(start, end, child.source));
+           }
+-        } else if (span > 0) {
++        } else {
+           // A whole-object mark on the intermediary covers the whole linked window.
+           out.add(new Range(offset, offset + span, child.source));
+-        } else {
+-          // Both sides are whole-object (a byte[] buffer linked to a byte[] result): the derived
+-          // value is tainted as a whole object, which is what a zero-length range means.
+-          out.add(new Range(offset, offset, child.source));
+         }
+       }
+     }
+diff --git a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintConcat.java b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintConcat.java
+index dd7054c6..c20ce801 100644
+--- a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintConcat.java
++++ b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintConcat.java
+@@ -190,4 +190,27 @@ public final class TaintConcat {
+     }
+     return false;
+   }
++
++  /**
++   * Runtime half of the {@code System.arraycopy} call-site rewrite: a {@code char[]}/{@code byte[]}
++   * copied into a fresh array keeps the source window's slices, rebased onto the destination.
++   *
++   * <p>Called from rewritten application bytecode, so it is bootstrap-safe and never throws.
++   * Destinations that are not a {@code char[]}/{@code byte[]} (an {@code Object[]} of arbitrary
++   * beans) are left unmarked: an element's own identity is what a later read resolves, not the
++   * array's slices.
++   *
++   * @param dest the array the copy wrote into
++   * @param source the array the bytes/chars came from
++   * @param from first copied index of the source
++   * @param to one past the last copied source index
++   * @since 1.1.0
++   */
++  public static void propagateArrayCopyCall(Object dest, Object source, int from, int to) {
++    try {
++      TaintPropagation.propagateArrayCopy(dest, source, from, to);
++    } catch (Throwable ignored) {
++      // a rewritten call site must never change what the application observed
++    }
++  }
+ }
+diff --git a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintPropagation.java b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintPropagation.java
+index 062eadeb..3acb525d 100644
+--- a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintPropagation.java
++++ b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintPropagation.java
+@@ -161,6 +161,53 @@ public final class TaintPropagation {
+     TaintBridge.setRanges(dest, out);
+   }
+ 
++  /**
++   * {@code Character.toChars(int)}: a code point read out of attacker text renders back into the
++   * characters it encodes. The code point is a primitive with no identity, so its origin is the
++   * request's number registry (filled by {@code charAt}, {@code codePoints()}, and
++   * {@code getBytes}); the new array whole-inherits that registration.
++   *
++   * @param result the character array the code point rendered to
++   * @param code the code point
++   * @since 1.1.0
++   */
++  public static void propagateNumberToCharArray(char[] result, int code) {
++    if (result == null || result.length == 0) {
++      return;
++    }
++    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
++    addSources(out, TaintBridge.lookupNumber(code), result.length);
++    if (out.isEmpty()) {
++      addSources(out, TaintBridge.lookupDerived((long) code), result.length);
++    }
++    if (!out.isEmpty()) {
++      TaintBridge.setRanges(result, out);
++    }
++  }
++
++  /**
++   * Registers every character code of a tainted receiver in the request's number registry, so the
++   * per-character rebuild path ({@code codePoints().forEach(cp -> Character.toChars(cp))}) finds an
++   * origin for each code point it renders back. Bounded by the receiver length: registrations are
++   * keyed by value, so an unbounded walk would grow the registry with every long string.
++   *
++   * @param source the string whose character codes are registered
++   * @since 1.1.0
++   */
++  public static void propagateCharacterCodes(Object source) {
++    if (!(source instanceof CharSequence)) {
++      return;
++    }
++    CharSequence text = (CharSequence) source;
++    List<String> labels = TaintBridge.sources(source);
++    if (labels.isEmpty() || text.length() > 4096) {
++      return;
++    }
++    for (int i = 0; i < text.length(); i++) {
++      TaintBridge.tagNumber(text.charAt(i), labels);
++    }
++  }
++
+   /**
+    * {@code String.getChars(int, int, char[], int)}: the copied window lands at {@code destOffset}
+    * in a caller-owned array. Marks that already covered the written window are dropped (the new
+@@ -1252,6 +1299,285 @@ public final class TaintPropagation {
+     TaintBridge.setVia(stream, wrapped);
+   }
+ 
++  /**
++   * {@code ByteBuffer}/{@code CharBuffer} produced by encoding or decoding attacker data: the
++   * buffer's content is the bytes/chars of the value the codec consumed, and later reads
++   * ({@code buffer.get(bytes)} / {@code CharBuffer.toString()}) hand that content on. The link is
++   * recorded on the buffer itself rather than as an interval, because the codec decides how many
++   * bytes/chars a character became.
++   *
++   * @param buffer the encoded/decoded buffer
++   * @param source the value the codec consumed
++   * @since 1.1.0
++   */
++  public static void propagateBufferOf(Object buffer, Object source) {
++    if (buffer == null || source == null || buffer == source) {
++      return;
++    }
++    TaintBridge.setVia(buffer, source);
++  }
++
++  /**
++   * A codec object ({@code CharsetEncoder}/{@code CharsetDecoder}) was handed attacker data: the
++   * buffer it answers with will carry it, but the buffer is created inside the codec, so the link
++   * has to travel through the codec first. {@code encode(CharBuffer)} / {@code decode(ByteBuffer)}
++   * resolve their argument's marks and copy them onto the result.
++   *
++   * @param codec the encoder/decoder that consumed the value
++   * @param source the value it consumed
++   * @since 1.1.0
++   */
++  public static void propagateCodecState(Object codec, Object source) {
++    if (codec == null || source == null || codec == source) {
++      return;
++    }
++    TaintBridge.setVia(codec, source);
++  }
++
++  /**
++   * A serialized object or {@code String} was read back: the bytes were attacker data, and the
++   * deserializer rebuilt the value from them. A whole-value mark is the only correct answer (the
++   * object graph's field offsets do not exist in the stream), so the fresh value inherits every
++   * source the stream carried.
++   *
++   * @param result the object the deserializer produced
++   * @param source the stream it read through
++   * @since 1.1.0
++   */
++  public static void propagateDeserialized(Object result, Object source) {
++    if (result == null || source == null || result == source) {
++      return;
++    }
++    // A stream is a carrier the codec chain re-exports; resolve its marks whole.
++    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
++    copyWhole(out, source, 0);
++    if (!out.isEmpty()) {
++      TaintBridge.setRanges(result, out);
++      return;
++    }
++    // A stream that was only linked (via a byte[] buffer) has no slices of its own; keep the link
++    // so a later read of the result still resolves through the carrier.
++    TaintBridge.setVia(result, source);
++  }
++
++  /**
++   * {@code ObjectOutputStream.writeObject(value)}: the stream now holds the value's data, so a
++   * later read of the same stream (a round trip, or a {@code ByteArrayOutputStream} the bytes were
++   * taken from) must be able to resolve the marks. The stream is linked to the value, which
++   * {@link #propagateDeserialized} and {@link #propagateWritten} resolve.
++   *
++   * @param stream the object stream that received the value
++   * @param value the serialized value
++   * @since 1.1.0
++   */
++  public static void propagateSerialized(Object stream, Object value) {
++    if (stream == null || value == null || stream == value) {
++      return;
++    }
++    // The stream's own marks are the value's sources, copied whole: every later byte taken from
++    // the stream (or from the sink it writes through) then answers with a real source label, not
++    // just an identity link. The serialized bytes are not kept in the stream — they are written
++    // through to the sink it was built on — so a whole-object mark on the stream is the link the
++    // read-back and the sink's toByteArray both resolve through.
++    // Snapshot the construction carrier *before* setVia(stream, value): setVia keeps only the
++    // last writer's carrier, so a later call would drop the sink link we need here.
++    ArrayList<Object> carriers = TaintBridge.linkedCarriers(stream);
++    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
++    copyWhole(out, value, 0);
++    if (!out.isEmpty()) {
++      TaintBridge.addRanges(stream, out);
++    }
++    TaintBridge.setVia(stream, value);
++    // The sink (a ByteArrayOutputStream, a file, a socket) receives the bytes; a caller that takes
++    // them from the sink and reads them back never touches the ObjectOutputStream again, so the
++    // sink carries the source too. It is found through the stream's construction link.
++    if (carriers != null) {
++      for (int i = 0; i < carriers.size(); i++) {
++        Object carrier = carriers.get(i);
++        if (carrier != value) {
++          ArrayList<TaintBridge.Range> sinkOut = new ArrayList<TaintBridge.Range>();
++          copyWhole(sinkOut, value, 0);
++          if (!sinkOut.isEmpty()) {
++            TaintBridge.addRanges(carrier, sinkOut);
++          }
++        }
++      }
++    }
++  }
++
++  /**
++   * A reader was constructed over attacker data (a {@code StringReader}, an
++   * {@code InputStreamReader} over a linked stream): a later {@code read()} yields the same text.
++   * The reader re-exports the source, exactly as a filter stream re-exports its wrapped stream.
++   *
++   * @param reader the reader
++   * @param source the value its constructor received
++   * @since 1.1.0
++   */
++  public static void propagateReaderOf(Object reader, Object source) {
++    if (reader == null || source == null || reader == source) {
++      return;
++    }
++    TaintBridge.setVia(reader, source);
++  }
++
++  /**
++   * A writer was constructed over a carrier (a {@code StringWriter}, an
++   * {@code OutputStreamWriter} over a linked stream): text written through it lands in that
++   * carrier. The writer remembers the carrier, and {@code write(...)} stamps the carrier's slices.
++   *
++   * @param writer the writer
++   * @param carrier the sink it writes into
++   * @since 1.1.0
++   */
++  public static void propagateWriterOf(Object writer, Object carrier) {
++    if (writer == null || carrier == null || writer == carrier) {
++      return;
++    }
++    TaintBridge.setVia(writer, carrier);
++  }
++
++  /**
++   * {@code Reader.read()} / {@code BufferedReader.readLine(...)} returning into a caller-owned
++   * buffer, or a fresh {@code String}: the text read is the reader's content, so the result
++   * inherits what the reader re-exports. Whole-value is the honest projection: the reader owns the
++   * decode and no character window of the result maps onto a window of its source.
++   *
++   * @param result the read value (a {@code char[]} or a {@code String})
++   * @param source the reader that produced it
++   * @since 1.1.0
++   */
++  public static void propagateReaderRead(Object result, Object source) {
++    if (result == null || source == null || result == source) {
++      return;
++    }
++    if (result instanceof String) {
++      propagateTransform((String) result, source);
++      return;
++    }
++    if (result instanceof char[]) {
++      char[] chars = (char[]) result;
++      ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
++      copyWhole(out, source, chars.length);
++      if (!out.isEmpty()) {
++        TaintBridge.addRanges(result, out);
++      }
++    }
++  }
++
++  /**
++   * The source a {@code java.util.Scanner} was built over: {@code new Scanner(String)} keeps the
++   * string in its private {@code source} field, and a token it reads is a substring of that source.
++   * Resolved by reflection because the JDK class's constructor cannot be woven.
++   *
++   * @param scanner a Scanner
++   * @return the Readable/CharSequence it reads from, or {@code null}
++   * @since 1.1.0
++   */
++  public static Object sourceBehindScanner(Object scanner) {
++    if (scanner == null || !"java.util.Scanner".equals(scanner.getClass().getName())) {
++      return null;
++    }
++    try {
++      java.lang.reflect.Field source = java.util.Scanner.class.getDeclaredField("source");
++      source.setAccessible(true);
++      return source.get(scanner);
++    } catch (Throwable unavailable) {
++      return null;
++    }
++  }
++
++  /**
++   * The text behind a {@code StringReader}, read through its private {@code str} field. A JDK
++   * class's constructor cannot be woven by the agent, so the reader itself carries no mark even
++   * when the string it was built over does; a parser boundary that only sees the reader resolves
++   * the text this way. Any other reader (or a failure to read the field) answers {@code null}.
++   *
++   * @param reader the reader a parser was handed
++   * @return the String it reads from, or {@code null} when it is not a StringReader
++   * @since 1.1.0
++   */
++  public static Object textBehindReader(Object reader) {
++    if (reader == null || !"java.io.StringReader".equals(reader.getClass().getName())) {
++      return null;
++    }
++    try {
++      java.lang.reflect.Field str = java.io.StringReader.class.getDeclaredField("str");
++      str.setAccessible(true);
++      return str.get(reader);
++    } catch (Throwable unavailable) {
++      return null;
++    }
++  }
++
++  /**
++   * A value read out of a container that was filled from attacker data (a {@code Properties}
++   * table): the concrete read result inherits the container's sources whole. A {@code String}
++   * gets an interval mark; any other object gets an object-level link, so a later read through it
++   * still resolves.
++   *
++   * @param result the value read out
++   * @param container the table/container it came from
++   * @since 1.1.0
++   */
++  public static void propagateSourceOf(Object result, Object container) {
++    if (result == null || container == null || result == container) {
++      return;
++    }
++    if (result instanceof CharSequence) {
++      ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
++      copyWhole(out, container, ((CharSequence) result).length());
++      if (!out.isEmpty()) {
++        TaintBridge.setRanges(result, out);
++      }
++      return;
++    }
++    TaintBridge.setVia(result, container);
++  }
++
++  /**
++   * {@code Writer.write(value)}: the text was appended to the writer's carrier, so the carrier's
++   * marks grow by the value's slices. The carrier is whatever {@link #propagateWriterOf} recorded
++   * (a {@code StringWriter}'s body, a {@code ByteArrayOutputStream} behind an
++   * {@code OutputStreamWriter}).
++   *
++   * @param writer the writer that received the text
++   * @param value the text
++   * @since 1.1.0
++   */
++  public static void propagateWriterWrite(Object writer, Object value) {
++    if (writer == null || value == null || (value instanceof CharSequence
++        && ((CharSequence) value).length() == 0)) {
++      return;
++    }
++    ArrayList<Object> carriers = TaintBridge.linkedCarriers(writer);
++    Object carrier = carriers == null || carriers.isEmpty() ? null : carriers.get(0);
++    if (carrier == null) {
++      // The writer is not linked to anything: it may itself be the carrier (a StringWriter).
++      TaintBridge.setVia(writer, value);
++      return;
++    }
++    propagateWrittenTo(carrier, value);
++  }
++
++  /**
++   * The write half of a buffered carrier: it receives the value's marks as object-level slices so a
++   * later read from it ({@code toString}, {@code toByteArray}, a deserializer) resolves them.
++   *
++   * @param carrier the carrier that received the text/bytes
++   * @param value the value written
++   * @since 1.1.0
++   */
++  private static void propagateWrittenTo(Object carrier, Object value) {
++    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
++    copyWhole(out, value, 0);
++    if (out.isEmpty()) {
++      TaintBridge.setVia(carrier, value);
++      return;
++    }
++    TaintBridge.addRanges(carrier, out);
++  }
++
+   /**
+    * {@code String.format} result of {@code String.format(String, Object[])}, for the varargs call
+    * sites whose arguments arrive as a single array.
+diff --git a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintAdvice.java b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintAdvice.java
+index 97f33625..e334bc68 100644
+--- a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintAdvice.java
++++ b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintAdvice.java
+@@ -170,6 +170,42 @@ public final class TaintAdvice {
+     }
+   }
+ 
++  /**
++   * {@code Character.toChars(int)}: the code point came from attacker text (registered by
++   * {@code charAt}/{@code codePoints}), and the characters it renders are that text again. The
++   * array whole-inherits the code point's registration, so the per-character rebuild
++   * ({@code codePoints().forEach(cp -> append(Character.toChars(cp)))}), the hex/unicode encoders,
++   * and a later {@code new String(chars)} all keep the flow.
++   */
++  public static class CharacterToCharsAdvice {
++    @Advice.OnMethodEnter
++    public static boolean enter() {
++      return TaintBridge.tryEnter();
++    }
++
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.Argument(0) int codePoint,
++        @Advice.Return char[] result,
++        @Advice.Enter boolean active) {
++      if (thrown != null) {
++        TaintBridge.release(active);
++        return;
++      }
++      if (!active) {
++        return;
++      }
++      try {
++        if (result != null) {
++          TaintPropagation.propagateNumberToCharArray(result, codePoint);
++        }
++      } finally {
++        TaintBridge.leave();
++      }
++    }
++  }
++
+   /** {@code StringBuilder/StringBuffer.append(char)}: stamp the one-char window from the registry. */
+   public static class StringBuilderAppendCharAdvice {
+     @Advice.OnMethodEnter
+@@ -1977,6 +2013,155 @@ public final class TaintAdvice {
+     }
+   }
+ 
++  /**
++   * {@code OutputStream.write(byte[])} / {@code write(byte[], int, int)} on a buffered or filter
++   * stream: the bytes are attacker data when the array (or the stream it was copied from) is,
++   * and the wrapped stream the bytes land in must carry the origin so a later read resolves it.
++   */
++  public static class StreamWriteAdvice {
++    @Advice.OnMethodEnter
++    public static boolean enter() {
++      return TaintBridge.tryEnter();
++    }
++
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.This Object self,
++        @Advice.AllArguments Object[] args,
++        @Advice.Enter boolean active) {
++      if (thrown != null) {
++        TaintBridge.release(active);
++        return;
++      }
++      if (!active) {
++        return;
++      }
++      try {
++        if (self == null || args == null || args.length == 0) {
++          return;
++        }
++        for (Object argument : args) {
++          if (argument instanceof byte[]) {
++            TaintPropagation.propagateWritten(self, argument);
++            return;
++          }
++        }
++      } finally {
++        TaintBridge.leave();
++      }
++    }
++  }
++
++  /**
++   * {@code InputStream.read(byte[])}: the single-argument form fills the whole array and returns the
++   * count, so the copied window is {@code [0, count)}. Same shape as
++   * {@link StreamReadAdvice}, kept separate because its argument layout differs.
++   */
++  public static class StreamReadArrayAdvice {
++    @Advice.OnMethodEnter
++    public static boolean enter() {
++      return TaintBridge.tryEnter();
++    }
++
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.This Object self,
++        @Advice.Argument(0) byte[] buffer,
++        @Advice.Return int count,
++        @Advice.Enter boolean active) {
++      if (thrown != null) {
++        TaintBridge.release(active);
++        return;
++      }
++      if (!active) {
++        return;
++      }
++      try {
++        if (buffer == null || count <= 0) {
++          return;
++        }
++        TaintPropagation.propagateArrayCopy(buffer, self, 0, count);
++      } finally {
++        TaintBridge.leave();
++      }
++    }
++  }
++
++  /**
++   * {@code java.util.Scanner.next/nextLine/nextInt/null} (and friends): the token is a substring of
++   * the source the scanner was built over. The source is read through the scanner's private field
++   * (the JDK constructor cannot be woven), and the token inherits its marks whole.
++   */
++  public static class ScannerReadAdvice {
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.This Object self,
++        @Advice.Return Object result) {
++      if (thrown != null || self == null || result == null) {
++        return;
++      }
++      try {
++        Object source = TaintPropagation.sourceBehindScanner(self);
++        if (source != null) {
++          TaintPropagation.propagateSourceOf(result, source);
++        }
++      } catch (Throwable ignored) {
++        // a rewritten call site must never change what the application observed
++      }
++    }
++  }
++
++  /**
++   * {@code java.util.Properties.load(Reader|InputStream)}: the properties table now holds the
++   * attacker's text, and a later {@code getProperty} reads it back out. Whole-value is the honest
++   * projection (the parser decides how the text splits into keys/values), so the table inherits
++   * the source and the read inherits the table.
++   */
++  public static class PropertiesLoadAdvice {
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.This Object self,
++        @Advice.Argument(0) Object source) {
++      if (thrown != null || self == null || source == null) {
++        return;
++      }
++      try {
++        // A StringReader hands load() a private field; it is a JDK class whose constructor this
++        // agent cannot weave, so the reader itself carries no mark. The text it was built over
++        // does, so resolve it through the reader's field for this one read, then mark the table.
++        Object text = TaintPropagation.textBehindReader(source);
++        TaintPropagation.propagateWritten(self, text == null ? source : text);
++      } catch (Throwable ignored) {
++        // a rewritten call site must never change what the application observed
++      }
++    }
++  }
++
++  /**
++   * {@code java.util.Properties.getProperty(String)}, {@code get(...)}, {@code stringPropertyNames()}:
++   * a read from a table that was filled from attacker data inherits the table's sources.
++   */
++  public static class PropertiesGetPropertyAdvice {
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.This Object self,
++        @Advice.Return Object result) {
++      if (thrown != null || self == null || result == null) {
++        return;
++      }
++      try {
++        TaintPropagation.propagateSourceOf(result, self);
++      } catch (Throwable ignored) {
++        // a rewritten call site must never change what the application observed
++      }
++    }
++  }
++
+   /**
+    * {@code String.length()} / {@code CharSequence.length()}: the length is attacker-derived when
+    * the receiver is tainted, but it is bits, so it only survives when registered. See
+@@ -2078,5 +2263,428 @@ public final class TaintAdvice {
+       }
+     }
+   }
++
++  /**
++   * {@code CharBuffer.wrap(CharSequence)} / {@code ByteBuffer.wrap(byte[])}: the buffer is a view
++   * over attacker data, so it re-exports the source. A codec that later consumes the buffer
++   * resolves its marks through this link even though no byte was copied yet.
++   */
++  public static class BufferWrapAdvice {
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.Argument(0) Object source,
++        @Advice.Return Object result) {
++      if (thrown != null || source == null || result == null) {
++        return;
++      }
++      try {
++        TaintPropagation.propagateBufferOf(result, source);
++      } catch (Throwable ignored) {
++        // a rewritten call site must never change what the application observed
++      }
++    }
++  }
++
++  /**
++   * {@code CharsetEncoder.encode(CharBuffer)} / {@code CharsetDecoder.decode(ByteBuffer)} (and the
++   * convenience {@code Charset.encode}/{@code decode} that delegate here): the buffer the codec
++   * answers with holds the bytes/chars of the value it consumed. No character window maps onto a
++   * byte window, so the buffer inherits the argument's marks through a via link resolved when the
++   * buffer's content is read.
++   */
++  public static class CharsetCodecAdvice {
++    @Advice.OnMethodEnter
++    public static boolean enter() {
++      return TaintBridge.tryEnter();
++    }
++
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.AllArguments Object[] args,
++        @Advice.Return Object result,
++        @Advice.Enter boolean active) {
++      if (thrown != null) {
++        TaintBridge.release(active);
++        return;
++      }
++      if (!active) {
++        return;
++      }
++      try {
++        if (result == null || args == null || args.length == 0) {
++          return;
++        }
++        Object source = null;
++        for (Object argument : args) {
++          if (argument instanceof java.nio.Buffer || argument instanceof CharSequence
++              || argument instanceof byte[]) {
++            source = argument;
++            break;
++          }
++        }
++        if (source != null) {
++          TaintPropagation.propagateBufferOf(result, source);
++        }
++      } finally {
++        TaintBridge.leave();
++      }
++    }
++  }
++
++  /**
++   * {@code ByteBuffer.get(byte[])} / {@code CharBuffer.get(char[])}: the caller owns an array now
++   * and reads the buffer's content out of it. The array inherits the buffer's via link, so a
++   * decode-then-get round trip keeps the flow.
++   */
++  public static class BufferGetAdvice {
++    @Advice.OnMethodEnter
++    public static boolean enter() {
++      return TaintBridge.tryEnter();
++    }
++
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.This Object self,
++        @Advice.Argument(0) Object array,
++        @Advice.Enter boolean active) {
++      if (thrown != null) {
++        TaintBridge.release(active);
++        return;
++      }
++      if (!active) {
++        return;
++      }
++      try {
++        if (array instanceof byte[] || array instanceof char[]) {
++          TaintPropagation.propagateBufferOf(array, self);
++        }
++      } finally {
++        TaintBridge.leave();
++      }
++    }
++  }
++
++  /**
++   * {@code CharBuffer.toString()}: the buffer's text is the decoded attacker value, rendered as a
++   * string. Whole-value (the decoder owns the character mapping).
++   */
++  public static class CharBufferToStringAdvice {
++    @Advice.OnMethodEnter
++    public static boolean enter() {
++      return TaintBridge.tryEnter();
++    }
++
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.This Object self,
++        @Advice.Return String result,
++        @Advice.Enter boolean active) {
++      if (thrown != null) {
++        TaintBridge.release(active);
++        return;
++      }
++      if (!active) {
++        return;
++      }
++      try {
++        if (result != null) {
++          TaintPropagation.propagateDeserialized(result, self);
++        }
++      } finally {
++        TaintBridge.leave();
++      }
++    }
++  }
++
++  /**
++   * A reader built over attacker data: {@code StringReader(String)}, {@code InputStreamReader(InputStream)}
++   * (and its charset overloads), {@code BufferedReader(Reader)}. The reader re-exports the source
++   * so a later read yields it.
++   */
++  public static class ReaderConstructorAdvice {
++    @Advice.OnMethodEnter
++    public static boolean enter() {
++      return TaintBridge.tryEnter();
++    }
++
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.This Object self,
++        @Advice.AllArguments Object[] args,
++        @Advice.Enter boolean active) {
++      if (thrown != null) {
++        TaintBridge.release(active);
++        return;
++      }
++      if (!active) {
++        return;
++      }
++      try {
++        if (self == null || args == null) {
++          return;
++        }
++        for (Object argument : args) {
++          if (argument instanceof CharSequence || argument instanceof byte[]
++              || argument instanceof java.io.InputStream || argument instanceof java.io.Reader) {
++            TaintPropagation.propagateReaderOf(self, argument);
++            return;
++          }
++        }
++      } finally {
++        TaintBridge.leave();
++      }
++    }
++  }
++
++  /**
++   * A writer built over a carrier: {@code StringWriter()}, {@code OutputStreamWriter(OutputStream)},
++   * {@code BufferedWriter(Writer)}. The carrier is what the writer's text lands in; the writer
++   * remembers it so {@code write(...)} can stamp it.
++   */
++  public static class WriterConstructorAdvice {
++    @Advice.OnMethodEnter
++    public static boolean enter() {
++      return TaintBridge.tryEnter();
++    }
++
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.This Object self,
++        @Advice.AllArguments Object[] args,
++        @Advice.Enter boolean active) {
++      if (thrown != null) {
++        TaintBridge.release(active);
++        return;
++      }
++      if (!active) {
++        return;
++      }
++      try {
++        if (self == null || args == null) {
++          return;
++        }
++        for (Object argument : args) {
++          if (argument instanceof java.io.OutputStream || argument instanceof java.io.Writer
++              || argument instanceof CharSequence) {
++            TaintPropagation.propagateWriterOf(self, argument);
++            return;
++          }
++        }
++      } finally {
++        TaintBridge.leave();
++      }
++    }
++  }
++
++  /**
++   * {@code Reader.read(char[], int, int)} / {@code Reader.read(char[])}: the caller's array now
++   * holds the reader's text. Whole-value, because the reader owns the decoding.
++   */
++  public static class ReaderReadIntoAdvice {
++    @Advice.OnMethodEnter
++    public static boolean enter() {
++      return TaintBridge.tryEnter();
++    }
++
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.This Object self,
++        @Advice.Argument(0) char[] buffer,
++        @Advice.Return int count,
++        @Advice.Enter boolean active) {
++      if (thrown != null) {
++        TaintBridge.release(active);
++        return;
++      }
++      if (!active) {
++        return;
++      }
++      try {
++        if (buffer != null && count > 0) {
++          TaintPropagation.propagateReaderRead(buffer, self);
++        }
++      } finally {
++        TaintBridge.leave();
++      }
++    }
++  }
++
++  /**
++   * {@code Reader.read()} returning a single char, or {@code BufferedReader.readLine()} returning
++   * a String: the value is the reader's content rendered out.
++   */
++  public static class ReaderReadValueAdvice {
++    @Advice.OnMethodEnter
++    public static boolean enter() {
++      return TaintBridge.tryEnter();
++    }
++
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.This Object self,
++        @Advice.Return String result,
++        @Advice.Enter boolean active) {
++      if (thrown != null) {
++        TaintBridge.release(active);
++        return;
++      }
++      if (!active) {
++        return;
++      }
++      try {
++        if (result != null) {
++          TaintPropagation.propagateReaderRead(result, self);
++        }
++      } finally {
++        TaintBridge.leave();
++      }
++    }
++  }
++
++  /**
++   * {@code Writer.write(String|char[])}: the text lands in the writer's carrier.
++   */
++  public static class WriterWriteAdvice {
++    @Advice.OnMethodEnter
++    public static boolean enter() {
++      return TaintBridge.tryEnter();
++    }
++
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.This Object self,
++        @Advice.AllArguments Object[] args,
++        @Advice.Enter boolean active) {
++      if (thrown != null) {
++        TaintBridge.release(active);
++        return;
++      }
++      if (!active) {
++        return;
++      }
++      try {
++        if (self != null && args != null) {
++          for (Object argument : args) {
++            if (argument instanceof CharSequence || argument instanceof char[]) {
++              TaintPropagation.propagateWriterWrite(self, argument);
++              return;
++            }
++          }
++        }
++      } finally {
++        TaintBridge.leave();
++      }
++    }
++  }
++
++  /**
++   * {@code StringWriter.toString()}: the writer's body is the text written through it (a prefix
++   * may precede the attacker's value), so the whole body inherits the carrier's marks.
++   */
++  public static class WriterToStringAdvice {
++    @Advice.OnMethodEnter
++    public static boolean enter() {
++      return TaintBridge.tryEnter();
++    }
++
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.This Object self,
++        @Advice.Return String result,
++        @Advice.Enter boolean active) {
++      if (thrown != null) {
++        TaintBridge.release(active);
++        return;
++      }
++      if (!active) {
++        return;
++      }
++      try {
++        if (result != null) {
++          TaintPropagation.propagateDeserialized(result, self);
++        }
++      } finally {
++        TaintBridge.leave();
++      }
++    }
++  }
++
++  /**
++   * {@code ObjectOutputStream.writeObject(value)}: the stream now carries the value's data. A
++   * round trip reads it back through an {@code ObjectInputStream} over the same bytes, so the
++   * link is recorded on the stream and resolved by the read.
++   */
++  public static class ObjectSerializeAdvice {
++    @Advice.OnMethodEnter
++    public static boolean enter() {
++      return TaintBridge.tryEnter();
++    }
++
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.This Object self,
++        @Advice.Argument(0) Object value,
++        @Advice.Enter boolean active) {
++      if (thrown != null) {
++        TaintBridge.release(active);
++        return;
++      }
++      if (!active) {
++        return;
++      }
++      try {
++        if (value != null) {
++          TaintPropagation.propagateSerialized(self, value);
++        }
++      } finally {
++        TaintBridge.leave();
++      }
++    }
++  }
++
++  /**
++   * {@code ObjectInputStream.readObject()} (and {@code readUnshared}): the object is rebuilt from
++   * the stream's bytes, which are attacker data when the value written was. Whole-value (the
++   * object graph's fields do not exist in the stream as windows).
++   */
++  public static class ObjectDeserializeAdvice {
++    @Advice.OnMethodEnter
++    public static boolean enter() {
++      return TaintBridge.tryEnter();
++    }
++
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.This Object self,
++        @Advice.Return Object result,
++        @Advice.Enter boolean active) {
++      if (thrown != null) {
++        TaintBridge.release(active);
++        return;
++      }
++      if (!active) {
++        return;
++      }
++      try {
++        if (result != null) {
++          TaintPropagation.propagateDeserialized(result, self);
++        }
++      } finally {
++        TaintBridge.leave();
++      }
++    }
++  }
+ }
+ 
+diff --git a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintConcatTransformer.java b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintConcatTransformer.java
+index d516a0e1..1f58314e 100644
+--- a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintConcatTransformer.java
++++ b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintConcatTransformer.java
+@@ -43,6 +43,7 @@ public final class TaintConcatTransformer implements ClassFileTransformer {
+ 
+   private static final byte[] CONCAT_MARKER = ascii("makeConcat");
+   private static final byte[] INTERN_MARKER = ascii("intern");
++  private static final byte[] ARRAYCOPY_MARKER = ascii("arraycopy");
+   private static final byte[] HELPER_MARKER = ascii("TaintConcat");
+ 
+   /** {@code String.intern()} is native, so the call site is rewritten instead (see visitMethodInsn). */
+@@ -51,6 +52,21 @@ public final class TaintConcatTransformer implements ClassFileTransformer {
+   private static final String INTERN_RESULT = "propagateInternResult";
+   private static final String INTERN_DESCRIPTOR =
+       "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;";
++
++  /**
++   * {@code System.arraycopy(Object src, int srcPos, Object dest, int destPos, int length)} is a
++   * native method, so no advice runs inside it: a {@code char[]}/{@code byte[]} copied into a fresh
++   * array loses every mark on the copy. Rewriting the call site appends one
++   * {@code propagateArrayCopy(dest, src, srcPos, srcPos + length)} after the copy, which is the
++   * only place the source window is still on the operand stack.
++   */
++  private static final String SYSTEM = "java/lang/System";
++  private static final String ARRAYCOPY = "arraycopy";
++  private static final String ARRAYCOPY_DESCRIPTOR =
++      "(Ljava/lang/Object;ILjava/lang/Object;II)V";
++  private static final String ARRAYCOPY_RESULT = "propagateArrayCopyCall";
++  private static final String ARRAYCOPY_RESULT_DESCRIPTOR =
++      "(Ljava/lang/Object;Ljava/lang/Object;II)V";
+   /** {@code (String)String}: the shape of {@code String::intern} as a functional method. */
+   private static final String INTERN_METHOD_REF = "internWithTaint";
+   private static final String INTERN_METHOD_REF_DESCRIPTOR = "(Ljava/lang/String;)Ljava/lang/String;";
+@@ -92,7 +108,9 @@ public final class TaintConcatTransformer implements ClassFileTransformer {
+     }
+     boolean hasConcat = indexOf(classfileBuffer, CONCAT_MARKER) >= 0;
+     boolean hasIntern = indexOf(classfileBuffer, INTERN_MARKER) >= 0;
+-    if (indexOf(classfileBuffer, HELPER_MARKER) >= 0 || (!hasConcat && !hasIntern)) {
++    boolean hasArrayCopy = indexOf(classfileBuffer, ARRAYCOPY_MARKER) >= 0;
++    if (indexOf(classfileBuffer, HELPER_MARKER) >= 0
++        || (!hasConcat && !hasIntern && !hasArrayCopy)) {
+       return null;
+     }
+     try {
+@@ -167,7 +185,10 @@ public final class TaintConcatTransformer implements ClassFileTransformer {
+       if (locals == null) {
+         return intern;
+       }
+-      return new ConcatMethodVisitor(this, intern, locals.intValue());
++      // The array-copy rewrite needs the method's own local count; it is the same first pass the
++      // concat rewrite reads, so both sit on one visitor chain.
++      MethodVisitor arrayCopy = new ArrayCopyCallVisitor(intern, this, locals.intValue());
++      return new ConcatMethodVisitor(this, arrayCopy, locals.intValue());
+     }
+   }
+ 
+@@ -204,6 +225,71 @@ public final class TaintConcatTransformer implements ClassFileTransformer {
+     }
+   }
+ 
++  /**
++   * Rewrites {@code System.arraycopy(src, srcPos, dest, destPos, length)} at the call site.
++   *
++   * <p>Before the call the five operands are on the stack, bottom to top: {@code src, srcPos,
++   * dest, destPos, length}. Spilling them into fresh locals (chosen past the method's own
++   * {@code maxLocals}) lets the original call run unchanged, then reloads the (dest, src, srcPos,
++   * srcPos+length) the helper needs. The inserted code is straight-line and adds no branch target,
++   * so the reader's stack map frames stay valid; {@link ClassWriter#COMPUTE_MAXS} recomputes the
++   * stack.
++   */
++  private static final class ArrayCopyCallVisitor extends MethodVisitor {
++    private final ConcatClassVisitor owner;
++    private final int firstFreeLocal;
++
++    ArrayCopyCallVisitor(MethodVisitor delegate, ConcatClassVisitor owner, int firstFreeLocal) {
++      super(Opcodes.ASM9, delegate);
++      this.owner = owner;
++      this.firstFreeLocal = firstFreeLocal;
++    }
++
++    @Override
++    public void visitMethodInsn(
++        int opcode, String ownerName, String name, String descriptor, boolean isInterface) {
++      if (!(opcode == Opcodes.INVOKESTATIC
++          && SYSTEM.equals(ownerName)
++          && ARRAYCOPY.equals(name)
++          && ARRAYCOPY_DESCRIPTOR.equals(descriptor))) {
++        super.visitMethodInsn(opcode, ownerName, name, descriptor, isInterface);
++        return;
++      }
++      int srcSlot = firstFreeLocal;      // Object
++      int srcPosSlot = srcSlot + 1;      // int
++      int destSlot = srcSlot + 2;        // Object
++      int destPosSlot = srcSlot + 3;     // int
++      int lengthSlot = srcSlot + 4;      // int
++      // Stack is [src, srcPos, dest, destPos, length]; spill from the top down.
++      super.visitVarInsn(Opcodes.ISTORE, lengthSlot);
++      super.visitVarInsn(Opcodes.ISTORE, destPosSlot);
++      super.visitVarInsn(Opcodes.ASTORE, destSlot);
++      super.visitVarInsn(Opcodes.ISTORE, srcPosSlot);
++      super.visitVarInsn(Opcodes.ASTORE, srcSlot);
++      super.visitVarInsn(Opcodes.ALOAD, srcSlot);
++      super.visitVarInsn(Opcodes.ILOAD, srcPosSlot);
++      super.visitVarInsn(Opcodes.ALOAD, destSlot);
++      super.visitVarInsn(Opcodes.ILOAD, destPosSlot);
++      super.visitVarInsn(Opcodes.ILOAD, lengthSlot);
++      super.visitMethodInsn(opcode, ownerName, name, descriptor, isInterface);
++      // propagateArrayCopyCall(dest, src, from, to) with the copied window only.
++      super.visitVarInsn(Opcodes.ALOAD, destSlot);
++      super.visitVarInsn(Opcodes.ALOAD, srcSlot);
++      super.visitVarInsn(Opcodes.ILOAD, srcPosSlot);
++      super.visitVarInsn(Opcodes.ILOAD, srcPosSlot);
++      super.visitVarInsn(Opcodes.ILOAD, lengthSlot);
++      super.visitInsn(Opcodes.IADD);
++      super.visitMethodInsn(
++          Opcodes.INVOKESTATIC, HELPER, ARRAYCOPY_RESULT, ARRAYCOPY_RESULT_DESCRIPTOR, false);
++      this.owner.changed = true;
++    }
++
++    @Override
++    public void visitMaxs(int maxStack, int maxLocals) {
++      super.visitMaxs(maxStack + 6, Math.max(maxLocals, firstFreeLocal + 5));
++    }
++  }
++
+   private static final class ConcatMethodVisitor extends MethodVisitor {
+     private final ConcatClassVisitor owner;
+     private final int firstFreeLocal;
+diff --git a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintFoldTransformer.java b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintFoldTransformer.java
+index 7769062b..8e142921 100644
+--- a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintFoldTransformer.java
++++ b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintFoldTransformer.java
+@@ -123,6 +123,16 @@ public final class TaintFoldTransformer implements ClassFileTransformer {
+         changed = true;
+         return new ArrayCopyMethodVisitor(d, /*range*/ true);
+       }
++      // byte[] copyOf/copyOfRange: the bytes are attacker data when the source array is, and a
++      // byte[] round trip through new String(bytes, charset) otherwise ends the flow.
++      if ("copyOf".equals(name) && "([BI)[B".equals(desc)) {
++        changed = true;
++        return new ArrayCopyMethodVisitor(d, /*range*/ false);
++      }
++      if ("copyOfRange".equals(name) && "([BII)[B".equals(desc)) {
++        changed = true;
++        return new ArrayCopyMethodVisitor(d, /*range*/ true);
++      }
+       return d;
+     }
+   }
+diff --git a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintInstrumentation.java b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintInstrumentation.java
+index cc6a5e5b..dbf9b37e 100644
+--- a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintInstrumentation.java
++++ b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintInstrumentation.java
+@@ -134,22 +134,77 @@ public final class TaintInstrumentation {
+           .transform(new TaintTransformers.StreamTransformer())
+           .type(named("java.util.zip.GZIPInputStream"))
+           .transform(new TaintTransformers.FilterStreamTransformer())
+-          .type(named("java.util.zip.GZIPOutputStream"))
+-          .transform(new TaintTransformers.FilterStreamTransformer())
+-          .type(named("java.util.zip.DeflaterOutputStream"))
+-          .transform(new TaintTransformers.FilterStreamTransformer())
++          // The output (deflating) streams are NOT woven: GZIPOutputStream's constructor runs
++          // Deflater.init, a native intrinsic; rewriting that constructor makes the JIT miscompile
++          // it and the JVM takes a SIGSEGV (docs/taint-problems/09, reproduced). The decompressed
++          // side is the one that re-exposes attacker text anyway.
+           .type(named("java.util.zip.InflaterInputStream"))
+           .transform(new TaintTransformers.FilterStreamTransformer())
+           .type(named("java.util.zip.ZipInputStream"))
+           .transform(new TaintTransformers.FilterStreamTransformer())
+           .type(named("java.util.zip.ZipOutputStream"))
+           .transform(new TaintTransformers.FilterStreamTransformer())
++          // Buffered / piped streams: an application copies a value through one of these, and a
++          // read from it hands the bytes back. BufferedInputStream is the common one a case
++          // reaches by {@code read(byte[])}; the constructor link lets the read resolve the
++          // wrapped stream's marks.
++          .type(named("java.io.BufferedInputStream"))
++          .transform(new TaintTransformers.FilterStreamTransformer())
++          .type(named("java.io.BufferedOutputStream"))
++          .transform(new TaintTransformers.FilterStreamTransformer())
++          .type(named("java.io.PipedInputStream"))
++          .transform(new TaintTransformers.FilterStreamTransformer())
++          .type(named("java.io.PipedOutputStream"))
++          .transform(new TaintTransformers.FilterStreamTransformer())
++          .type(named("java.io.FilterInputStream"))
++          .transform(new TaintTransformers.FilterStreamTransformer())
++          .type(named("java.io.FilterOutputStream"))
++          .transform(new TaintTransformers.FilterStreamTransformer())
+           // Text readers: a line / UTF read returns a fresh String decoded from the stream it
+-          // wraps, so the read has to inherit the stream's marks (R8).
++          // wraps, so the read has to inherit the stream's marks (R8). StringReader and the
++          // InputStreamReader family also re-export the text they were built over, so a reader
++          // chain (StringReader -> BufferedReader, InputStreamReader -> read(char[])) keeps the
++          // flow instead of ending at the reader's constructor.
+           .type(named("java.io.BufferedReader"))
+-          .transform(new TaintTransformers.ReaderTransformer())
++          .transform(new TaintTransformers.ReaderOnlyTransformer())
++          .type(named("java.io.StringReader"))
++          .transform(new TaintTransformers.ReaderOnlyTransformer())
++          .type(named("java.io.InputStreamReader"))
++          .transform(new TaintTransformers.ReaderOnlyTransformer())
+           .type(named("java.io.DataInputStream"))
+           .transform(new TaintTransformers.ReaderTransformer())
++          // Text writers: a StringWriter's body, or the carrier behind an OutputStreamWriter,
++          // receives the written text; toString()/the carrier then re-exports it.
++          .type(named("java.io.StringWriter"))
++          .transform(new TaintTransformers.WriterOnlyTransformer())
++          .type(named("java.io.OutputStreamWriter"))
++          .transform(new TaintTransformers.WriterOnlyTransformer())
++          .type(named("java.io.BufferedWriter"))
++          .transform(new TaintTransformers.WriterOnlyTransformer())
++          // NIO: a CharsetEncoder/Decoder's buffer output, and the caller-owned array a
++          // ByteBuffer/CharBuffer.get() fills (the charset round trip that ends every chain).
++          .type(named("java.nio.charset.CharsetEncoder"))
++          .transform(new TaintTransformers.CharsetCodecTransformer())
++          .type(named("java.nio.charset.CharsetDecoder"))
++          .transform(new TaintTransformers.CharsetCodecTransformer())
++          .type(named("java.nio.ByteBuffer"))
++          .transform(new TaintTransformers.BufferTransformer())
++          .type(named("java.nio.CharBuffer"))
++          .transform(new TaintTransformers.BufferTransformer())
++          // The JDK serialization round trip: writeObject links the stream to the value, and
++          // readObject rebuilds the object from the stream's bytes.
++          .type(named("java.io.ObjectOutputStream"))
++          .transform(new TaintTransformers.ObjectStreamTransformer())
++          .type(named("java.io.ObjectInputStream"))
++          .transform(new TaintTransformers.ObjectStreamTransformer())
++          // The properties table: a parser boundary that a case loads attacker text into and
++          // reads back out through getProperty.
++          .type(named("java.util.Properties"))
++          .transform(new TaintTransformers.PropertiesTransformer())
++          // A scanner token is a substring of the source the scanner was built over; the read
++          // methods are woven because the JDK constructor is not.
++          .type(named("java.util.Scanner"))
++          .transform(new TaintTransformers.ScannerTransformer())
+           .installOn(instrumentation);
+     } catch (Throwable ignored) {
+       // number rendering and code-point streams are additive; string tracking still works
+@@ -174,13 +229,37 @@ public final class TaintInstrumentation {
+       // Base64 may not be loaded yet; force-load then retransform so the hooks apply either way.
+       java.util.Base64.getEncoder();
+       java.util.Base64.getDecoder();
++      // The text reader/writer families are often defined before the agent installs; a class the
++      // JVM already defined at startup is not picked up by the builder's lazily-armed matchers.
++      // Force-load then retransform them so their constructor/read/write advice applies even on
++      // a JVM where the application classpath loaded them first.
++      try {
++        new java.io.StringWriter();
++        new java.io.OutputStreamWriter(new java.io.ByteArrayOutputStream());
++        new java.io.BufferedWriter(new java.io.StringWriter());
++        new java.io.StringReader("x");
++        new java.io.InputStreamReader(new java.io.ByteArrayInputStream(new byte[0]));
++        new java.io.BufferedReader(new java.io.StringReader("x"));
++        new java.util.Properties();
++        new java.util.Scanner("x").close();
++      } catch (Throwable ignored) {
++        // a closed/absent class is not fatal; the remaining hooks still apply
++      }
+       for (Class<?> c : instrumentation.getAllLoadedClasses()) {
+         String n = c.getName();
+         if ((n.equals("java.util.Base64$Decoder") || n.equals("java.util.Base64$Encoder")
+                 || n.equals("java.util.Arrays")
+-                || n.equals("java.lang.StringBuilder") || n.equals("java.lang.StringBuffer"))
++                || n.equals("java.lang.StringBuilder") || n.equals("java.lang.StringBuffer")
++                || n.equals("java.io.StringWriter") || n.equals("java.io.OutputStreamWriter")
++                || n.equals("java.io.BufferedWriter") || n.equals("java.io.StringReader")
++                || n.equals("java.io.InputStreamReader") || n.equals("java.io.BufferedReader")
++                || n.equals("java.util.Properties") || n.equals("java.util.Scanner"))
+             && instrumentation.isModifiableClass(c)) {
+-          instrumentation.retransformClasses(c);
++          try {
++            instrumentation.retransformClasses(c);
++          } catch (Throwable skipped) {
++            // the builder may already have rewritten it; one class refusing must not stop the rest
++          }
+         }
+       }
+     } catch (Throwable ignored) {
+diff --git a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintTransformers.java b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintTransformers.java
+index 8975f1a3..85912a8c 100644
+--- a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintTransformers.java
++++ b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintTransformers.java
+@@ -178,9 +178,23 @@ public final class TaintTransformers {
+           // toHexString / toOctalString / toBinaryString / toUnsignedString: a static render of a
+           // primitive numeric value the per-character encoder produces. The result inherits the
+           // value's registration; nothing else in the JDK turns a char code back into text.
++          // Character.toString(int codePoint)/toString(char) rides the same "render a registered
++          // primitive to text" shape; the other wrappers simply do not declare those overloads.
+           .visit(Advice.to(TaintAdvice.WrapperToStringAdvice.class)
+               .on(named("toHexString").or(named("toOctalString")).or(named("toBinaryString"))
+-                  .or(named("toUnsignedString").and(ElementMatchers.returns(String.class)))));
++                  .or(named("toUnsignedString").and(ElementMatchers.returns(String.class)))
++                  .or(named("toString").and(ElementMatchers.takesArguments(int.class)
++                      .and(ElementMatchers.returns(String.class))))
++                  .or(named("toString").and(ElementMatchers.takesArguments(char.class)
++                      .and(ElementMatchers.returns(String.class))))))
++          // Character.toChars(int): the code point rendered back to the characters it encodes, so
++          // the per-character rebuild path keeps the flow. Its result is a char[], which the
++          // String-rendering advice above cannot project onto; this one marks the array instead.
++          .visit(
++              Advice.to(TaintAdvice.CharacterToCharsAdvice.class)
++                  .on(ElementMatchers.named("toChars")
++                      .and(ElementMatchers.takesArguments(int.class))
++                      .and(ElementMatchers.returns(char[].class))));
+     }
+   }
+ 
+@@ -265,16 +279,24 @@ public final class TaintTransformers {
+         net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
+         net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
+         net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
++      // Only the read side is woven on a wrapping stream: GZIPOutputStream's constructor runs
++      // Deflater.init, a native intrinsic that a rewritten constructor makes the JIT miscompile
++      // (SIGSEGV, docs/taint-problems/09). The write side of a compressed stream is therefore
++      // left alone; a compressed payload's mark is recorded by the ByteArrayOutputStream it
++      // eventually lands in, not by the deflater.
+       return tb
+           .visit(Advice.to(TaintAdvice.WrapStreamConstructorAdvice.class)
+               .on(ElementMatchers.isConstructor().and(takesArguments(java.io.InputStream.class))))
+-          .visit(Advice.to(TaintAdvice.WrapStreamConstructorAdvice.class)
+-              .on(ElementMatchers.isConstructor().and(takesArguments(java.io.OutputStream.class))))
+-          .visit(Advice.to(TaintAdvice.WrapStreamConstructorAdvice.class)
+-              .on(ElementMatchers.isConstructor()
+-                  .and(takesArguments(java.io.OutputStream.class, boolean.class))))
+           .visit(Advice.to(TaintAdvice.StreamReadAdvice.class)
+-              .on(named("read").and(takesArguments(byte[].class, int.class, int.class))));
++              .on(named("read").and(takesArguments(byte[].class, int.class, int.class))))
++          .visit(Advice.to(TaintAdvice.StreamReadArrayAdvice.class)
++              .on(named("read").and(takesArguments(byte[].class))))
++          // A wrapped stream might also be written through (BufferedOutputStream,
++          // PipedOutputStream, FilterOutputStream): the write window is stamped on the wrapped
++          // stream, so the read half on the other end still resolves the origin.
++          .visit(Advice.to(TaintAdvice.StreamWriteAdvice.class)
++              .on(named("write").and(
++                  takesArguments(byte[].class).or(takesArguments(byte[].class, int.class, int.class)))));
+     }
+   }
+ 
+@@ -538,4 +560,153 @@ public final class TaintTransformers {
+           Advice.to(TaintAdvice.RuntimeExecAdvice.class).on(named("exec")));
+     }
+   }
++
++  /**
++   * The NIO codec chain: a {@code CharsetEncoder}/{@code CharsetDecoder} turns attacker text into
++   * bytes (or the reverse), and the {@code ByteBuffer}/{@code CharBuffer} it answers with is what
++   * later writes and reads hand on. The link is recorded on the buffer, not as a character window,
++   * because the codec alone decides how many bytes a character became.
++   */
++  public static class CharsetCodecTransformer implements AgentBuilder.Transformer {
++    @Override
++    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
++        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
++        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
++        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
++      return tb.visit(
++          Advice.to(TaintAdvice.CharsetCodecAdvice.class)
++              .on(named("encode").or(named("decode")).or(named("encodeToBuffer"))));
++    }
++  }
++
++  /**
++   * The NIO buffer read half: {@code ByteBuffer.get(byte[])} / {@code CharBuffer.get(char[])} hand
++   * the buffer's content to the caller's array, and {@code CharBuffer.toString()} renders it.
++   */
++  public static class BufferTransformer implements AgentBuilder.Transformer {
++    @Override
++    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
++        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
++        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
++        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
++      return tb
++          .visit(
++              Advice.to(TaintAdvice.BufferGetAdvice.class)
++                  .on(named("get").and(takesArguments(byte[].class).or(takesArguments(char[].class)))))
++          .visit(
++              Advice.to(TaintAdvice.CharBufferToStringAdvice.class)
++                  .on(named("toString").and(takesArguments(0))))
++          // CharBuffer.wrap(CharSequence) / ByteBuffer.wrap(byte[]): the buffer view stands on the
++          // attacker data, so the codec that later consumes it finds an origin on the buffer.
++          .visit(Advice.to(TaintAdvice.BufferWrapAdvice.class)
++              .on(named("wrap").and(takesArguments(CharSequence.class)
++                  .or(takesArguments(byte[].class))
++                  .or(takesArguments(char[].class)))));
++    }
++  }
++
++  /**
++   * {@code java.util.Scanner}: a token read from a scanner is a substring of the source it was
++   * built over. The read methods are woven (the constructor is a JDK class's and cannot be).
++   */
++  public static class ScannerTransformer implements AgentBuilder.Transformer {
++    @Override
++    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
++        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
++        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
++        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
++      return tb.visit(Advice.to(TaintAdvice.ScannerReadAdvice.class)
++          .on(named("next").or(named("nextLine"))
++              .or(named("nextInt")).or(named("nextLong")).or(named("nextDouble"))
++              .or(named("nextFloat")).or(named("nextBoolean")).or(named("nextBigInteger"))
++              .or(named("nextBigDecimal"))));
++    }
++  }
++
++  /**
++   * {@code java.util.Properties}: a table filled from attacker text holds it, and a read hands it
++   * back. The load and get halves are both methods (not constructors), so they weave on the JDK
++   * classes that load the table.
++   */
++  public static class PropertiesTransformer implements AgentBuilder.Transformer {
++    @Override
++    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
++        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
++        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
++        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
++      net.bytebuddy.matcher.ElementMatcher.Junction<net.bytebuddy.description.method.MethodDescription> loadMatch =
++          named("load").and(takesArguments(java.io.Reader.class)
++              .or(takesArguments(java.io.InputStream.class)));
++      return tb
++          .visit(Advice.to(TaintAdvice.PropertiesLoadAdvice.class).on(loadMatch))
++          .visit(Advice.to(TaintAdvice.PropertiesGetPropertyAdvice.class)
++              .on(named("getProperty").and(ElementMatchers.returns(String.class))));
++    }
++  }
++
++  /** {@code StringReader}/{@code InputStreamReader}/{@code BufferedReader}: readers re-export. */
++  public static class ReaderOnlyTransformer implements AgentBuilder.Transformer {
++    @Override
++    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
++        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
++        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
++        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
++      return tb
++          .visit(Advice.to(TaintAdvice.ReaderConstructorAdvice.class)
++              .on(ElementMatchers.isConstructor()))
++          .visit(Advice.to(TaintAdvice.ReaderReadIntoAdvice.class)
++              .on(ElementMatchers.named("read")
++                  .and(takesArguments(char[].class, int.class, int.class)
++                      .or(takesArguments(char[].class)))))
++          .visit(Advice.to(TaintAdvice.ReaderReadValueAdvice.class)
++              .on(ElementMatchers.named("readLine")
++                  .and(takesArguments(0))
++                  .or(ElementMatchers.named("read").and(takesArguments(0)))));
++    }
++  }
++
++  /** {@code StringWriter}/{@code OutputStreamWriter}/{@code BufferedWriter}: writers re-export. */
++  public static class WriterOnlyTransformer implements AgentBuilder.Transformer {
++    @Override
++    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
++        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
++        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
++        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
++      return tb
++          .visit(Advice.to(TaintAdvice.WriterConstructorAdvice.class)
++              .on(ElementMatchers.isConstructor()))
++          .visit(Advice.to(TaintAdvice.WriterWriteAdvice.class)
++              .on(ElementMatchers.named("write")))
++          .visit(Advice.to(TaintAdvice.WriterToStringAdvice.class)
++              .on(ElementMatchers.named("toString").and(takesArguments(0))));
++    }
++  }
++
++  /** {@code ObjectOutputStream}/{@code ObjectInputStream}: the serialized form carries the value. */
++  public static class ObjectStreamTransformer implements AgentBuilder.Transformer {
++    @Override
++    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
++        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
++        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
++        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
++      return tb
++          // The stream is built on a byte sink (a ByteArrayOutputStream, a file, a socket): the
++          // serialized bytes are written *through to that sink*, so the sink has to inherit the
++          // value's origin. Without this link the bytes taken from the sink carry only a mark on
++          // the ObjectOutputStream, and the round trip through them loses the source label.
++          .visit(Advice.to(TaintAdvice.WrapStreamConstructorAdvice.class)
++              .on(ElementMatchers.isConstructor()
++                  .and(takesArguments(java.io.OutputStream.class))))
++          .visit(Advice.to(TaintAdvice.WrapStreamConstructorAdvice.class)
++              .on(ElementMatchers.isConstructor()
++                  .and(takesArguments(java.io.InputStream.class))))
++          .visit(Advice.to(TaintAdvice.ObjectSerializeAdvice.class)
++              .on(ElementMatchers.named("writeObject").and(takesArguments(Object.class))
++                  .or(ElementMatchers.named("writeUnshared").and(takesArguments(Object.class))))
++          )
++          .visit(Advice.to(TaintAdvice.ObjectDeserializeAdvice.class)
++              .on(ElementMatchers.named("readObject").and(takesArguments(0))
++                  .or(ElementMatchers.named("readUnshared").and(takesArguments(0)))));
++    }
++  }
+ }
