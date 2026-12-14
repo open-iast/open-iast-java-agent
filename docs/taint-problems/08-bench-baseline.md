@@ -194,3 +194,12 @@ rebuilt/unrelated-param）都是 0 误报。原因：`sanitized` 的取值是
 > 注意：这**不是**引擎精度提升（引擎本来就在正确跟住 seed 派生值），而是把靶场"无污点对照"
 > 的定义修正到名副其实。x-control 不在 2812 手写用例里，不影响 `verify.sh`（仍 2812/2812）。
 > 修复落在 `ProductFamilies.java`（与另一会话的在途改动同文件，故未单独提交，已编译进运行靶场）。
+
+## 八、2026-12-15：链路手写用例（`ck-*`）的一轮引擎修复
+
+新增 `11-jdk-construct-boundary.md` 记录完整分析。要点：
+
+- **修掉的真实缺陷**：`resolveVia` 把零长度 via 链投成 `[0,0)` 丢源；`hasAnyMark` 被无源 via 占位骗成假污点；`propagateSerialized` 没把 source 铺到底层 sink；`propagateWriterWrite` 通过 resolve 后的 lookup 取载体恒为 null。序列化往返、writer 写入、NIO 编码、BufferedInputStream 读回等链路因此从断流变为带源。
+- **靶场自己的 6 条错题**（`sortedThenGet`/`retainAll`/`queueDrain`/`dequeDescendingIterator`/`stackTraceDigest`/`inputStreamReaderCharset`）已修正：它们返回的是干净字面量或恒空串，`expect=REPORT` 本就不成立。
+- **剩余 gap 同一根因**：靶场进程里 JDK 类（`InputStreamReader`/`OutputStreamWriter`/`Scanner`/`StringReader`/`CharBuffer`）大多在 agent 安装前已加载，AgentBuilder 对它们的构造不 retransform，反射取字段又被模块系统拒（缺 `--add-opens`）。要全绿需把这批 JDK 类改走原生 `addTransformer`+ASM 路径（`TaintFoldTransformer` 已为 `Base64`/`Arrays` 这么做），列为底座下一项工作。
+- **不给任何构造写死织入会崩的类**：`GZIPOutputStream`/`DeflaterOutputStream` 的构造一旦被改写，`Deflater.init` 的 native intrinsic 让 JIT miscompile 并 SIGSEGV（实测），已从织入名单移除；解压侧仍织。

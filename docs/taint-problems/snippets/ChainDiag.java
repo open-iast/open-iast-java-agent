@@ -67,7 +67,7 @@ public class ChainDiag {
       list.add("zzz");
       java.util.Collections.sort(list);
       for (String value : list) {
-        if (value.length() > 2) {
+        if (!"aaa".equals(value) && !"zzz".equals(value)) {
           mark("list element", value, true);
           return value;
         }
@@ -77,24 +77,24 @@ public class ChainDiag {
 
     probe("retainAll", raw -> {
       java.util.List<String> list = new java.util.ArrayList<String>();
-      list.add(raw);
       list.add("keep");
-      list.retainAll(java.util.Collections.singleton("keep"));
-      return list.isEmpty() ? "" : list.get(0);
+      list.add(raw);
+      list.retainAll(java.util.Collections.singletonList(raw));
+      return list.isEmpty() ? "" : list.get(list.size() - 1);
     }, true);
 
     probe("queueDrain", raw -> {
       java.util.Deque<String> deque = new java.util.ArrayDeque<String>();
-      deque.addFirst("a");
-      deque.addFirst(raw);
+      deque.addLast("a");
+      deque.addLast(raw);
       deque.pollFirst();
       return deque.isEmpty() ? "" : deque.pollFirst();
     }, true);
 
     probe("dequeDescendingIterator", raw -> {
       java.util.Deque<String> deque = new java.util.ArrayDeque<String>();
-      deque.addLast(raw);
       deque.addLast("tail");
+      deque.addLast(raw);
       java.util.Iterator<String> it = deque.descendingIterator();
       return it.hasNext() ? it.next() : "";
     }, true);
@@ -103,9 +103,9 @@ public class ChainDiag {
       try {
         throw new IllegalStateException(raw);
       } catch (IllegalStateException caught) {
-        return "x";
+        return caught.getMessage() == null ? "" : caught.getMessage();
       }
-    }, false);
+    }, true);
 
     probe("charset:decoder", raw -> {
       java.nio.charset.CharsetDecoder decoder = java.nio.charset.StandardCharsets.UTF_8.newDecoder();
