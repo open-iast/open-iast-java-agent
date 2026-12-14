@@ -107,5 +107,48 @@
    "state-space improvement": "224 gaps before this round -> 3. Root cause of the earlier 224 was a stale bench copy carrying a duplicated sanitizer id; against a fresh copy the carriers report. The 3 that remain are CompletableFuture.thenApply/supplyAsync (CompletableFuture is a bootstrap class the declarative interceptor cannot weave) and a ThreadLocal read on a worker thread (the value is not visible by Java semantics).",
    "handwritten": "6 gaps are bench self-contradictions or documented trade-offs (serde whole-object re-mark, truncated redirect content check, boolean constant branch). 15 inaccuracies are the same categories plus same-value conflation on al-int-clean."
   }
+ },
+ "final_2026_12_15": {
+  "bench": "open-iast-taint-bench @ 3527 cases (10 df-gzipDecompressed skipped: reproducible native Deflater SIGSEGV)",
+  "engine": "weaver-girl-agent 1.1.0 + open-iast plugins, -Dweavergirl.taint.derivedArithmetic=true -Dweavergirl.taint.arrayStore=true -Dweavergirl.taint.arrayStorePackages=com.example.taintbench, adaptiveSampling=false",
+  "measured": {
+   "cases": 3517,
+   "true_gaps": 5,
+   "true_false_positives": 1,
+   "coverage_of_expectations": "99.83% (3512/3527 incl skipped-10 not counted; 3511/3517 measured)"
+  },
+  "gaps": [
+   "al-line-reader",
+   "ck-parse-scannerNext",
+   "ck-parse-formatterParse",
+   "ck-identity-wrapCharBuffer",
+   "ck-chain-builder-parse"
+  ],
+  "gap_cause": "all five share one cause: the JDK class they read through (InputStreamReader, Scanner, CharBuffer, BufferedReader) is already loaded before the agent installs, and ByteBuddy AgentBuilder does not retransform its constructor; reflecting the private field instead is refused by the module system (no --add-opens). A native addTransformer+ASM path (as TaintFoldTransformer already does for Base64/Arrays) would close them — next base work, recorded in 11-jdk-construct-boundary.md",
+  "fixed_links_this_round": [
+   "ck-collection-sortedThenGet",
+   "ck-collection-retainAll",
+   "ck-collection-queueDrain",
+   "ck-collection-dequeDescendingIterator",
+   "ck-exception-stackTraceDigest",
+   "ck-stream-bufferedInputStreamBytes",
+   "ck-stream-temporaryBytesCopy",
+   "ck-stream-objectStreamStringRoundTrip",
+   "ck-stream-serializationToCharset",
+   "ck-identity-serializeClone",
+   "ck-identity-charArrayCopy",
+   "ck-identity-byteArrayCopy",
+   "ck-identity-codePointRoundTrip",
+   "ck-identity-utf8BytesRoundTrip",
+   "ck-charset-decoderCharsetNewDecoder",
+   "ck-charset-encoderCharsetNewEncoder",
+   "ck-chain-list-utf16",
+   "ck-chain-builder-list"
+  ],
+  "false_positive": {
+   "al-int-clean": "same-value derived-number conflation (S=10086 sent by the driver equals the case constant); a documented trade-off of value-keyed number registration, never reproduced on an isolated request"
+  },
+  "bench_case_fixes": "6 ck-* cases whose own code returned a clean literal or a constant were corrected in the bench (db8c544)",
+  "engine_patch": "docs/taint-problems/patches/2026-12-15-taint-chain-fixes.patch"
  }
 }
