@@ -1,8 +1,8 @@
 diff --git a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java
-index 71ef4377..fef100ab 100644
+index 71ef4377..a75ddb0d 100644
 --- a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java
 +++ b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java
-@@ -604,20 +604,49 @@ public final class TaintBridge {
+@@ -604,20 +604,44 @@ public final class TaintBridge {
      if (stack.isEmpty()) {
        return false;
      }
@@ -45,19 +45,14 @@ index 71ef4377..fef100ab 100644
 +      if (link.source != null && !link.source.isEmpty()) {
 +        return true;
 +      }
-+      if (link.via == null) {
-+        continue;
-+      }
-+      ArrayList<Range> inner = lookup(link.via);
-+      if (inner == null) {
-+        // The carrier is gone; the link has nothing left to resolve.
-+        continue;
-+      }
-+      if (!inner.isEmpty()) {
++      if (link.via != null) {
++        // The link points at a live carrier. Whether it carries an interval or not (a JDK class
++        // whose constructor could not be woven carries none), the value is still bound to the
++        // attacker's flow through a reachable object — the same answer resolveVia gives it.
          return true;
        }
      }
-@@ -789,6 +818,39 @@ public final class TaintBridge {
+@@ -789,6 +813,39 @@ public final class TaintBridge {
      return resolveVia(merged);
    }
  
@@ -97,7 +92,7 @@ index 71ef4377..fef100ab 100644
    /**
     * A slice recorded {@code via} an intermediary is answered from the intermediary's current
     * marks, projected onto the slice's own interval. When the intermediary can no longer be read
-@@ -818,6 +880,11 @@ public final class TaintBridge {
+@@ -818,6 +875,11 @@ public final class TaintBridge {
        }
        ArrayList<Range> inner = lookup(range.via);
        if (inner == null || inner.isEmpty()) {
@@ -109,7 +104,7 @@ index 71ef4377..fef100ab 100644
          out.add(new Range(range.start, range.end, range.source));
          continue;
        }
-@@ -825,20 +892,31 @@ public final class TaintBridge {
+@@ -825,20 +887,31 @@ public final class TaintBridge {
        int span = range.end - range.start;
        for (int j = 0; j < inner.size(); j++) {
          Range child = inner.get(j);
