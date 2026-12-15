@@ -1,5 +1,5 @@
 diff --git a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java
-index 71ef4377..cc142955 100644
+index 71ef4377..53388553 100644
 --- a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java
 +++ b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java
 @@ -86,12 +86,28 @@ public final class TaintBridge {
@@ -110,7 +110,7 @@ index 71ef4377..cc142955 100644
      if (entered) {
        leave();
      }
-@@ -604,26 +615,55 @@ public final class TaintBridge {
+@@ -604,23 +615,59 @@ public final class TaintBridge {
      if (stack.isEmpty()) {
        return false;
      }
@@ -119,11 +119,16 @@ index 71ef4377..cc142955 100644
 -    // one inside another) fall through to the full walk.
      if (stack.size() == 1) {
        Scope only = stack.peekFirst();
-       return only != null
+-      return only != null
++      if (only != null
            && (hasRange(only.marks.get(value))
                || hasRange(only.interned.get(value))
 -              || hasRange(only.vias.get(value)));
-+              || hasTaintedVia(only.vias.get(value)));
++              || hasTaintedVia(only.vias.get(value)))) {
++        return true;
++      }
++      Object shared = sharedCarrierOf(value);
++      return shared != null && hasAnyMark(shared);
      }
      for (Scope scope : stack) {
        if (hasRange(scope.marks.get(value))
@@ -133,9 +138,12 @@ index 71ef4377..cc142955 100644
          return true;
        }
      }
-     return false;
-   }
- 
++    // A cross-thread link (a CompletableFuture completion value) counts when it resolves to a
++    // real source; this is the cold fallback the per-thread tables do not cover.
++    Object shared = sharedCarrierOf(value);
++    return shared != null && hasAnyMark(shared);
++  }
++
 +  /**
 +   * A {@code vias} entry is a link, not a mark: a reader built over a clean literal is linked to
 +   * that literal but must not be tainted. The link counts only when it resolves to a real source —
@@ -165,16 +173,26 @@ index 71ef4377..cc142955 100644
 +        }
 +      }
 +    }
-+    return false;
-+  }
-+
-   private static boolean hasRange(ArrayList<Range> ranges) {
-     return ranges != null && !ranges.isEmpty();
-   }
-@@ -789,6 +829,52 @@ public final class TaintBridge {
-     return resolveVia(merged);
+     return false;
    }
  
+@@ -786,9 +833,64 @@ public final class TaintBridge {
+         merged.addAll(linked);
+       }
+     }
+-    return resolveVia(merged);
++    ArrayList<Range> resolved = resolveVia(merged);
++    if (resolved == null || resolved.isEmpty()) {
++      // No per-thread answer: fall back to a cross-thread link (a CompletableFuture completion
++      // value produced on a pool thread and read on the request thread). Cold path only.
++      Object shared = sharedCarrierOf(value);
++      if (shared != null) {
++        return resolveVia(lookup(shared));
++      }
++    }
++    return resolved;
++  }
++
 +  /**
 +   * The carriers {@code value} was linked to via {@link #setVia}, unresolved. Unlike {@link
 +   * #lookup}, this does not project the carrier's marks, so a caller can still see the intermediary
@@ -206,8 +224,8 @@ index 71ef4377..cc142955 100644
 +      }
 +    }
 +    return out;
-+  }
-+
+   }
+ 
 +  /**
 +   * Resolve depth for this thread: a via cycle (A links to B which links back to A) would recurse
 +   * forever, so the walk is bounded. Beyond the bound the link is treated as a plain carrier.
@@ -224,7 +242,7 @@ index 71ef4377..cc142955 100644
    /**
     * A slice recorded {@code via} an intermediary is answered from the intermediary's current
     * marks, projected onto the slice's own interval. When the intermediary can no longer be read
-@@ -796,6 +882,24 @@ public final class TaintBridge {
+@@ -796,6 +898,24 @@ public final class TaintBridge {
     * outlives the carrier, which is what a stored/streamed value needs.
     */
    private static ArrayList<Range> resolveVia(ArrayList<Range> merged) {
@@ -249,7 +267,7 @@ index 71ef4377..cc142955 100644
      if (merged == null) {
        return null;
      }
-@@ -818,27 +922,43 @@ public final class TaintBridge {
+@@ -818,27 +938,43 @@ public final class TaintBridge {
        }
        ArrayList<Range> inner = lookup(range.via);
        if (inner == null || inner.isEmpty()) {
@@ -301,7 +319,7 @@ index 71ef4377..cc142955 100644
          }
        }
      }
-@@ -1109,13 +1229,9 @@ public final class TaintBridge {
+@@ -1109,13 +1245,9 @@ public final class TaintBridge {
      //  - a toString that is itself a sink would recurse. The render depth stops it: a nested emit
      //    during a render reports nothing, and the outer call still does.
      int[] nesting = RENDER_DEPTH.get();
@@ -316,7 +334,7 @@ index 71ef4377..cc142955 100644
      nesting[0]++;
      String argument;
      try {
-@@ -1164,13 +1280,9 @@ public final class TaintBridge {
+@@ -1164,13 +1296,9 @@ public final class TaintBridge {
        // Reporting it would recurse (an IAST observer's reporting path can itself touch a woven
        // sink); the outer call has the flow and reports it.
        int[] dispatchDepth = DISPATCH_DEPTH.get();
@@ -331,7 +349,87 @@ index 71ef4377..cc142955 100644
        dispatchDepth[0]++;
        try {
          for (int i = 0; i < OBSERVERS.size(); i++) {
-@@ -1673,6 +1785,26 @@ public final class TaintBridge {
+@@ -1570,6 +1698,79 @@ public final class TaintBridge {
+     }
+   }
+ 
++  /**
++   * Cross-thread links: a {@code CompletableFuture}'s completion value is produced on a pool
++   * thread and read back on the request thread, so a per-thread {@code Scope} link cannot carry
++   * it. The entry is weak on both sides (a completed future and its value are short-lived), and
++   * it is consulted only when the per-thread link resolves to nothing — a cold fallback, not the
++   * hot path.
++   */
++  private static final java.util.Map<Object, Object> SHARED_VIAS =
++      new java.util.concurrent.ConcurrentHashMap<Object, Object>();
++
++  /** Record that {@code value} re-exports {@code carrier}'s marks across threads (weak). */
++  public static void setViaShared(Object value, Object carrier) {
++    if (value == null || carrier == null || value == carrier || !hasScope()) {
++      return;
++    }
++    // Drop the stale entries first: their referents are likely collected by now, and the table
++    // would otherwise grow for the JVM's lifetime. An explicit loop, not removeIf: a lambda in
++    // this bootstrap-injected class would pull in LambdaMetafactory.
++    java.util.Iterator<Object> it = SHARED_VIAS.values().iterator();
++    while (it.hasNext()) {
++      Object entry = it.next();
++      if (entry instanceof WeakValue && ((WeakValue) entry).get() == null) {
++        it.remove();
++      }
++    }
++    if (SHARED_VIAS.size() > 4096) {
++      SHARED_VIAS.clear();
++    }
++    SHARED_VIAS.put(new WeakKey(value), new WeakValue(carrier));
++  }
++
++  /** The cross-thread carrier of {@code value}, or {@code null} when none was recorded. */
++  public static Object sharedCarrierOf(Object value) {
++    // The table is empty for almost every request (only a CompletableFuture completion fills it),
++    // so the empty check keeps the hot path from paying a hash lookup per value.
++    if (SHARED_VIAS.isEmpty() || value == null) {
++      return null;
++    }
++    Object found = SHARED_VIAS.get(new WeakKey(value));
++    return found instanceof WeakValue ? ((WeakValue) found).get() : null;
++  }
++
++  /** A weak identity key: a future must not be pinned alive by the link table. */
++  static final class WeakKey extends java.lang.ref.WeakReference<Object> {
++    private final int hash;
++
++    WeakKey(Object referent) {
++      super(referent);
++      this.hash = System.identityHashCode(referent);
++    }
++
++    @Override
++    public int hashCode() {
++      return hash;
++    }
++
++    @Override
++    public boolean equals(Object other) {
++      if (!(other instanceof WeakKey)) {
++        return false;
++      }
++      Object mine = get();
++      return mine != null && mine == ((WeakKey) other).get();
++    }
++  }
++
++  /** A weak carrier reference. */
++  static final class WeakValue extends java.lang.ref.WeakReference<Object> {
++    WeakValue(Object referent) {
++      super(referent);
++    }
++  }
++
+   private static boolean hasLabel(ArrayList<Range> ranges, String label) {
+     for (int i = 0; i < ranges.size(); i++) {
+       if (label.equals(ranges.get(i).source)) {
+@@ -1673,6 +1874,26 @@ public final class TaintBridge {
      }
    }
  
@@ -358,7 +456,7 @@ index 71ef4377..cc142955 100644
    public static Object capture() {
      ArrayDeque<Scope> stack = STACK.get();
      ArrayList<IdentityHashMap<Object, ArrayList<Range>>> scopes =
-@@ -1727,6 +1859,31 @@ public final class TaintBridge {
+@@ -1727,6 +1948,31 @@ public final class TaintBridge {
      }
    }
  
@@ -391,10 +489,10 @@ index 71ef4377..cc142955 100644
     * Whether this thread's stack exists at all. Package-private for the test that pins the invariant
     * every taint helper's compiled profile depends on; a null stack is a bug, not a state.
 diff --git a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridgeClasses.java b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridgeClasses.java
-index 9104d37a..1fa03e4a 100644
+index 9104d37a..8ebe688d 100644
 --- a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridgeClasses.java
 +++ b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridgeClasses.java
-@@ -38,10 +38,14 @@ public final class TaintBridgeClasses {
+@@ -38,10 +38,17 @@ public final class TaintBridgeClasses {
      PREFIX + "TaintBridge$Scope.class",
      PREFIX + "TaintBridge$SnapshotData.class",
      // STACK's initial value: the ThreadLocal is created in TaintBridge's static init, so this
@@ -403,6 +501,9 @@ index 9104d37a..1fa03e4a 100644
 +    // goes for the per-thread counters and the exec-frame deque below.
      PREFIX + "TaintBridge$EmptyScopeStack.class",
 +    PREFIX + "TaintBridge$PerThreadCounter.class",
++    // The cross-thread link table's weak references (CompletableFuture completion values).
++    PREFIX + "TaintBridge$WeakKey.class",
++    PREFIX + "TaintBridge$WeakValue.class",
 +    PREFIX + "TaintBridge$ExecFrames.class",
      // The range orders coalesce() sorts with. They were anonymous classes once, which no list
 -    // could name stably: $1/$2/$3 shift whenever the file gains another anonymous class.
@@ -1636,10 +1737,20 @@ index d516a0e1..1f58314e 100644
      private final ConcatClassVisitor owner;
      private final int firstFreeLocal;
 diff --git a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintFoldTransformer.java b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintFoldTransformer.java
-index 7769062b..58574955 100644
+index 7769062b..7874d67a 100644
 --- a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintFoldTransformer.java
 +++ b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintFoldTransformer.java
-@@ -56,12 +56,502 @@ public final class TaintFoldTransformer implements ClassFileTransformer {
+@@ -25,6 +25,9 @@ public final class TaintFoldTransformer implements ClassFileTransformer {
+ 
+   private static final String PROPAGATION =
+       "com/github/cc11001100/weavergirl/api/taint/TaintPropagation";
++  /** {@code TaintBridge}, the bootstrap class that owns the cross-thread link table. */
++  private static final String PROPAGATION_LINK =
++      "com/github/cc11001100/weavergirl/api/taint/TaintBridge";
+   /** {@code (Object source, Object target)V} — the plain descriptor, no method name in it. */
+   private static final String PROPAGATE = "(Ljava/lang/Object;Ljava/lang/Object;)V";
+   /** {@code (Object dest, Object source, int from, int to)V}. */
+@@ -56,12 +59,601 @@ public final class TaintFoldTransformer implements ClassFileTransformer {
        if ("java/util/Arrays".equals(className)) {
          return rewriteArrays(classfileBuffer);
        }
@@ -1649,6 +1760,9 @@ index 7769062b..58574955 100644
 +      }
 +      if ("java/io/Reader".equals(className)) {
 +        return rewriteReaderArray(classfileBuffer);
++      }
++      if ("java/util/concurrent/CompletableFuture".equals(className)) {
++        return rewriteCompletableFuture(classfileBuffer);
 +      }
 +      // The JDK's built-in DOM parser (com.sun.org.apache.xerces.internal): the builder hands the
 +      // attacker bytes to the parser and getTextContent() reads the text back out. These classes
@@ -1671,6 +1785,102 @@ index 7769062b..58574955 100644
      }
    }
  
++  /**
++   * {@code CompletableFuture}: a completion value is produced on a pool thread and read back on
++   * the request thread, so the link has to be cross-thread. {@code thenApply(...)} links the
++   * derived stage to its receiver; {@code complete(value)} links the future to the value;
++   * {@code get()/join()} hands the future's (possibly cross-thread) origin to the read result.
++   * Both sides go through {@code TaintBridge}'s weak cross-thread table.
++   */
++  private static byte[] rewriteCompletableFuture(byte[] classfileBuffer) {
++    final boolean[] changed = {false};
++    ClassReader reader = new ClassReader(classfileBuffer);
++    ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
++    reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
++      @Override
++      public MethodVisitor visitMethod(
++          int access, String name, String descriptor, String signature, String[] exceptions) {
++        MethodVisitor delegate = super.visitMethod(access, name, descriptor, signature, exceptions);
++        // thenApply/thenApplyAsync(fn) -> CompletableFuture: link the result to the receiver (this).
++        if (("thenApply".equals(name) || "thenApplyAsync".equals(name))
++            && descriptor.startsWith("(Ljava/util/function/Function;")
++            && descriptor.endsWith("Ljava/util/concurrent/CompletableFuture;")) {
++          changed[0] = true;
++          return new LinkThisToResultVisitor(delegate, "setViaShared");
++        }
++        // complete(value)Z / completeExceptionally: link the future (this) to the value (slot 1).
++        if ("complete".equals(name) && "(Ljava/lang/Object;)Z".equals(descriptor)) {
++          changed[0] = true;
++          return new LinkArgToThisVisitor(delegate, "setViaShared");
++        }
++        // get()/join(): the returned value inherits the future's origin.
++        if ((("get".equals(name) && "()Ljava/lang/Object;".equals(descriptor))
++                || ("join".equals(name) && "()Ljava/lang/Object;".equals(descriptor)))
++            || ("get".equals(name) && descriptor.startsWith("(J"))) {
++          changed[0] = true;
++          return new JdkLinkResultVisitor(delegate, "propagateSourceOf");
++        }
++        return delegate;
++      }
++    }, 0);
++    return changed[0] ? writer.toByteArray() : null;
++  }
++
++  /** At ARETURN: {@code setViaShared(this, result)} — the receiver re-exports the new stage. */
++  private static final class LinkThisToResultVisitor extends MethodVisitor {
++    private final String target;
++
++    LinkThisToResultVisitor(MethodVisitor delegate, String target) {
++      super(Opcodes.ASM9, delegate);
++      this.target = target;
++    }
++
++    @Override
++    public void visitInsn(int opcode) {
++      if (opcode == Opcodes.ARETURN) {
++        // Stack [result]: DUP -> [result, result]; ALOAD 0 -> [result, result, this]; call
++        // setViaShared(result, this) (it takes value, carrier), leaves [result].
++        super.visitInsn(Opcodes.DUP);
++        super.visitVarInsn(Opcodes.ALOAD, 0);
++        super.visitMethodInsn(Opcodes.INVOKESTATIC, PROPAGATION_LINK, "setViaShared", PROPAGATE, false);
++      }
++      super.visitInsn(opcode);
++    }
++
++    @Override
++    public void visitMaxs(int maxStack, int maxLocals) {
++      super.visitMaxs(maxStack + 2, maxLocals);
++    }
++  }
++
++  /** At RETURN: {@code setViaShared(this, arg1)} — the future re-exports the completed value. */
++  private static final class LinkArgToThisVisitor extends MethodVisitor {
++    private final String target;
++
++    LinkArgToThisVisitor(MethodVisitor delegate, String target) {
++      super(Opcodes.ASM9, delegate);
++      this.target = target;
++    }
++
++    @Override
++    public void visitInsn(int opcode) {
++      if (opcode == Opcodes.IRETURN) {
++        // IRETURN carries the boolean complete() result. Save it, link, reload.
++        super.visitVarInsn(Opcodes.ISTORE, 8);
++        super.visitVarInsn(Opcodes.ALOAD, 0); // this (the future)
++        super.visitVarInsn(Opcodes.ALOAD, 1); // the value
++        super.visitMethodInsn(Opcodes.INVOKESTATIC, PROPAGATION_LINK, "setViaShared", PROPAGATE, false);
++        super.visitVarInsn(Opcodes.ILOAD, 8);
++      }
++      super.visitInsn(opcode);
++    }
++
++    @Override
++    public void visitMaxs(int maxStack, int maxLocals) {
++      super.visitMaxs(maxStack + 2, Math.max(maxLocals, 9));
++    }
++  }
++
 +  /**
 +   * {@code DocumentBuilderImpl.parse(InputSource)}: the produced {@code Document} is linked to the
 +   * input source (via a whole-object link), so the text a later {@code getTextContent()} reads
@@ -2142,7 +2352,7 @@ index 7769062b..58574955 100644
    private static byte[] rewrite(byte[] classfileBuffer, Hook hook) {
      ClassReader reader = new ClassReader(classfileBuffer);
      ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
-@@ -123,6 +613,16 @@ public final class TaintFoldTransformer implements ClassFileTransformer {
+@@ -123,6 +715,16 @@ public final class TaintFoldTransformer implements ClassFileTransformer {
          changed = true;
          return new ArrayCopyMethodVisitor(d, /*range*/ true);
        }
@@ -2160,7 +2370,7 @@ index 7769062b..58574955 100644
      }
    }
 diff --git a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintInstrumentation.java b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintInstrumentation.java
-index cc6a5e5b..d148fef7 100644
+index cc6a5e5b..06e2ddca 100644
 --- a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintInstrumentation.java
 +++ b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintInstrumentation.java
 @@ -134,22 +134,81 @@ public final class TaintInstrumentation {
@@ -2251,7 +2461,7 @@ index cc6a5e5b..d148fef7 100644
            .installOn(instrumentation);
      } catch (Throwable ignored) {
        // number rendering and code-point streams are additive; string tracking still works
-@@ -174,13 +233,46 @@ public final class TaintInstrumentation {
+@@ -174,13 +233,49 @@ public final class TaintInstrumentation {
        // Base64 may not be loaded yet; force-load then retransform so the hooks apply either way.
        java.util.Base64.getEncoder();
        java.util.Base64.getDecoder();
@@ -2277,6 +2487,9 @@ index cc6a5e5b..d148fef7 100644
 +        javax.xml.parsers.DocumentBuilder domBuilder =
 +            javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder();
 +        domBuilder.parse(new java.io.ByteArrayInputStream(new byte[0]));
++        // CompletableFuture is defined at startup; force-load and retransform it for the
++        // cross-thread link hooks (thenApply/complete/get).
++        java.util.concurrent.CompletableFuture.completedFuture("x");
 +      } catch (Throwable ignored) {
 +        // a closed/absent class is not fatal; the remaining hooks still apply
 +      }
@@ -2303,7 +2516,7 @@ index cc6a5e5b..d148fef7 100644
          }
        }
      } catch (Throwable ignored) {
-@@ -223,6 +315,28 @@ public final class TaintInstrumentation {
+@@ -223,6 +318,29 @@ public final class TaintInstrumentation {
      }
    }
  
@@ -2322,6 +2535,7 @@ index cc6a5e5b..d148fef7 100644
 +        || n.equals("java.util.Properties") || n.equals("java.util.Scanner")
 +        || n.equals("java.io.DataInputStream") || n.equals("java.io.Reader")
 +        || n.equals("java.io.PipedInputStream")
++        || n.equals("java.util.concurrent.CompletableFuture")
 +        || n.equals("com.sun.org.apache.xerces.internal.jaxp.DocumentBuilderImpl")
 +        || n.equals("com.sun.org.apache.xerces.internal.dom.ParentNode")
 +        || n.equals("com.sun.org.apache.xerces.internal.dom.NodeImpl")

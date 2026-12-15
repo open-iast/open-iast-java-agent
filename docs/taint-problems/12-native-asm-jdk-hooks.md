@@ -97,3 +97,25 @@
 **结果**：真实 GAP 从 11 降到 **8**，且这 8 条全部是更早 baseline 就记录的既定取舍/靶场自相矛盾，本轮**零新增 gap**、零新增崩溃。
 
 **踩坑记录**：`LinkSpec.matches()` 在 `<init>` 时只按 label 分支（ReaderOf/WriterOf），我起初把 `PipeIn` 的匹配放进了 `matchesRead`（读方法路径），构造钩因此永不生效——`matches()` 与 `matchesRead()` 是两条路径，构造类 label 必须在 `matches()` 里。
+
+## 七、2026-12-15（四）：两条状态空间用例
+
+上一节留下的 8 条里，`cf-stage-chained` 与 `cf-threadlocal-cross` 是状态空间族的两条。逐条处理：
+
+### 7.1 `cf-stage-chained`（`thenApply` 跨线程组合）——修掉
+
+`first.complete(raw)` 在池线程，`second = first.thenApply(v -> v + "|2")` 的 lambda 在**完成线程**产出新串；`second.get()` 回到请求线程，新串的标留在 worker scope，请求线程读不到。`supplyAsync + get` 之所以能带标，是因为它返回的是**同一个对象**（`raw` 的引用），身份保住了；`thenApply` 造了新串，身份断。
+
+修法：`CompletableFuture` 的原生钩 + `TaintBridge` 的**跨线程弱引用 link 表**（`SHARED_VIAS`）：
+
+- `thenApply/thenApplyAsync(fn)` → `setViaShared(result, this)`（stage 链到上游）；
+- `complete(value)` → `setViaShared(this, value)`（future 链到完成值）；
+- `get()/join()` → `propagateSourceOf(result, this)`（读出的值继承 future）。
+
+`SHARED_VIAS` 两侧都是弱引用（完成的 future 与值都是短命的），只在 per-thread scope **解析为空**时作为冷兜底查询；`hasAnyMark` 也在 fast-path 命中失败后才查它（表为空时 `isEmpty()` 直接跳过，热路径不付哈希查找）。清理用显式 `Iterator` 循环，不用 `removeIf`——bootstrap 注入类里的 lambda 会拉进 `LambdaMetafactory`。
+
+### 7.2 `cf-threadlocal-cross`——用例改判为对照
+
+`TL.set(raw)` 在请求线程，`pool.submit(TL::get)` 在 worker 读 —— Java 语义下 `ThreadLocal` 按线程隔离，worker 读到 **`null`**，用例里 `sql(null)` 直接返回 `""`。**没有任何值进入 sink**，`expect=REPORT` 本身不成立（要求引擎凭空造出 JVM 根本不产生的值）。改为 `expectNoReport`（对照）：正确的引擎应静默。
+
+**结果**：真实 GAP 从 8 降到 **6**，剩余 6 条全是更早 baseline 的既定取舍（serde 整对象、truncated redirect、boolean 常量分支、copyOfRange），零新增 gap、零崩溃。

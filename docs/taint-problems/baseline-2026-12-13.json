@@ -156,7 +156,7 @@
   "engine": "weaver-girl-agent 1.1.0 + open-iast plugins; -Dweavergirl.taint.derivedArithmetic=true -Dweavergirl.taint.arrayStore=true -Dweavergirl.taint.arrayStorePackages=com.example.taintbench; adaptiveSampling=false",
   "measured": {
    "cases_run": 3516,
-   "true_gaps": 8,
+   "true_gaps": 6,
    "true_false_positives": 17
   },
   "fixes_this_round": [
@@ -182,9 +182,7 @@
    "fin-acc-serde-set-clean",
    "mx-truncate-redirect",
    "df-truncated-redirect",
-   "al-boolean-render",
-   "cf-stage-chained",
-   "cf-threadlocal-cross"
+   "al-boolean-render"
   ],
   "gap_notes": {
    "prior_or_tradeoff": "ex-acc-copy-range-clean / fin-acc-serde-item-clean / fin-acc-serde-set-clean / mx-truncate-redirect / df-truncated-redirect / al-boolean-render / cf-stage-chained / cf-threadlocal-cross were already in the baseline: bench self-contradictions, documented whole-object serde trade-offs, truncated-redirect content checks, boolean constant branch, CompletableFuture on a bootstrap class, and a cross-thread ThreadLocal with no Java-visible value",
@@ -202,6 +200,10 @@
    "ck-stream-pipeStream": "PipedInputStream(PipedOutputStream) constructor link; the case was moved to a single thread (the payload fits the 4096 buffer), because the cross-thread write is a scope boundary (a worker's marks do not flow back), which the async family already covers",
    "ck-parse-xmlDocumentText": "raw xerces hooks: DocumentBuilderImpl.parse(InputSource) records the parse source scope-wide, ParentNode/NodeImpl.getTextContent() inherits it (com.sun.* is excluded by the main weave policy, so these are raw-transformed, and parse/getTextContent have no native intrinsic)"
   },
-  "remaining_gap_cause": "all eight predate this round: bench self-contradictions (ex-acc-copy-range-clean), whole-object serde trade-offs (fin-acc-serde-*-clean), truncated-redirect content checks (mx/df-truncated-redirect), a boolean constant branch (al-boolean-render), CompletableFuture on a bootstrap class (cf-stage-chained), and a cross-thread ThreadLocal with no Java-visible value (cf-threadlocal-cross)"
+  "remaining_gap_cause": "all six predate this round: bench self-contradiction (ex-acc-copy-range-clean), whole-object serde trade-offs (fin-acc-serde-*-clean), truncated-redirect content checks (mx/df-truncated-redirect), and a boolean constant branch (al-boolean-render)",
+  "state_space_cases_fixed_2026_12_15_r4": {
+   "cf-stage-chained": "CompletableFuture raw hooks: thenApply -> setViaShared(result,self), complete(value) -> setViaShared(this,value), get()/join() -> propagateSourceOf(result,this); the cross-thread link table is weak on both sides and read only as a cold fallback when the per-thread scope has no answer",
+   "cf-threadlocal-cross": "reclassified as a control: a ThreadLocal written on the request thread and read on a worker reads null by Java semantics, so no attacker value can reach the sink; the earlier REPORT expectation would need the engine to invent a value the JVM never delivers. expectNoReport now."
+  }
  }
 }
