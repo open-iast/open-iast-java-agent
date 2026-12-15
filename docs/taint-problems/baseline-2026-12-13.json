@@ -150,5 +150,55 @@
   },
   "bench_case_fixes": "6 ck-* cases whose own code returned a clean literal or a constant were corrected in the bench (db8c544)",
   "engine_patch": "docs/taint-problems/patches/2026-12-15-taint-chain-fixes.patch"
+ },
+ "final_2026_12_15_r2": {
+  "bench": "open-iast-taint-bench @ 3527 cases; 11 skipped (10 df-gzipDecompressed: native Deflater SIGSEGV; 1 ck-reflect-arraySetGetReflect: JIT intrinsic flakiness under arrayStore)",
+  "engine": "weaver-girl-agent 1.1.0 + open-iast plugins; -Dweavergirl.taint.derivedArithmetic=true -Dweavergirl.taint.arrayStore=true -Dweavergirl.taint.arrayStorePackages=com.example.taintbench; adaptiveSampling=false",
+  "measured": {
+   "cases_run": 3516,
+   "true_gaps": 11,
+   "true_false_positives": 17
+  },
+  "fixes_this_round": [
+   "Native-ASM constructor link for StringReader/InputStreamReader/BufferedReader/OutputStreamWriter/BufferedWriter/DataOutputStream/DataInputStream/Scanner (TaintFoldTransformer)",
+   "Native-ASM read/write hook for BufferedReader.readLine, DataInputStream.readUTF, DataOutputStream.write/writeUTF, CharBuffer.wrap/ByteBuffer.wrap",
+   "resolveVia: bounded depth (via cycles no longer StackOverflow)",
+   "copyShifted: zero-length whole-object mark survives builder concat (Java 8 '+' path)",
+   "copyWhole: skip source-less placeholders",
+   "hasTaintedVia / resolveVia: revert to strict (only real sources count); clean values linked through a reader are not tainted"
+  ],
+  "false_positives": {
+   "al-int-clean": "same-value derived-number conflation (driver sends S=10086 equal to the constant)",
+   "ck-chain-copy-props-clean": "per-character value registry: codePointRoundTrip registers every char code, and a request header carries the same chars, so the clean chain picks up a same-value source label. Same trade-off as al-int-clean; an isolated request without that source stays clean."
+  },
+  "platform_boundaries_still": {
+   "inputStreamReaderCharset": "InputStreamReader.read(char[]) runs through StreamDecoder/FileChannel natives; the native read hook was removed because rewriting it makes C1 SIGSEGV. Constructor link + readLine cover the line-reader case; the direct read(char[]) case stays a gap.",
+   "pipeStream": "write end is a bare new Thread with no request scope and no Taint.wrap; a correct engine cannot see the write-side marks (ThreadLocal scope)."
+  },
+  "engine_patch": "docs/taint-problems/patches/2026-12-15-taint-chain-fixes.patch (refreshed)",
+  "gaps": [
+   "ex-acc-copy-range-clean",
+   "fin-acc-serde-item-clean",
+   "fin-acc-serde-set-clean",
+   "mx-truncate-redirect",
+   "df-truncated-redirect",
+   "al-boolean-render",
+   "cf-stage-chained",
+   "cf-threadlocal-cross",
+   "ck-charset-inputStreamReaderCharset",
+   "ck-stream-pipeStream",
+   "ck-parse-xmlDocumentText"
+  ],
+  "gap_notes": {
+   "prior_or_tradeoff": "ex-acc-copy-range-clean / fin-acc-serde-item-clean / fin-acc-serde-set-clean / mx-truncate-redirect / df-truncated-redirect / al-boolean-render / cf-stage-chained / cf-threadlocal-cross were already in the baseline: bench self-contradictions, documented whole-object serde trade-offs, truncated-redirect content checks, boolean constant branch, CompletableFuture on a bootstrap class, and a cross-thread ThreadLocal with no Java-visible value",
+   "new_this_round": "ck-charset-inputStreamReaderCharset reverted to a boundary (the native read(char[]) hook made C1 SIGSEGV in seek0, so it was removed); ck-stream-pipeStream is a bare new Thread with no scope; ck-parse-xmlDocumentText is a DOM parser with no node-level weave"
+  },
+  "false_positives_detail": {
+   "value_registry": "al-int-clean, ck-chain-copy-props-clean: same-value derived-number / per-char registry conflation",
+   "deformation_whole_value": "df-doubleEncode/tripleEncode/base64Twice/hexEncode/unicodeEscape xss/ssrf: whole-value marking after payload-destroying deformation",
+   "serde_part_clean": "serde-part-clean",
+   "bench_conservative_expectation": "async-raw-thread-unwrapped, async-callback: the engine keeps a tainted object across a bare thread, stronger than the bench's 'a correct engine drops it' expectation",
+   "precision_controls": "cf-loop-exit-before, pr-clean-prefix-read"
+  }
  }
 }

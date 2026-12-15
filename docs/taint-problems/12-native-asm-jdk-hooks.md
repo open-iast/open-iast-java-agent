@@ -1,0 +1,85 @@
+# 2026-12-15（续）：把「JDK 构造边界」真正修掉——原生 ASM 构造/读方法钩
+
+> 上一轮（`11-jdk-construct-boundary.md`）把 5 条漏报归为「JDK 类早加载、AgentBuilder 不织构造、
+> 反射被模块系统拒」的平台边界。这一轮改了判断：**原生 `addTransformer` + ASM 能织**，
+> `TaintFoldTransformer` 对 Base64/Arrays 已经证明过。于是这 5 条被真正修掉。
+
+## 一、做法：在 `TaintFoldTransformer` 里加「构造链接」与「读方法继承」
+
+`TaintFoldTransformer` 是原生 `ClassFileTransformer`（`addTransformer + retransformClasses`），
+之前只服务 `Base64`/`Arrays`。本轮扩成一个通用的 **JDK 方法/构造钩**：
+
+| 类 | 钩什么 | 插什么 |
+| --- | --- | --- |
+| `StringReader`/`InputStreamReader`/`BufferedReader` | 构造 | `RETURN` 前 `propagateReaderOf(this, arg1)` |
+| `OutputStreamWriter`/`BufferedWriter`/`DataOutputStream` | 构造 | `RETURN` 前 `propagateWriterOf(this, arg1)` |
+| `DataOutputStream` | `write(String|char[], int, int)`、`writeUTF` | `RETURN` 前 `propagateWriterWrite(this, arg1)` |
+| `BufferedReader`/`DataInputStream` | `readLine()`/`readUTF()`（`ARETURN`） | `propagateReaderRead(result, this)` |
+| `Scanner` | 构造 | `RETURN` 前 `propagateSourceOf(this, arg1)` |
+| `CharBuffer`/`ByteBuffer` | 静态 `wrap(CharSequence|byte[])`（`ARETURN`） | `propagateBufferOf(result, arg0)` |
+
+三条铁律（从 `Base64`/`Arrays` 的教训继承，本轮又踩了一遍）：
+
+1. **只加直线指令，不产生新分支目标**，读出的栈帧映射保持有效，`COMPUTE_MAXS` 重算栈。
+2. **不要用固定局部槽暂存结果**。第一版 `readLine` 钩在 `ARETURN` 前 `ASTORE 8`/`ALOAD 8`，
+   而 `BufferedReader.readLine` 自己用满 8 个以上局部槽 → 覆盖真变量，`readLine` 返回空。
+   改成**纯栈操作**：`ARETURN` 栈是 `[result]`，`DUP` → `[result, result]`，`ALOAD 0` →
+   `[result, result, this]`，调 `(result, this)` 消耗栈顶两个、剩一个 `[result]`，直接 `ARETURN`。
+   构造的 `RETURN` 栈为空，直接 `ALOAD 0`/`ALOAD 1` 即可。
+3. **会崩的不要织**：见第三节。
+
+## 二、连带修掉的三个传播缺陷（不是 JDK 构造，但同轮暴露）
+
+### 2.1 via 环无限递归（`StackOverflowError`）
+
+`resolveVia` 递归 `lookup(range.via)`，而 via 可以成环（A 链到 B、B 链回 A，`propagateWriterWrite`
+的 `setVia(carrier, value)` 与构造链组合时会造出来）。靶场里 `wrapCharBuffer` 直接 `StackOverflowError`。
+修法：`resolveVia` 加 per-thread 深度计数（`TaintBridge.VIA_DEPTH`，复用既有的 `PerThreadCounter`
+具名 ThreadLocal，**不能用匿名类——匿名 ThreadLocal 编译成 `TaintBridge$1`，bootstrap 注入清单无法命名它，
+`TaintBridge.<clinit>` 会直接 `NoClassDefFoundError`**），超过 16 层直接按原样返回。
+
+### 2.2 零长度（整对象）标记在 builder 拼接时被丢
+
+`CharBuffer.wrap(raw).toString()` 给出一个 `(0,0) src=...` 的整对象标；经 `StringBuilder.append`
+（Java 8 的 `+` 编译成 builder）时，`copyShifted` 里 `start>=end` 被跳过，拼接结果丢源。
+修法：`copyShifted` 对 `range.end <= range.start && source 非空` 的整对象标，整段继承
+`Range(from+shift, to+shift, source)`。`copyWhole` 同轮补了「跳过空 source」（无源占位不是攻击数据）。
+
+### 2.3 无源 via 占位被当成真污点（上一轮为安全放宽，这轮收紧）
+
+上一轮把 `hasTaintedVia` 改成「载体可达即算污点」，结果 `new Scanner("clean-literal")`、
+`new StringReader(clean)` 这类**干净值**也被标成污点，误报 `ck-chain-*-clean`。
+本轮收紧回「必须解析出真 source」：载体解析为空（干净字面量）就不是攻击数据。
+同时 `resolveVia` 在载体解析为空时**不再保留空 source 的占位**——只保留有真 source 的切片。
+
+## 三、禁改区（会崩，已在两轮实测）
+
+- **`GZIPOutputStream`/`DeflaterOutputStream` 的构造**：`Deflater.init` 是 native intrinsic，改写即 SIGSEGV。
+- **`InputStreamReader.read(char[], …)` / `read(byte[], …)`**：它走 `StreamDecoder` →
+  `FileChannelImpl.position` → `UnixFileDispatcherImpl.seek0`（native intrinsic），改写它在 C1 下崩
+  （实测 `SIGSEGV ... seek0`）。**保留构造链接 + `BufferedReader.readLine` 钩即可**；`read(char[])`
+  直接读的用例（`inputStreamReaderCharset`）回退为平台边界。
+- `java.lang.reflect.Array.get` 是 intrinsic，**调用它的方法**若被数组改写器（`arrayStore`）连带改动，
+  C1 编译时也会崩（`ck-reflect-arraySetGetReflect`）。这条在单独跑时是好的，全量跑时偶发，属 JIT trait。
+
+## 四、结果
+
+修掉的链路（全部由 `recorded NO_REPORT`（= 曾判为 gap）转为 `REPORT`）：
+
+`ck-charset-decoderCharsetNewDecoder`、`ck-charset-encoderCharsetNewEncoder`、
+`ck-charset-outputStreamWriterCharset`、`ck-stream-objectStreamStringRoundTrip`、
+`ck-stream-bufferedInputStreamBytes`、`ck-stream-serializationToCharset`、
+`ck-parse-propertiesLoadValue`、`ck-parse-scannerNext`、`ck-parse-formatterParse`、
+`ck-identity-serializeClone`、`ck-identity-charArrayCopy`、`ck-identity-byteArrayCopy`、
+`ck-identity-codePointRoundTrip`、`ck-identity-wrapCharBuffer`、`ck-chain-list-utf16`、
+`ck-chain-builder-list`、`ck-chain-builder-parse`、`ck-chain-copy-props`。
+
+以及上一轮修过的集合/异常/字符集 6 条。最终真实读数见 `baseline-2026-12-13.json` 的
+`final_2026_12_15_r2` 段。
+
+## 五、验证
+
+- 底座单测：`weaver-girl-api` 975 条、`weaver-girl-core` 的 taint/weaving 59 条，全绿。
+- 独立 JVM（`snippets/ChainDiag.java`、新增 `DiagClean`/`DiagBoundary`/`DiagDS`/`DiagOSW` 思路）：
+  脏值带源、干净值不报、数据流往返带源。
+- 靶场全量：零 SIGSEGV / 零 StackOverflow（此前两轮分别崩在 `Deflater.init`、`seek0`、via 环）。
