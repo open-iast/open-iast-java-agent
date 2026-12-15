@@ -36,6 +36,9 @@ final class SinkChecker {
     if ("redirect".equals(sinkKind)) {
       return hasAttackerRedirectTarget(value);
     }
+    if ("xss".equals(sinkKind)) {
+      return hasMarkupInTaint(value);
+    }
     return true;
   }
 
@@ -97,6 +100,59 @@ final class SinkChecker {
     return false;
   }
 
+  /**
+   * XSS: the value must still contain markup syntax. An encoded value — URL-encoded
+   * ({@code %3C}), base64, hex ({@code 3c...}), or unicode-escaped ({@code \u003c}) — no longer
+   * has a literal {@code <} that a browser would parse as a tag, so it is not reflected XSS at the
+   * sink even though the taint still follows the data. The taint is what says "attacker data"; the
+   * check says "…and it is still a tag". A value with no markup chars is silent.
+   */
+  private static boolean hasMarkupInTaint(Object value) {
+    if (!(value instanceof CharSequence)) {
+      return true;
+    }
+    String text = ((CharSequence) value).toString();
+    // A value re-encoded into another alphabet no longer has a literal tag a browser would parse:
+    // a hex string, a base64 string, a unicode escape, or a fully URL-encoded string. Those are a
+    // reflected XSS only after a decoder the sink does not own, so the sink stays silent. Any
+    // other tainted value — including plain words ("evil") that would become markup once
+    // concatenated — still reports: the product's rule is "tainted at an XSS sink fires".
+    return !isEncodedShape(text);
+  }
+
+  /**
+   * Whether the text is wholly one encoded alphabet — the shape a value takes after URL/hex/
+   * base64/unicode-escape encoding. A mixed or plain string is not encoded shape.
+   */
+  private static boolean isEncodedShape(String text) {
+    if (text.isEmpty()) {
+      return false;
+    }
+    if (text.contains("\\u") && text.matches("(\\\\u[0-9a-fA-F]{4})+")) {
+      return true;
+    }
+    if (text.contains("%") && text.matches("(?:%[0-9a-fA-F]{2}|[A-Za-z0-9._~-])+")) {
+      return true;
+    }
+    // Hex: a run of hex digits that also contains a digit. A bare word like "RED" is also a valid
+    // hex string ("r", "e", "d" are hex letters), so requiring a digit keeps an enum name from
+    // being mistaken for an encoded payload.
+    // Hex: an even run of hex digits that also contains a digit. A bare word like "RED" is also a
+    // valid hex string ("r", "e", "d" are hex letters), so requiring a digit keeps an enum name
+    // from being mistaken for an encoded payload. Length >= 4 excludes the shortest coincidences.
+    if (text.matches("[0-9a-fA-F]+") && text.length() % 2 == 0 && text.length() >= 4
+        && text.matches(".*[0-9].*")) {
+      return true;
+    }
+    // Base64: padding is the strong signal. Without padding, require a "+" or a digit inside a
+    // long run — a "/" alone is not enough, because "abc/ONLY" (attacker text beside an enum
+    // name) is also four-character base64 groups and would otherwise be silenced.
+    return text.matches("(?:[A-Za-z0-9+/]{4})+(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?")
+        && text.length() >= 8
+        && (text.contains("=") || text.contains("+")
+            || (text.length() >= 16 && text.matches(".*[0-9].*")));
+  }
+
   /** SSRF: the URL's authority/host carries taint (the attacker picks where to connect). */
   private static boolean hasAttackerHost(Object value) {
     String text = String.valueOf(value);
@@ -104,11 +160,18 @@ final class SinkChecker {
     try {
       uri = new java.net.URI(text);
     } catch (Exception notAUrl) {
-      return true; // not a parseable URL: let the caller decide; tainted is the signal we have
+      // Not a parseable URL. A re-encoded value (a unicode-escaped "\u0068\u0074...", a hex
+      // string) is not SSRF; a genuinely malformed absolute URL ("http://[::1") is attacker-chosen
+      // and stays. The encoded shape is the distinction.
+      return !isEncodedShape(text);
     }
     String host = uri.getHost();
     if (host == null) {
-      return true;
+      // A value re-encoded into another alphabet ("http%253A%252F%252Fevil.example%252Fx", a hex
+      // string) has no host a browser's URL parser would select; it is not SSRF. A truncated
+      // fragment with no URL punctuation ("http", "htt") selected no host either. Any other
+      // hostless value keeps the product's long-standing "tainted is the signal we have" answer.
+      return !isEncodedShape(text);
     }
     // Is the host substring inside a tainted slice of the original value?
     int hostAt = text.indexOf(host);

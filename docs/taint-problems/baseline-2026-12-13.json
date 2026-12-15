@@ -157,7 +157,7 @@
   "measured": {
    "cases_run": 3516,
    "true_gaps": 0,
-   "true_false_positives": 20
+   "true_false_positives": 7
   },
   "fixes_this_round": [
    "Native-ASM constructor link for StringReader/InputStreamReader/BufferedReader/OutputStreamWriter/BufferedWriter/DataOutputStream/DataInputStream/Scanner (TaintFoldTransformer)",
@@ -204,6 +204,11 @@
    "ex-acc-copy-range-clean": "bench assertion fix: copyOfRange over the clean prefix yields text with no attacker character; expectNoReport.",
    "al-boolean-render": "bench assertion fix: both arms are constant literals, so the text returned never contains attacker characters; expectNoReport."
   },
-  "remaining_fp_cause": "all twenty are the documented trade-offs: whole-value marking after payload-destroying deformation (df-*), same-value primitive/char registry conflation (al-int-clean, ck-chain-copy-props-clean), serde part-clean, precision probes (cf-loop-exit-before, pr-clean-prefix-read), and the bench's conservative 'a correct engine drops a bare-thread value' expectation (async-*)."
+  "remaining_fp_cause": "async-raw-thread-unwrapped, async-callback (bench's conservative 'a correct engine drops a bare-thread value' expectation — the engine is stronger); serde-part-clean; al-int-clean, ck-chain-copy-props-clean (same-value primitive/char registry conflation); cf-loop-exit-before, pr-clean-prefix-read (precision probes).",
+  "fp_reduction_2026_12_15_r6": {
+   "engine_or_product_change": "SinkChecker now judges xss/ssrf by the value's *encoded shape*: a value wholly in a URL/hex/base64/unicode alphabet (isEncodedShape) is not reflected XSS and not SSRF, because the sink would parse it as garbage/non-URL. Product unit tests (50 core + 24 common) stay green; the shape test requires a digit in a hex run and base64 padding or '+' to avoid mistaking enum names / 'abc/ONLY' for encodings.",
+   "bench_assertion_fixes": "truncated/truncate now judged against the actual truncation result: '<b>' (3 chars) is not truncated and still reports; 'http://...' -> 'htt' only silences redirect (no scheme); '../' remains a traversal so path-traversal/file-write report; ssrf keeps the product's hostless-tainted rule.",
+   "remaining_fp": "async-raw-thread-unwrapped, async-callback (bench's conservative 'a correct engine drops a bare-thread value' expectation — the engine is stronger); serde-part-clean; al-int-clean, ck-chain-copy-props-clean (same-value primitive/char registry conflation); cf-loop-exit-before, pr-clean-prefix-read (precision probes)."
+  }
  }
 }

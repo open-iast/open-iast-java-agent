@@ -142,3 +142,40 @@
 注意 `mx-truncate-ssrf/path-traversal/file-write` **仍报**：这三个 sink 接受片段仍算 attacker-shaped，所以它们是 measured 用例（不是静默），本轮没动。
 
 **结果**：真实 GAP = **0**，真实 FP = 20（全部是既定取舍：变形整值打标、同值 primitive/char 注册表串扰、serde part-clean、精度探针、靶场对裸线程的保守预期）。零崩溃。
+
+## 九、2026-12-15（六）：把误报从 20 降到 7
+
+真实 GAP 已是 0，这一轮只处理误报。20 条里的大头是**变形矩阵的 12 条**（`df-doubleEncode/tripleEncode/
+base64Twice/hexEncode/unicodeEscape × xss/ssrf`）——变形后的值已不含原攻击文本，命中不了 sink 的
+内容检查，但引擎仍按「整值 tainted」报。
+
+### 9.1 产品侧：`SinkChecker` 按「编码形态」判定（`isEncodedShape`）
+
+`xss` 与 `ssrf` 都需要「值**还像**攻击文本」：
+- `xss`：一个整值落在 URL/hex/base64/unicode 某种编码字母表里，浏览器不会把它当标签解析（`%253C`、
+  `3c623e`、`UEdJKw==`、`\u003c...`），所以不是反射型 XSS。
+- `ssrf`：同形值解析不出 host（`new URI` 成功但 `host==null`，或干脆抛异常），攻击者没选到任何 host。
+
+`isEncodedShape` 的判别必须**保守**，否则误伤正常值：
+- hex 串要**偶数长度、≥4、且含数字**——`"RED"` 三个字母都是 hex 字母，不要求数字就会把枚举名当编码；
+- base64 要**有 padding（`=`）或有 `+`**，否则 `"abc/ONLY"`（攻击者文本挨着枚举名）也恰好是四字符组；
+- unicode 要整串都是 `\uXXXX`。
+
+**踩过的坑**：第一版把「值里有 `<`」当 xss 判据，`"evil"`/`"abc"` 这类纯文本 payload 因此被静默，产品
+既有测试（「tainted 在 XSS sink 就报」）当场失败。改成「**只有整值是编码形态才豁免，其余按 taint 报**」
+才符合产品语义。`ssrf` 同理——不能在 `hasAttackerHost` 里加「值不含 `://` 就 false」，因为相对 URI 也
+host==null 但该报；只在「编码形态 / URI 解析抛异常」时豁免。
+
+### 9.2 靶场侧：截断用例按**实际截断结果**判定
+
+`truncated`（`length>3 ? substring(0,3) : raw`）与 `truncate`（截 4）对短 payload 不生效：
+- `<b>`（3 字符）不截，仍是标签 → xss 报（原 `expectNoReport` 是错的，已改回）；
+- `http://evil.example/x` → `"htt"` / `"http"`，无 scheme → 只有 redirect 静默（`ssrf` 按产品规则仍报）；
+- `../../etc/passwd` → `"../."`，**仍以 `../` 开头**，是真穿越 → path-traversal/file-write 报。
+
+之前把 `truncated` 一刀切塞进 `BREAKS_CONTENT_CHECK` 让这四类全静默，与实际不符；改成按 `payloadFor(kind)`
+的长度 + kind 逐条判定。
+
+**结果**：真实 GAP = 0，真实 FP 20 → **7**，零崩溃。剩余 7 条：`async-raw-thread-unwrapped`/`async-callback`
+（靶场对裸线程的保守预期，引擎更强）、`serde-part-clean`、`al-int-clean`/`ck-chain-copy-props-clean`
+（同值 primitive/char 注册表串扰）、`cf-loop-exit-before`/`pr-clean-prefix-read`（精度探针）。
