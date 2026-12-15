@@ -1,5 +1,5 @@
 diff --git a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java
-index 71ef4377..eb46729f 100644
+index 71ef4377..cc142955 100644
 --- a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java
 +++ b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java
 @@ -86,12 +86,28 @@ public final class TaintBridge {
@@ -110,7 +110,7 @@ index 71ef4377..eb46729f 100644
      if (entered) {
        leave();
      }
-@@ -604,22 +615,51 @@ public final class TaintBridge {
+@@ -604,26 +615,55 @@ public final class TaintBridge {
      if (stack.isEmpty()) {
        return false;
      }
@@ -130,12 +130,12 @@ index 71ef4377..eb46729f 100644
            || hasRange(scope.interned.get(value))
 -          || hasRange(scope.vias.get(value))) {
 +          || hasTaintedVia(scope.vias.get(value))) {
-+        return true;
-+      }
-+    }
-+    return false;
-+  }
-+
+         return true;
+       }
+     }
+     return false;
+   }
+ 
 +  /**
 +   * A {@code vias} entry is a link, not a mark: a reader built over a clean literal is linked to
 +   * that literal but must not be tainted. The link counts only when it resolves to a real source —
@@ -149,8 +149,8 @@ index 71ef4377..eb46729f 100644
 +    for (int i = 0; i < links.size(); i++) {
 +      Range link = links.get(i);
 +      if (link.source != null && !link.source.isEmpty()) {
-         return true;
-       }
++        return true;
++      }
 +      if (link.via == null) {
 +        continue;
 +      }
@@ -164,8 +164,12 @@ index 71ef4377..eb46729f 100644
 +          return true;
 +        }
 +      }
-     }
-     return false;
++    }
++    return false;
++  }
++
+   private static boolean hasRange(ArrayList<Range> ranges) {
+     return ranges != null && !ranges.isEmpty();
    }
 @@ -789,6 +829,52 @@ public final class TaintBridge {
      return resolveVia(merged);
@@ -327,7 +331,34 @@ index 71ef4377..eb46729f 100644
        dispatchDepth[0]++;
        try {
          for (int i = 0; i < OBSERVERS.size(); i++) {
-@@ -1727,6 +1839,31 @@ public final class TaintBridge {
+@@ -1673,6 +1785,26 @@ public final class TaintBridge {
+     }
+   }
+ 
++  /**
++   * The parse source recorded in the current scope, or the last one recorded on this thread.
++   * A DOM parse has no per-node window link, so the document's parse source is remembered scope
++   * wide and a later {@code getTextContent()} resolves the attacker text through it.
++   */
++  private static final ThreadLocal<Object> PARSE_SOURCE = new ThreadLocal<Object>();
++
++  /** Remember {@code source} as this thread's parse source (a parser saw attacker bytes). */
++  public static void recordParseSource(Object source) {
++    if (!hasScope() || source == null || !hasAnyMark(source)) {
++      return;
++    }
++    PARSE_SOURCE.set(source);
++  }
++
++  /** The last parse source recorded on this thread, or {@code null}. */
++  public static Object recordedParseSource() {
++    return hasScope() ? PARSE_SOURCE.get() : null;
++  }
++
+   public static Object capture() {
+     ArrayDeque<Scope> stack = STACK.get();
+     ArrayList<IdentityHashMap<Object, ArrayList<Range>>> scopes =
+@@ -1727,6 +1859,31 @@ public final class TaintBridge {
      }
    }
  
@@ -413,7 +444,7 @@ index dd7054c6..c20ce801 100644
 +  }
  }
 diff --git a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintPropagation.java b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintPropagation.java
-index 062eadeb..f69f3202 100644
+index 062eadeb..e0e316e2 100644
 --- a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintPropagation.java
 +++ b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintPropagation.java
 @@ -161,6 +161,53 @@ public final class TaintPropagation {
@@ -470,7 +501,31 @@ index 062eadeb..f69f3202 100644
    /**
     * {@code String.getChars(int, int, char[], int)}: the copied window lands at {@code destOffset}
     * in a caller-owned array. Marks that already covered the written window are dropped (the new
-@@ -1252,6 +1299,285 @@ public final class TaintPropagation {
+@@ -1245,6 +1292,23 @@ public final class TaintPropagation {
+    * @param wrapped the stream it wraps
+    * @since 1.0.0
+    */
++  /**
++   * A {@code PipedInputStream/PipedOutputStream} pair: the read end re-exports whatever the write
++   * end received. The pair is linked by the constructor ({@code PipedInputStream(out, size)} or
++   * {@code out.connect(in)}); this is the same link as {@link #propagateStreamOf}, named for the
++   * raw constructor hook.
++   *
++   * @param stream the read end
++   * @param out the write end it is connected to
++   * @since 1.1.0
++   */
++  public static void propagateStreamOfLink(Object stream, Object out) {
++    if (stream == null || out == null || stream == out) {
++      return;
++    }
++    TaintBridge.setVia(stream, out);
++  }
++
+   public static void propagateStreamOf(Object stream, Object wrapped) {
+     if (stream == null || wrapped == null || stream == wrapped) {
+       return;
+@@ -1252,6 +1316,326 @@ public final class TaintPropagation {
      TaintBridge.setVia(stream, wrapped);
    }
  
@@ -686,6 +741,47 @@ index 062eadeb..f69f3202 100644
 +  }
 +
 +  /**
++   * A parsed document ({@code DocumentBuilder.parse}) or any object built by a parser: the parse
++   * source is attacker text, and everything the parser produces from it inherits that origin.
++   * The source is recorded scope-level and read back by a later {@code getTextContent()}, because
++   * the DOM's child nodes are distinct objects the document's own link would not reach.
++   *
++   * @param result the document or parsed value
++   * @param source the parse source (an {@code InputSource})
++   * @since 1.1.0
++   */
++  public static void propagateParsed(Object result, Object source) {
++    if (result == null || source == null || result == source) {
++      return;
++    }
++    TaintBridge.setVia(result, source);
++    TaintBridge.recordParseSource(source);
++  }
++
++  /**
++   * {@code getTextContent()} on a DOM node: if a parse source was recorded in this scope (the
++   * document was parsed from attacker input), the text read out inherits its origin. Whole-value
++   * is the honest projection: the DOM tree has no character window mapping onto the input bytes.
++   *
++   * @param result the text content
++   * @param node the node it was read from
++   * @since 1.1.0
++   */
++  public static void propagateTextOf(Object result, Object node) {
++    if (result == null) {
++      return;
++    }
++    Object source = TaintBridge.recordedParseSource();
++    if (source != null) {
++      propagateSourceOf(result, source);
++      return;
++    }
++    // No parse happened in this scope (or it was over a clean source): fall back to the node's
++    // own marks so a node linked to attacker data still inherits.
++    propagateSourceOf(result, node);
++  }
++
++  /**
 +   * A value read out of a container that was filled from attacker data (a {@code Properties}
 +   * table): the concrete read result inherits the container's sources whole. A {@code String}
 +   * gets an interval mark; any other object gets an object-level link, so a later read through it
@@ -756,7 +852,7 @@ index 062eadeb..f69f3202 100644
    /**
     * {@code String.format} result of {@code String.format(String, Object[])}, for the varargs call
     * sites whose arguments arrive as a single array.
-@@ -1722,7 +2048,8 @@ public final class TaintPropagation {
+@@ -1722,7 +2106,8 @@ public final class TaintPropagation {
        return;
      }
      for (TaintBridge.Range range : ranges) {
@@ -766,7 +862,7 @@ index 062eadeb..f69f3202 100644
          continue;
        }
        out.add(new TaintBridge.Range(0, length, range.source));
-@@ -1843,6 +2170,12 @@ public final class TaintPropagation {
+@@ -1843,6 +2228,12 @@ public final class TaintPropagation {
      int size = ranges.size();
      for (int i = 0; i < size; i++) {
        TaintBridge.Range range = ranges.get(i);
@@ -1540,16 +1636,30 @@ index d516a0e1..1f58314e 100644
      private final ConcatClassVisitor owner;
      private final int firstFreeLocal;
 diff --git a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintFoldTransformer.java b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintFoldTransformer.java
-index 7769062b..aa61e6b5 100644
+index 7769062b..58574955 100644
 --- a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintFoldTransformer.java
 +++ b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintFoldTransformer.java
-@@ -56,12 +56,349 @@ public final class TaintFoldTransformer implements ClassFileTransformer {
+@@ -56,12 +56,502 @@ public final class TaintFoldTransformer implements ClassFileTransformer {
        if ("java/util/Arrays".equals(className)) {
          return rewriteArrays(classfileBuffer);
        }
 +      if ("java/nio/CharBuffer".equals(className)
 +          || "java/nio/ByteBuffer".equals(className)) {
 +        return rewriteBufferWrap(classfileBuffer);
++      }
++      if ("java/io/Reader".equals(className)) {
++        return rewriteReaderArray(classfileBuffer);
++      }
++      // The JDK's built-in DOM parser (com.sun.org.apache.xerces.internal): the builder hands the
++      // attacker bytes to the parser and getTextContent() reads the text back out. These classes
++      // are raw-transformed because the main weave policy excludes com.sun.*, and the builder's
++      // parse has no native intrinsic, so the rewrite is safe.
++      if ("com/sun/org/apache/xerces/internal/jaxp/DocumentBuilderImpl".equals(className)) {
++        return rewriteXercesParse(classfileBuffer);
++      }
++      if ("com/sun/org/apache/xerces/internal/dom/ParentNode".equals(className)
++          || "com/sun/org/apache/xerces/internal/dom/NodeImpl".equals(className)) {
++        return rewriteXercesTextContent(classfileBuffer);
 +      }
 +      LinkSpec link = linkSpec(className);
 +      if (link != null) {
@@ -1561,6 +1671,124 @@ index 7769062b..aa61e6b5 100644
      }
    }
  
++  /**
++   * {@code DocumentBuilderImpl.parse(InputSource)}: the produced {@code Document} is linked to the
++   * input source (via a whole-object link), so the text a later {@code getTextContent()} reads
++   * out of it resolves the attacker origin. The builder's parse is a plain method with no native
++   * intrinsic; the rewrite is one straight-line link before {@code ARETURN}.
++   */
++  private static byte[] rewriteXercesParse(byte[] classfileBuffer) {
++    final boolean[] changed = {false};
++    ClassReader reader = new ClassReader(classfileBuffer);
++    ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
++    reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
++      @Override
++      public MethodVisitor visitMethod(
++          int access, String name, String descriptor, String signature, String[] exceptions) {
++        MethodVisitor delegate = super.visitMethod(access, name, descriptor, signature, exceptions);
++        if (!"parse".equals(name)
++            || !"(Lorg/xml/sax/InputSource;)Lorg/w3c/dom/Document;".equals(descriptor)) {
++          return delegate;
++        }
++        changed[0] = true;
++        // The result Document is the ARETURN value; the InputSource is slot 1.
++        return new JdkLinkResultVisitor(delegate, "propagateParsed", 1);
++      }
++    }, 0);
++    return changed[0] ? writer.toByteArray() : null;
++  }
++
++  /**
++   * {@code ParentNode/NodeImpl.getTextContent()} (String): the text node content is the document's
++   * attacker text; the read inherits the node's origin (which the parse link put on the whole
++   * document/subtree). The String result is the ARETURN value, {@code this} the node.
++   */
++  private static byte[] rewriteXercesTextContent(byte[] classfileBuffer) {
++    final boolean[] changed = {false};
++    ClassReader reader = new ClassReader(classfileBuffer);
++    ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
++    reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
++      @Override
++      public MethodVisitor visitMethod(
++          int access, String name, String descriptor, String signature, String[] exceptions) {
++        MethodVisitor delegate = super.visitMethod(access, name, descriptor, signature, exceptions);
++        if (!"getTextContent".equals(name) || !"()Ljava/lang/String;".equals(descriptor)) {
++          return delegate;
++        }
++        changed[0] = true;
++        return new JdkLinkResultVisitor(delegate, "propagateTextOf");
++      }
++    }, 0);
++    return changed[0] ? writer.toByteArray() : null;
++  }
++
++  /** A Java method whose ARETURN result inherits a slot: {@code METHOD(result, <slot>)}. */
++  private static final class JdkLinkResultVisitor extends MethodVisitor {
++    private final String target;
++    private final int sourceSlot;
++
++    JdkLinkResultVisitor(MethodVisitor delegate, String target) {
++      this(delegate, target, 0);
++    }
++
++    JdkLinkResultVisitor(MethodVisitor delegate, String target, int sourceSlot) {
++      super(Opcodes.ASM9, delegate);
++      this.target = target;
++      this.sourceSlot = sourceSlot;
++    }
++
++    @Override
++    public void visitInsn(int opcode) {
++      if (opcode == Opcodes.ARETURN) {
++        // Stack [result]: DUP -> [result, result]; ALOAD slot -> [result, result, source]; the
++        // call consumes the top two and leaves one [result] for ARETURN.
++        super.visitInsn(Opcodes.DUP);
++        super.visitVarInsn(Opcodes.ALOAD, sourceSlot);
++        super.visitMethodInsn(Opcodes.INVOKESTATIC, PROPAGATION, target, PROPAGATE, false);
++      }
++      super.visitInsn(opcode);
++    }
++
++    @Override
++    public void visitMaxs(int maxStack, int maxLocals) {
++      super.visitMaxs(maxStack + 2, maxLocals);
++    }
++  }
++
++  /**
++   * {@code java.io.Reader.read(char[])}: the base-class convenience method (it delegates to
++   * {@code read(char[], int, int)}), and the one a {@code readAll}-shaped loop calls directly.
++   * Its own body is three straight-line instructions with no native call, so hooking it here is
++   * safe — the concrete {@code read(char[],int,int)} implementations are what run the decoder and
++   * cannot be rewritten (see the call-site note). Marks the filled array with the reader's origin.
++   */
++  private static byte[] rewriteReaderArray(byte[] classfileBuffer) {
++    ClassReader reader = new ClassReader(classfileBuffer);
++    ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
++    ReaderArrayVisitor visitor = new ReaderArrayVisitor(writer);
++    reader.accept(visitor, 0);
++    return visitor.changed ? writer.toByteArray() : null;
++  }
++
++  private static final class ReaderArrayVisitor extends ClassVisitor {
++    boolean changed;
++
++    ReaderArrayVisitor(ClassVisitor delegate) {
++      super(Opcodes.ASM9, delegate);
++    }
++
++    @Override
++    public MethodVisitor visitMethod(
++        int access, String name, String descriptor, String signature, String[] exceptions) {
++      MethodVisitor delegate = super.visitMethod(access, name, descriptor, signature, exceptions);
++      if ("read".equals(name) && "([C)I".equals(descriptor)) {
++        changed = true;
++        return new ReadArrayMethodVisitor(delegate);
++      }
++      return delegate;
++    }
++  }
++
 +  /**
 +   * {@code CharBuffer.wrap(CharSequence)} / {@code ByteBuffer.wrap(byte[])} are static factory
 +   * methods; on a JVM that already loaded the NIO class the builder's wrap advice does not run,
@@ -1657,13 +1885,22 @@ index 7769062b..aa61e6b5 100644
 +      return new LinkSpec("propagateWriterOf", "propagateWriterWrite", "WriterOf");
 +    }
 +    if ("java/util/Scanner".equals(className)) {
-+      return new LinkSpec("propagateSourceOf", "propagateSourceOf", "SourceOf");
++      return new LinkSpec("propagateSourceOf", "propagateSourceOf", "ScannerOf");
 +    }
 +    if ("java/io/DataOutputStream".equals(className)) {
 +      return new LinkSpec("propagateWriterOf", "propagateWriterWrite", "WriterOf");
 +    }
 +    if ("java/io/DataInputStream".equals(className)) {
 +      return new LinkSpec("propagateReaderOf", "propagateReaderRead", "ReaderOf");
++    }
++    if ("java/io/PipedInputStream".equals(className)) {
++      // PipedInputStream(PipedOutputStream, int): the read end re-exports the write end's data.
++      return new LinkSpec("propagateStreamOfLink", "propagateReaderRead", "PipeIn");
++    }
++    if ("org/xml/sax/InputSource".equals(className)) {
++      // InputSource(InputStream|Reader|String): the DOM builder's parse source; link it so the
++      // parse hook can resolve the attacker text through it.
++      return new LinkSpec("propagateReaderOf", "propagateReaderRead", "SourceOf");
 +    }
 +    return null;
 +  }
@@ -1708,10 +1945,22 @@ index 7769062b..aa61e6b5 100644
 +            || descriptor.startsWith("(Ljava/io/OutputStream;Ljava/nio/charset/CharsetEncoder;)")
 +            || descriptor.startsWith("(Ljava/io/Writer;)");
 +      }
-+      // Scanner: the String/Readable/InputStream forms a token read inherits from.
-+      return descriptor.startsWith("(Ljava/lang/String;)")
-+          || descriptor.startsWith("(Ljava/lang/Readable;)")
-+          || descriptor.startsWith("(Ljava/io/InputStream;)");
++      if ("ScannerOf".equals(label)) {
++        return descriptor.startsWith("(Ljava/lang/String;)")
++            || descriptor.startsWith("(Ljava/lang/Readable;)")
++            || descriptor.startsWith("(Ljava/io/InputStream;)");
++      }
++      if ("SourceOf".equals(label)) {
++        return descriptor.startsWith("(Ljava/io/InputStream;)")
++            || descriptor.startsWith("(Ljava/io/Reader;)")
++            || descriptor.startsWith("(Ljava/lang/String;)");
++      }
++      if ("PipeIn".equals(label)) {
++        // PipedInputStream(PipedOutputStream) / (PipedOutputStream, int): the read end re-exports
++        // the write end, and the pair is connected by this constructor.
++        return descriptor.startsWith("(Ljava/io/PipedOutputStream;");
++      }
++      return false;
 +    }
 +
 +    /** Read methods whose result inherits the reader/writer source: {@code readLine()}, etc. */
@@ -1893,7 +2142,7 @@ index 7769062b..aa61e6b5 100644
    private static byte[] rewrite(byte[] classfileBuffer, Hook hook) {
      ClassReader reader = new ClassReader(classfileBuffer);
      ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
-@@ -123,6 +460,16 @@ public final class TaintFoldTransformer implements ClassFileTransformer {
+@@ -123,6 +613,16 @@ public final class TaintFoldTransformer implements ClassFileTransformer {
          changed = true;
          return new ArrayCopyMethodVisitor(d, /*range*/ true);
        }
@@ -1911,7 +2160,7 @@ index 7769062b..aa61e6b5 100644
      }
    }
 diff --git a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintInstrumentation.java b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintInstrumentation.java
-index cc6a5e5b..42765ede 100644
+index cc6a5e5b..d148fef7 100644
 --- a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintInstrumentation.java
 +++ b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintInstrumentation.java
 @@ -134,22 +134,81 @@ public final class TaintInstrumentation {
@@ -2002,7 +2251,7 @@ index cc6a5e5b..42765ede 100644
            .installOn(instrumentation);
      } catch (Throwable ignored) {
        // number rendering and code-point streams are additive; string tracking still works
-@@ -174,13 +233,37 @@ public final class TaintInstrumentation {
+@@ -174,13 +233,46 @@ public final class TaintInstrumentation {
        // Base64 may not be loaded yet; force-load then retransform so the hooks apply either way.
        java.util.Base64.getEncoder();
        java.util.Base64.getDecoder();
@@ -2019,6 +2268,15 @@ index cc6a5e5b..42765ede 100644
 +        new java.io.BufferedReader(new java.io.StringReader("x"));
 +        new java.util.Properties();
 +        new java.util.Scanner("x").close();
++        // Piped streams connect through a constructor the builder's generic InputStream/OutputStream
++        // matcher does not cover; force-load the pair so the raw PipedInputStream hook applies.
++        java.io.PipedOutputStream pipedOut = new java.io.PipedOutputStream();
++        new java.io.PipedInputStream(pipedOut, 1);
++        // The JDK's DOM parser: force-load the builder and the node classes it produces so the
++        // raw xerces hooks apply (they are com.sun.*, which the main weave policy excludes).
++        javax.xml.parsers.DocumentBuilder domBuilder =
++            javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder();
++        domBuilder.parse(new java.io.ByteArrayInputStream(new byte[0]));
 +      } catch (Throwable ignored) {
 +        // a closed/absent class is not fatal; the remaining hooks still apply
 +      }
@@ -2045,7 +2303,7 @@ index cc6a5e5b..42765ede 100644
          }
        }
      } catch (Throwable ignored) {
-@@ -223,6 +306,23 @@ public final class TaintInstrumentation {
+@@ -223,6 +315,28 @@ public final class TaintInstrumentation {
      }
    }
  
@@ -2062,6 +2320,11 @@ index cc6a5e5b..42765ede 100644
 +        || n.equals("java.io.BufferedWriter") || n.equals("java.io.StringReader")
 +        || n.equals("java.io.InputStreamReader") || n.equals("java.io.BufferedReader")
 +        || n.equals("java.util.Properties") || n.equals("java.util.Scanner")
++        || n.equals("java.io.DataInputStream") || n.equals("java.io.Reader")
++        || n.equals("java.io.PipedInputStream")
++        || n.equals("com.sun.org.apache.xerces.internal.jaxp.DocumentBuilderImpl")
++        || n.equals("com.sun.org.apache.xerces.internal.dom.ParentNode")
++        || n.equals("com.sun.org.apache.xerces.internal.dom.NodeImpl")
 +        || n.equals("java.io.DataOutputStream")
 +        || n.equals("java.nio.CharBuffer") || n.equals("java.nio.ByteBuffer");
 +  }
@@ -2284,7 +2547,7 @@ index 8975f1a3..85912a8c 100644
 +  }
  }
 diff --git a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintWarmup.java b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintWarmup.java
-index a67f5e62..07314719 100644
+index a67f5e62..fe79b6fa 100644
 --- a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintWarmup.java
 +++ b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintWarmup.java
 @@ -21,6 +21,14 @@ import com.github.cc11001100.weavergirl.api.taint.TaintPropagation;
@@ -2302,7 +2565,7 @@ index a67f5e62..07314719 100644
   * <p>Keep it small and side-effect free: what matters is the call shape, not the work. The scope
   * is closed before returning, so nothing stays marked on the installing thread.
   */
-@@ -143,5 +151,72 @@ final class TaintWarmup {
+@@ -143,5 +151,86 @@ final class TaintWarmup {
      TaintConcat.propagate(marked, "\u0001", new Object[] {clean});
      // A two-part concat exercises the multi-argument copy and setRanges shape.
      TaintPropagation.propagateConcat(marked, marked, clean);
@@ -2373,5 +2636,19 @@ index a67f5e62..07314719 100644
 +    TaintBridge.lookup(buffer);
 +    TaintBridge.linkedCarriers(buffer);
 +    TaintBridge.setVia(new StringBuilder(), marked);
++    // A value linked to a carrier that carries a WHOLE-OBJECT slice (no interval, source set):
++    // the one via shape the marks above never take, because every mark here has a prefix and a
++    // length. copyShifted's "range.end <= range.start && source non-empty" arm (bci 112) flips only
++    // on that shape — measured as one unstable_if on a fractional metric render minutes into a run.
++    // tagNumberMark writes exactly that slice for a boxed value.
++    Integer linkedWhole = Integer.valueOf(i);
++    TaintBridge.tag(linkedWhole, TaintBridge.PARAMETER_PREFIX + "warmup-whole");
++    Object wholeCarrier = new StringBuilder();
++    TaintBridge.setVia(wholeCarrier, linkedWhole);
++    TaintPropagation.propagateAppend(repeated, (CharSequence) wholeCarrier, repeated.length());
++    TaintBridge.lookup(wholeCarrier);
++    // The same shape through the linking writer entry points a stream chain uses.
++    TaintPropagation.propagateWritten(buffer, marked);
++    TaintPropagation.propagateSerialized(buffer, marked);
    }
  }

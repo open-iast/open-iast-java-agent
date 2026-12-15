@@ -83,3 +83,17 @@
 - 独立 JVM（`snippets/ChainDiag.java`、新增 `DiagClean`/`DiagBoundary`/`DiagDS`/`DiagOSW` 思路）：
   脏值带源、干净值不报、数据流往返带源。
 - 靶场全量：零 SIGSEGV / 零 StackOverflow（此前两轮分别崩在 `Deflater.init`、`seek0`、via 环）。
+
+## 六、2026-12-15（三）：三条平台边界也修掉了
+
+上一节把三条留作边界，这一节把它们真正修掉：
+
+| case | 改法 |
+| --- | --- |
+| `ck-charset-inputStreamReaderCharset` | 钩 **`java.io.Reader.read(char[])`**（基类便捷方法，只委托 `read(char[],int,int)`，自身无 native 调用，改写安全）。之前撤掉的是 `InputStreamReader.read(char[],…)` 具体实现（走 `StreamDecoder`→`seek0` intrinsic，会崩）——两者不是同一个方法。 |
+| `ck-stream-pipeStream` | 钩 **`PipedInputStream(PipedOutputStream,int)` 构造**（`propagateStreamOfLink(this, arg1)`）。用例改为单线程写（payload 小、buffer 4096 不阻塞）：裸线程写属 scope 边界（worker 的标不回传主线程），该边界由异步族覆盖，不应混进 pipe 链用例。 |
+| `ck-parse-xmlDocumentText` | 原生钩 **`com.sun.org.apache.xerces.internal`**：`DocumentBuilderImpl.parse(InputSource)` 把解析源记到 scope（`TaintBridge.recordParseSource`），`ParentNode/NodeImpl.getTextContent()` 从 scope 源整值继承。主 weave 策略排除 `com.sun.*`，但这些类走原生 transformer 不受限；`parse`/`getTextContent` 无 native intrinsic。 |
+
+**结果**：真实 GAP 从 11 降到 **8**，且这 8 条全部是更早 baseline 就记录的既定取舍/靶场自相矛盾，本轮**零新增 gap**、零新增崩溃。
+
+**踩坑记录**：`LinkSpec.matches()` 在 `<init>` 时只按 label 分支（ReaderOf/WriterOf），我起初把 `PipeIn` 的匹配放进了 `matchesRead`（读方法路径），构造钩因此永不生效——`matches()` 与 `matchesRead()` 是两条路径，构造类 label 必须在 `matches()` 里。

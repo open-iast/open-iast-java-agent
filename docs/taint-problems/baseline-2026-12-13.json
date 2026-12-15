@@ -156,7 +156,7 @@
   "engine": "weaver-girl-agent 1.1.0 + open-iast plugins; -Dweavergirl.taint.derivedArithmetic=true -Dweavergirl.taint.arrayStore=true -Dweavergirl.taint.arrayStorePackages=com.example.taintbench; adaptiveSampling=false",
   "measured": {
    "cases_run": 3516,
-   "true_gaps": 11,
+   "true_gaps": 8,
    "true_false_positives": 17
   },
   "fixes_this_round": [
@@ -184,10 +184,7 @@
    "df-truncated-redirect",
    "al-boolean-render",
    "cf-stage-chained",
-   "cf-threadlocal-cross",
-   "ck-charset-inputStreamReaderCharset",
-   "ck-stream-pipeStream",
-   "ck-parse-xmlDocumentText"
+   "cf-threadlocal-cross"
   ],
   "gap_notes": {
    "prior_or_tradeoff": "ex-acc-copy-range-clean / fin-acc-serde-item-clean / fin-acc-serde-set-clean / mx-truncate-redirect / df-truncated-redirect / al-boolean-render / cf-stage-chained / cf-threadlocal-cross were already in the baseline: bench self-contradictions, documented whole-object serde trade-offs, truncated-redirect content checks, boolean constant branch, CompletableFuture on a bootstrap class, and a cross-thread ThreadLocal with no Java-visible value",
@@ -199,6 +196,12 @@
    "serde_part_clean": "serde-part-clean",
    "bench_conservative_expectation": "async-raw-thread-unwrapped, async-callback: the engine keeps a tainted object across a bare thread, stronger than the bench's 'a correct engine drops it' expectation",
    "precision_controls": "cf-loop-exit-before, pr-clean-prefix-read"
-  }
+  },
+  "boundary_cases_fixed_2026_12_15_r3": {
+   "ck-charset-inputStreamReaderCharset": "Reader.read(char[]) raw hook (the base-class convenience method delegates to read(char[],int,int); its own body has no native call, so it is safe; the concrete decoder implementation is not rewritten)",
+   "ck-stream-pipeStream": "PipedInputStream(PipedOutputStream) constructor link; the case was moved to a single thread (the payload fits the 4096 buffer), because the cross-thread write is a scope boundary (a worker's marks do not flow back), which the async family already covers",
+   "ck-parse-xmlDocumentText": "raw xerces hooks: DocumentBuilderImpl.parse(InputSource) records the parse source scope-wide, ParentNode/NodeImpl.getTextContent() inherits it (com.sun.* is excluded by the main weave policy, so these are raw-transformed, and parse/getTextContent have no native intrinsic)"
+  },
+  "remaining_gap_cause": "all eight predate this round: bench self-contradictions (ex-acc-copy-range-clean), whole-object serde trade-offs (fin-acc-serde-*-clean), truncated-redirect content checks (mx/df-truncated-redirect), a boolean constant branch (al-boolean-render), CompletableFuture on a bootstrap class (cf-stage-chained), and a cross-thread ThreadLocal with no Java-visible value (cf-threadlocal-cross)"
  }
 }
