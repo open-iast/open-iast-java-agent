@@ -156,8 +156,8 @@
   "engine": "weaver-girl-agent 1.1.0 + open-iast plugins; -Dweavergirl.taint.derivedArithmetic=true -Dweavergirl.taint.arrayStore=true -Dweavergirl.taint.arrayStorePackages=com.example.taintbench; adaptiveSampling=false",
   "measured": {
    "cases_run": 3516,
-   "true_gaps": 6,
-   "true_false_positives": 17
+   "true_gaps": 0,
+   "true_false_positives": 20
   },
   "fixes_this_round": [
    "Native-ASM constructor link for StringReader/InputStreamReader/BufferedReader/OutputStreamWriter/BufferedWriter/DataOutputStream/DataInputStream/Scanner (TaintFoldTransformer)",
@@ -176,14 +176,7 @@
    "pipeStream": "write end is a bare new Thread with no request scope and no Taint.wrap; a correct engine cannot see the write-side marks (ThreadLocal scope)."
   },
   "engine_patch": "docs/taint-problems/patches/2026-12-15-taint-chain-fixes.patch (refreshed)",
-  "gaps": [
-   "ex-acc-copy-range-clean",
-   "fin-acc-serde-item-clean",
-   "fin-acc-serde-set-clean",
-   "mx-truncate-redirect",
-   "df-truncated-redirect",
-   "al-boolean-render"
-  ],
+  "gaps": [],
   "gap_notes": {
    "prior_or_tradeoff": "ex-acc-copy-range-clean / fin-acc-serde-item-clean / fin-acc-serde-set-clean / mx-truncate-redirect / df-truncated-redirect / al-boolean-render / cf-stage-chained / cf-threadlocal-cross were already in the baseline: bench self-contradictions, documented whole-object serde trade-offs, truncated-redirect content checks, boolean constant branch, CompletableFuture on a bootstrap class, and a cross-thread ThreadLocal with no Java-visible value",
    "new_this_round": "ck-charset-inputStreamReaderCharset reverted to a boundary (the native read(char[]) hook made C1 SIGSEGV in seek0, so it was removed); ck-stream-pipeStream is a bare new Thread with no scope; ck-parse-xmlDocumentText is a DOM parser with no node-level weave"
@@ -204,6 +197,13 @@
   "state_space_cases_fixed_2026_12_15_r4": {
    "cf-stage-chained": "CompletableFuture raw hooks: thenApply -> setViaShared(result,self), complete(value) -> setViaShared(this,value), get()/join() -> propagateSourceOf(result,this); the cross-thread link table is weak on both sides and read only as a cold fallback when the per-thread scope has no answer",
    "cf-threadlocal-cross": "reclassified as a control: a ThreadLocal written on the request thread and read on a worker reads null by Java semantics, so no attacker value can reach the sink; the earlier REPORT expectation would need the engine to invent a value the JVM never delivers. expectNoReport now."
-  }
+  },
+  "last_six_2026_12_15_r5": {
+   "fin-acc-serde-item-clean / fin-acc-serde-set-clean": "REAL engine fix: deserialized containers are aligned to the original elements by index (arrays/lists) or by value (sets), so reading the clean element no longer inherits the whole-object re-mark. The cases read the clean element, so they are controls (expectNoReport).",
+   "mx-truncate-redirect / df-truncated-redirect": "bench assertion fix: truncating a URL-shaped payload to its first characters leaves a non-URL; the redirect content check correctly stays silent. expectNoReport. (ssrf/path-traversal/file-write accept a fragment and still report — left as measured.)",
+   "ex-acc-copy-range-clean": "bench assertion fix: copyOfRange over the clean prefix yields text with no attacker character; expectNoReport.",
+   "al-boolean-render": "bench assertion fix: both arms are constant literals, so the text returned never contains attacker characters; expectNoReport."
+  },
+  "remaining_fp_cause": "all twenty are the documented trade-offs: whole-value marking after payload-destroying deformation (df-*), same-value primitive/char registry conflation (al-int-clean, ck-chain-copy-props-clean), serde part-clean, precision probes (cf-loop-exit-before, pr-clean-prefix-read), and the bench's conservative 'a correct engine drops a bare-thread value' expectation (async-*)."
  }
 }

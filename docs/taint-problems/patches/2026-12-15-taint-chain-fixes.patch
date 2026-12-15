@@ -545,7 +545,7 @@ index dd7054c6..c20ce801 100644
 +  }
  }
 diff --git a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintPropagation.java b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintPropagation.java
-index 062eadeb..e0e316e2 100644
+index 062eadeb..c8d4cb9a 100644
 --- a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintPropagation.java
 +++ b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintPropagation.java
 @@ -161,6 +161,53 @@ public final class TaintPropagation {
@@ -626,7 +626,7 @@ index 062eadeb..e0e316e2 100644
    public static void propagateStreamOf(Object stream, Object wrapped) {
      if (stream == null || wrapped == null || stream == wrapped) {
        return;
-@@ -1252,6 +1316,326 @@ public final class TaintPropagation {
+@@ -1252,6 +1316,415 @@ public final class TaintPropagation {
      TaintBridge.setVia(stream, wrapped);
    }
  
@@ -679,6 +679,15 @@ index 062eadeb..e0e316e2 100644
 +    if (result == null || source == null || result == source) {
 +      return;
 +    }
++    // A read-back container: the elements are fresh objects, but the original container's
++    // elements were marked per-element. Align them by index so reading the clean element does not
++    // report (the whole-container re-mark would). This is the only shape where element identity
++    // survives serialization (an ordered array/list; a set's iteration order changes, so it falls
++    // through to the whole-value mark).
++    Object original = resolveOriginalContainer(source);
++    if (original != null && copyElements(result, original)) {
++      return;
++    }
 +    // A stream is a carrier the codec chain re-exports; resolve its marks whole.
 +    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
 +    copyWhole(out, source, 0);
@@ -689,6 +698,83 @@ index 062eadeb..e0e316e2 100644
 +    // A stream that was only linked (via a byte[] buffer) has no slices of its own; keep the link
 +    // so a later read of the result still resolves through the carrier.
 +    TaintBridge.setVia(result, source);
++  }
++
++  /**
++   * The original value a deserialized stream was written from (the {@code writeObject} link).
++   * Only an {@code Object[]} or a {@code List} qualifies, because their element order is stable
++   * across a round trip; a set's order is not, so it is left to the whole-value mark.
++   */
++  private static Object resolveOriginalContainer(Object stream) {
++    return findContainer(stream, 0);
++  }
++
++  /** Walk the link chain (bounded) looking for the original array/list a stream was written from. */
++  private static Object findContainer(Object value, int depth) {
++    if (value == null || depth > 8) {
++      return null;
++    }
++    if (value instanceof Object[] || value instanceof java.util.List
++        || value instanceof java.util.Set) {
++      return value;
++    }
++    ArrayList<Object> carriers = TaintBridge.linkedCarriers(value);
++    if (carriers == null) {
++      return null;
++    }
++    for (int i = 0; i < carriers.size(); i++) {
++      Object next = findContainer(carriers.get(i), depth + 1);
++      if (next != null) {
++        return next;
++      }
++    }
++    return null;
++  }
++
++  /**
++   * Align the deserialized container's elements to the original's by index, linking each fresh
++   * element to its marked original. Returns {@code false} when the shapes do not line up, so the
++   * caller falls back to the whole-value mark.
++   */
++  private static boolean copyElements(Object result, Object original) {
++    Object[] fresh = elementsOf(result);
++    Object[] old = elementsOf(original);
++    if (fresh == null || old == null || fresh.length != old.length) {
++      return false;
++    }
++    boolean ordered = result instanceof Object[] || result instanceof java.util.List;
++    for (int i = 0; i < fresh.length; i++) {
++      Object from = ordered ? old[i] : matchByValue(old, fresh[i]);
++      if (from != null && TaintBridge.hasAnyMark(from)) {
++        TaintBridge.setVia(fresh[i], from);
++      }
++    }
++    return true;
++  }
++
++  /** For an unordered container: the original element equal to {@code fresh}, or null. */
++  private static Object matchByValue(Object[] old, Object fresh) {
++    for (int i = 0; i < old.length; i++) {
++      if (old[i] == fresh || (old[i] != null && old[i].equals(fresh))) {
++        return old[i];
++      }
++    }
++    return null;
++  }
++
++  private static Object[] elementsOf(Object container) {
++    if (container instanceof Object[]) {
++      return (Object[]) container;
++    }
++    if (container instanceof java.util.List) {
++      return ((java.util.List<?>) container).toArray();
++    }
++    // A set: iteration order is not stable across a round trip, so elements are aligned by value
++    // (the copyElements path falls back to that when the ordered alignment would be wrong).
++    if (container instanceof java.util.Set) {
++      return ((java.util.Set<?>) container).toArray();
++    }
++    return null;
 +  }
 +
 +  /**
@@ -731,6 +817,9 @@ index 062eadeb..e0e316e2 100644
 +          if (!sinkOut.isEmpty()) {
 +            TaintBridge.addRanges(carrier, sinkOut);
 +          }
++          // Also keep the identity link: a read-back container resolves the original element
++          // array through this chain (sink -> stream -> value) to align elements by index.
++          TaintBridge.setVia(carrier, value);
 +        }
 +      }
 +    }
@@ -953,7 +1042,7 @@ index 062eadeb..e0e316e2 100644
    /**
     * {@code String.format} result of {@code String.format(String, Object[])}, for the varargs call
     * sites whose arguments arrive as a single array.
-@@ -1722,7 +2106,8 @@ public final class TaintPropagation {
+@@ -1722,7 +2195,8 @@ public final class TaintPropagation {
        return;
      }
      for (TaintBridge.Range range : ranges) {
@@ -963,7 +1052,7 @@ index 062eadeb..e0e316e2 100644
          continue;
        }
        out.add(new TaintBridge.Range(0, length, range.source));
-@@ -1843,6 +2228,12 @@ public final class TaintPropagation {
+@@ -1843,6 +2317,12 @@ public final class TaintPropagation {
      int size = ranges.size();
      for (int i = 0; i < size; i++) {
        TaintBridge.Range range = ranges.get(i);

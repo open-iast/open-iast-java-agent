@@ -119,3 +119,26 @@
 `TL.set(raw)` 在请求线程，`pool.submit(TL::get)` 在 worker 读 —— Java 语义下 `ThreadLocal` 按线程隔离，worker 读到 **`null`**，用例里 `sql(null)` 直接返回 `""`。**没有任何值进入 sink**，`expect=REPORT` 本身不成立（要求引擎凭空造出 JVM 根本不产生的值）。改为 `expectNoReport`（对照）：正确的引擎应静默。
 
 **结果**：真实 GAP 从 8 降到 **6**，剩余 6 条全是更早 baseline 的既定取舍（serde 整对象、truncated redirect、boolean 常量分支、copyOfRange），零新增 gap、零崩溃。
+
+## 八、2026-12-15（五）：最后 6 条——4 条断言修正 + 2 条真实精度
+
+上一轮剩的 6 条分两类：
+
+### 8.1 真实引擎修复：序列化后按元素对齐（`fin-acc-serde-item-clean`/`set-clean`）
+
+旧行为：`ObjectInputStream.readObject` 对整个新对象做**整对象重标**，于是「只污点一个元素、读干净元素」也报。真缺陷在于序列化后元素是新对象、原元素标不跟随。
+
+修法：`propagateDeserialized` 先沿 `linkedCarriers` 链（`in → bais → bytes → baos → 原容器`，深度上限 8）找到**原容器**，再按索引（数组/List）或按值（Set，迭代顺序不稳）把原元素的标逐个 `setVia` 到新元素。这样 `back[0]`（干净）静默、`back[1]`（污点）带标；Set 同理。配套把 `propagateSerialized` 的 carrier 分支补回 `setVia(carrier, value)`（之前修 write 时删掉了，链因此断在原容器）。
+
+### 8.2 断言修正：4 条用例的 `expect` 本就写错
+
+| case | 为什么必须静默 |
+| --- | --- |
+| `al-boolean-render` | `flag = raw.length()>0`，返回 `flag ? "true" : "false"`——两个分支都是**常量字面量**，返回文本不含 attacker 字符。 |
+| `ex-acc-copy-range-clean` | `copyOfRange("clean"+raw, 0, 5)` 只复制**干净前缀**，结果 `"cleanx"` 无 attacker 字符。 |
+| `mx-truncate-redirect` | `truncate` 把 `http://evil.example/x` 截成 `"http"`，不再是 URL，redirect 的内容检查**正确沉默**。 |
+| `df-truncated-redirect` | 同上（变形矩阵的 `truncated`，已加入 `BREAKS_CONTENT_CHECK`）。 |
+
+注意 `mx-truncate-ssrf/path-traversal/file-write` **仍报**：这三个 sink 接受片段仍算 attacker-shaped，所以它们是 measured 用例（不是静默），本轮没动。
+
+**结果**：真实 GAP = **0**，真实 FP = 20（全部是既定取舍：变形整值打标、同值 primitive/char 注册表串扰、serde part-clean、精度探针、靶场对裸线程的保守预期）。零崩溃。
