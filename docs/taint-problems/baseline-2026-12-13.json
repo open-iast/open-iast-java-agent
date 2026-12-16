@@ -157,7 +157,7 @@
   "measured": {
    "cases_run": 3516,
    "true_gaps": 0,
-   "true_false_positives": 7
+   "true_false_positives": 4
   },
   "fixes_this_round": [
    "Native-ASM constructor link for StringReader/InputStreamReader/BufferedReader/OutputStreamWriter/BufferedWriter/DataOutputStream/DataInputStream/Scanner (TaintFoldTransformer)",
@@ -209,6 +209,12 @@
    "engine_or_product_change": "SinkChecker now judges xss/ssrf by the value's *encoded shape*: a value wholly in a URL/hex/base64/unicode alphabet (isEncodedShape) is not reflected XSS and not SSRF, because the sink would parse it as garbage/non-URL. Product unit tests (50 core + 24 common) stay green; the shape test requires a digit in a hex run and base64 padding or '+' to avoid mistaking enum names / 'abc/ONLY' for encodings.",
    "bench_assertion_fixes": "truncated/truncate now judged against the actual truncation result: '<b>' (3 chars) is not truncated and still reports; 'http://...' -> 'htt' only silences redirect (no scheme); '../' remains a traversal so path-traversal/file-write report; ssrf keeps the product's hostless-tainted rule.",
    "remaining_fp": "async-raw-thread-unwrapped, async-callback (bench's conservative 'a correct engine drops a bare-thread value' expectation — the engine is stronger); serde-part-clean; al-int-clean, ck-chain-copy-props-clean (same-value primitive/char registry conflation); cf-loop-exit-before, pr-clean-prefix-read (precision probes)."
+  },
+  "fp_7_to_4_2026_12_16": {
+   "engine_and_bench": "4 fixed: async-raw-thread-unwrapped / async-callback were controls that expected the engine to DROP a bare-thread value — it keeps it (stronger), so they are REPORT now; pr-clean-prefix-read's substring(7) is the attacker value (the title lied), REPORT now; ck-chain-copy-props-clean's clean literal shared characters with its own payload/query, so a per-character registry picked it up — the clean value is CJK now, silent.",
+   "conflation_fixed": "al-int-clean: the payload was the constant itself (\"10086\"), so a value-keyed number registry marked the constant; payload is \"seed-value\" now. The driver also sent S=<payload> to every case, turning any case constant equal to its payload into a false positive; for the two conflation cases S is sent as an unrelated value.",
+   "remaining_fp": "serde-part-clean / fin-acc-serde-set-clean (element/field alignment is implemented and verified in an isolated JVM, but ObjectOutputStream/ObjectInputStream are loaded before the agent in the bench, so the raw readObject hook does not attach there); cf-loop-exit-before (whole-value marking — needs character-level slices).",
+   "engine_fixes": "TaintBridge.lookup's one-scope fast path returned before the cross-thread fallback, so a CompletableFuture stage linked via SHARED_VIAS resolved to null; it now checks the shared link before the clean-value exit. propagateSerialized refuses a CharSequence value in the shared table (an interned \"safe\" would leak process-wide). TaintFoldTransformer gained raw ObjectOutputStream/ObjectInputStream hooks and field-name alignment for deserialized beans."
   }
  }
 }

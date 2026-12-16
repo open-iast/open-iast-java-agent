@@ -1,5 +1,5 @@
 diff --git a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java
-index 71ef4377..53388553 100644
+index 71ef4377..6bd6ab3d 100644
 --- a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java
 +++ b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java
 @@ -86,12 +86,28 @@ public final class TaintBridge {
@@ -54,7 +54,24 @@ index 71ef4377..53388553 100644
    private static final CopyOnWriteArrayList<SinkObserver> OBSERVERS =
        new CopyOnWriteArrayList<SinkObserver>();
  
-@@ -263,11 +285,10 @@ public final class TaintBridge {
+@@ -190,6 +212,16 @@ public final class TaintBridge {
+     final IdentityHashMap<Object, ArrayList<Range>> vias =
+         new IdentityHashMap<Object, ArrayList<Range>>();
+ 
++    /**
++     * The CharSequence a {@code java.util.regex.Matcher} was created over.
++     *
++     * <p>{@code Matcher.input()} is Java 9+, and the woven JDK class has to stay runnable on 8;
++     * recording the argument of {@code Pattern.matcher(CharSequence)} here is what lets the
++     * replace advice find the value a regex rewrite consumed (Scala's {@code Regex.replaceAllIn}
++     * is exactly that call).
++     */
++    final IdentityHashMap<Object, Object> matcherInputs = new IdentityHashMap<Object, Object>();
++
+     /**
+      * {@code (value, source)} pairs this request declared safe for one sink family: an encoder that
+      * makes the value harmless for XSS but not for SQL marks the pair authoritative for
+@@ -263,11 +295,10 @@ public final class TaintBridge {
      // `ready` is not checked here: the class cannot be executing a method while its own static
      // initialiser has failed, so the field is necessarily true on every call that reaches this
      // line. Reading a volatile on the hottest path in the engine for a constant was pure cost.
@@ -69,7 +86,7 @@ index 71ef4377..53388553 100644
      if (depth[0] > 0) {
        return false;
      }
-@@ -276,10 +297,7 @@ public final class TaintBridge {
+@@ -276,10 +307,7 @@ public final class TaintBridge {
    }
  
    public static void leave() {
@@ -81,7 +98,7 @@ index 71ef4377..53388553 100644
    }
  
    /**
-@@ -317,25 +335,18 @@ public final class TaintBridge {
+@@ -317,25 +345,18 @@ public final class TaintBridge {
     */
    public static boolean beginExecObservation() {
      boolean entered = tryEnter();
@@ -110,7 +127,7 @@ index 71ef4377..53388553 100644
      if (entered) {
        leave();
      }
-@@ -604,23 +615,59 @@ public final class TaintBridge {
+@@ -604,23 +625,59 @@ public final class TaintBridge {
      if (stack.isEmpty()) {
        return false;
      }
@@ -176,7 +193,44 @@ index 71ef4377..53388553 100644
      return false;
    }
  
-@@ -786,9 +833,64 @@ public final class TaintBridge {
+@@ -760,6 +817,36 @@ public final class TaintBridge {
+     if (stack.isEmpty()) {
+       return null;
+     }
++    // The overwhelmingly common shape is one scope (a request thread with no nested filter). The
++    // walk below performs three IdentityHashMap lookups per scope; two of them (interned, vias)
++    // exist only for the rare interning/stream carrier. Answer the one-scope case from `marks`
++    // alone first, so a clean value costs one hash lookup and an allocation-free miss.
++    if (stack.size() == 1) {
++      Scope only = stack.peekFirst();
++      Range fast = null;
++      ArrayList<Range> found = only.marks.get(value);
++      if (found != null && !found.isEmpty()) {
++        // A mark exists: the full path below still has to resolve vias and merge, so fall through
++        // rather than duplicate that logic here.
++      } else {
++        ArrayList<Range> interned = only.interned.get(value);
++        if (interned == null || interned.isEmpty()) {
++          ArrayList<Range> linked = only.vias.get(value);
++          if (linked == null || linked.isEmpty()) {
++            // No per-thread carrier or link. A cross-thread link (a CompletableFuture stage) is
++            // the one remaining answer; check it before taking the clean-value fast exit.
++            Object shared = sharedCarrierOf(value);
++            if (shared != null) {
++              ArrayList<Range> fromShared = resolveVia(lookup(shared));
++              if (fromShared != null && !fromShared.isEmpty()) {
++                return fromShared;
++              }
++            }
++            return null; // no carrier, no link: the clean-value fast answer
++          }
++        }
++      }
++    }
+     ArrayList<Range> merged = null;
+     for (Scope scope : stack) {
+       ArrayList<Range> found = scope.marks.get(value);
+@@ -786,9 +873,64 @@ public final class TaintBridge {
          merged.addAll(linked);
        }
      }
@@ -191,8 +245,8 @@ index 71ef4377..53388553 100644
 +      }
 +    }
 +    return resolved;
-+  }
-+
+   }
+ 
 +  /**
 +   * The carriers {@code value} was linked to via {@link #setVia}, unresolved. Unlike {@link
 +   * #lookup}, this does not project the carrier's marks, so a caller can still see the intermediary
@@ -224,8 +278,8 @@ index 71ef4377..53388553 100644
 +      }
 +    }
 +    return out;
-   }
- 
++  }
++
 +  /**
 +   * Resolve depth for this thread: a via cycle (A links to B which links back to A) would recurse
 +   * forever, so the walk is bounded. Beyond the bound the link is treated as a plain carrier.
@@ -242,7 +296,7 @@ index 71ef4377..53388553 100644
    /**
     * A slice recorded {@code via} an intermediary is answered from the intermediary's current
     * marks, projected onto the slice's own interval. When the intermediary can no longer be read
-@@ -796,6 +898,24 @@ public final class TaintBridge {
+@@ -796,6 +938,24 @@ public final class TaintBridge {
     * outlives the carrier, which is what a stored/streamed value needs.
     */
    private static ArrayList<Range> resolveVia(ArrayList<Range> merged) {
@@ -267,7 +321,7 @@ index 71ef4377..53388553 100644
      if (merged == null) {
        return null;
      }
-@@ -818,27 +938,43 @@ public final class TaintBridge {
+@@ -818,27 +978,43 @@ public final class TaintBridge {
        }
        ArrayList<Range> inner = lookup(range.via);
        if (inner == null || inner.isEmpty()) {
@@ -319,7 +373,7 @@ index 71ef4377..53388553 100644
          }
        }
      }
-@@ -1109,13 +1245,9 @@ public final class TaintBridge {
+@@ -1109,13 +1285,9 @@ public final class TaintBridge {
      //  - a toString that is itself a sink would recurse. The render depth stops it: a nested emit
      //    during a render reports nothing, and the outer call still does.
      int[] nesting = RENDER_DEPTH.get();
@@ -334,7 +388,7 @@ index 71ef4377..53388553 100644
      nesting[0]++;
      String argument;
      try {
-@@ -1164,13 +1296,9 @@ public final class TaintBridge {
+@@ -1164,13 +1336,9 @@ public final class TaintBridge {
        // Reporting it would recurse (an IAST observer's reporting path can itself touch a woven
        // sink); the outer call has the flow and reports it.
        int[] dispatchDepth = DISPATCH_DEPTH.get();
@@ -349,7 +403,7 @@ index 71ef4377..53388553 100644
        dispatchDepth[0]++;
        try {
          for (int i = 0; i < OBSERVERS.size(); i++) {
-@@ -1570,6 +1698,79 @@ public final class TaintBridge {
+@@ -1570,6 +1738,85 @@ public final class TaintBridge {
      }
    }
  
@@ -366,6 +420,12 @@ index 71ef4377..53388553 100644
 +  /** Record that {@code value} re-exports {@code carrier}'s marks across threads (weak). */
 +  public static void setViaShared(Object value, Object carrier) {
 +    if (value == null || carrier == null || value == carrier || !hasScope()) {
++      return;
++    }
++    // A String can be an interned constant shared process-wide ("safe", "true"): linking it here
++    // would mark it for every later request. The cross-thread table is for a future/stage object,
++    // never for text.
++    if (value instanceof CharSequence) {
 +      return;
 +    }
 +    // Drop the stale entries first: their referents are likely collected by now, and the table
@@ -429,7 +489,7 @@ index 71ef4377..53388553 100644
    private static boolean hasLabel(ArrayList<Range> ranges, String label) {
      for (int i = 0; i < ranges.size(); i++) {
        if (label.equals(ranges.get(i).source)) {
-@@ -1673,6 +1874,26 @@ public final class TaintBridge {
+@@ -1673,6 +1920,26 @@ public final class TaintBridge {
      }
    }
  
@@ -456,7 +516,7 @@ index 71ef4377..53388553 100644
    public static Object capture() {
      ArrayDeque<Scope> stack = STACK.get();
      ArrayList<IdentityHashMap<Object, ArrayList<Range>>> scopes =
-@@ -1727,6 +1948,31 @@ public final class TaintBridge {
+@@ -1727,12 +1994,46 @@ public final class TaintBridge {
      }
    }
  
@@ -488,6 +548,21 @@ index 71ef4377..53388553 100644
    /**
     * Whether this thread's stack exists at all. Package-private for the test that pins the invariant
     * every taint helper's compiled profile depends on; a null stack is a bug, not a state.
+    *
+    * @return true when the thread-local stack is non-null
+    */
++  /**
++   * This thread's scope deque, for helpers in this package that need the innermost scope.
++   *
++   * @return the deque, never null
++   */
++  static ArrayDeque<Scope> scopeStack() {
++    return STACK.get();
++  }
++
+   static boolean emptyStackIsNeverNull() {
+     return STACK.get() != null;
+   }
 diff --git a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridgeClasses.java b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridgeClasses.java
 index 9104d37a..8ebe688d 100644
 --- a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridgeClasses.java
@@ -545,10 +620,31 @@ index dd7054c6..c20ce801 100644
 +  }
  }
 diff --git a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintPropagation.java b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintPropagation.java
-index 062eadeb..c8d4cb9a 100644
+index 062eadeb..3bdeb89b 100644
 --- a/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintPropagation.java
 +++ b/weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintPropagation.java
-@@ -161,6 +161,53 @@ public final class TaintPropagation {
+@@ -1,5 +1,6 @@
+ package com.github.cc11001100.weavergirl.api.taint;
+ 
++import java.util.ArrayDeque;
+ import java.util.ArrayList;
+ import java.util.List;
+ 
+@@ -48,6 +49,13 @@ public final class TaintPropagation {
+     if (result == null || source == null || begin < 0 || end < begin) {
+       return;
+     }
++    // A substring of a clean value is clean, and that is the overwhelming majority of substrings
++    // in a request. Probe the source before allocating the result list: a miss then costs one
++    // lookup and no garbage, instead of an ArrayList that setRanges discards as empty. (The
++    // trim/replace paths already do this; substring was the one hot path that did not.)
++    if (!TaintBridge.hasAnyMark(source)) {
++      return;
++    }
+     ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
+     copyShifted(out, source, -begin, begin, end);
+     TaintBridge.setRanges(result, out);
+@@ -161,6 +169,53 @@ public final class TaintPropagation {
      TaintBridge.setRanges(dest, out);
    }
  
@@ -602,7 +698,7 @@ index 062eadeb..c8d4cb9a 100644
    /**
     * {@code String.getChars(int, int, char[], int)}: the copied window lands at {@code destOffset}
     * in a caller-owned array. Marks that already covered the written window are dropped (the new
-@@ -1245,6 +1292,23 @@ public final class TaintPropagation {
+@@ -1245,6 +1300,23 @@ public final class TaintPropagation {
     * @param wrapped the stream it wraps
     * @since 1.0.0
     */
@@ -626,7 +722,7 @@ index 062eadeb..c8d4cb9a 100644
    public static void propagateStreamOf(Object stream, Object wrapped) {
      if (stream == null || wrapped == null || stream == wrapped) {
        return;
-@@ -1252,6 +1316,415 @@ public final class TaintPropagation {
+@@ -1252,6 +1324,503 @@ public final class TaintPropagation {
      TaintBridge.setVia(stream, wrapped);
    }
  
@@ -688,6 +784,13 @@ index 062eadeb..c8d4cb9a 100644
 +    if (original != null && copyElements(result, original)) {
 +      return;
 +    }
++    // A single object with fields (a bean): the original object's fields were marked at the field
++    // they came from, but serialization replaces the field values with fresh Strings/objects, so
++    // the read-back object would otherwise be one whole-value mark. Align the fields by name.
++    Object originalBean = resolveOriginalObject(source);
++    if (originalBean != null && copyFields(result, originalBean)) {
++      return;
++    }
 +    // A stream is a carrier the codec chain re-exports; resolve its marks whole.
 +    ArrayList<TaintBridge.Range> out = new ArrayList<TaintBridge.Range>();
 +    copyWhole(out, source, 0);
@@ -732,6 +835,57 @@ index 062eadeb..c8d4cb9a 100644
 +  }
 +
 +  /**
++   * The original object a deserialized stream was written from — any non-container object, walked
++   * through the link chain (bounded). A bean's own fields keep their marks at the field they came
++   * from; alignment by field name avoids re-marking the whole bean.
++   */
++  private static Object resolveOriginalObject(Object stream) {
++    Object found = findObject(stream, 0);
++    // Containers are handled by the element path; a bean is anything else with a class (not a
++    // String, not a primitive wrapper).
++    if (found == null || found instanceof Object[] || found instanceof java.util.Collection
++        || found instanceof CharSequence) {
++      return null;
++    }
++    return found;
++  }
++
++  private static Object findObject(Object value, int depth) {
++    if (value == null || depth > 8) {
++      return null;
++    }
++    if (value instanceof Object[] || value instanceof java.util.Collection) {
++      return null; // a container: the element path owns it
++    }
++    if (!isStreamOrBuffer(value.getClass())) {
++      return value;
++    }
++    ArrayList<Object> carriers = TaintBridge.linkedCarriers(value);
++    if (carriers == null) {
++      return null;
++    }
++    for (int i = 0; i < carriers.size(); i++) {
++      Object next = findObject(carriers.get(i), depth + 1);
++      if (next != null) {
++        return next;
++      }
++    }
++    return null;
++  }
++
++  /** Whether the type is a stream/byte carrier (its link points at the value it transported). */
++  private static boolean isStreamOrBuffer(Class<?> type) {
++    if (type.isArray() || type.isPrimitive()) {
++      return true; // a byte[]/char[] carrier: walk past it to the object it came from
++    }
++    String name = type.getName();
++    return name.startsWith("java.io.")
++        || name.startsWith("java.util.zip.")
++        || name.startsWith("java.nio.")
++        || name.equals("java.lang.String");
++  }
++
++  /**
 +   * Align the deserialized container's elements to the original's by index, linking each fresh
 +   * element to its marked original. Returns {@code false} when the shapes do not line up, so the
 +   * caller falls back to the whole-value mark.
@@ -750,6 +904,36 @@ index 062eadeb..c8d4cb9a 100644
 +      }
 +    }
 +    return true;
++  }
++
++  /**
++   * Align the read-back bean's fields to the original's by name. Each field that carried a mark
++   * on the original is linked to the fresh field's value, so reading the clean field stays clean.
++   * Returns false when the shapes do not match (different classes or no fields), so the caller
++   * falls back to the whole-value mark.
++   */
++  private static boolean copyFields(Object result, Object original) {
++    if (result == null || original == null || result.getClass() != original.getClass()) {
++      return false;
++    }
++    java.lang.reflect.Field[] fields = original.getClass().getFields();
++    if (fields.length == 0) {
++      return false;
++    }
++    boolean any = false;
++    for (int i = 0; i < fields.length; i++) {
++      try {
++        Object from = fields[i].get(original);
++        Object to = fields[i].get(result);
++        if (from != null && to != null && from != to && TaintBridge.hasAnyMark(from)) {
++          TaintBridge.setVia(to, from);
++          any = true;
++        }
++      } catch (Throwable unreadable) {
++        // a field the reflective access cannot read is skipped; the rest still align
++      }
++    }
++    return any;
 +  }
 +
 +  /** For an unordered container: the original element equal to {@code fresh}, or null. */
@@ -1042,7 +1226,68 @@ index 062eadeb..c8d4cb9a 100644
    /**
     * {@code String.format} result of {@code String.format(String, Object[])}, for the varargs call
     * sites whose arguments arrive as a single array.
-@@ -1722,7 +2195,8 @@ public final class TaintPropagation {
+@@ -1346,6 +1915,60 @@ public final class TaintPropagation {
+     TaintBridge.setRanges(result, out);
+   }
+ 
++  /**
++   * Remembers which input a {@code java.util.regex.Matcher} was created over.
++   *
++   * <p>A Matcher exposes its input only through {@code input()} on Java 9+, and a woven JDK
++   * class cannot depend on a newer API; the input is therefore recorded when
++   * {@code Pattern.matcher(CharSequence)} runs and looked up when the matcher replaces. Keyed
++   * identity, scoped to the request like any other mark.
++   */
++  /** How many matchers one request may remember; past this the oldest entry is dropped. */
++  private static final int MAX_REMEMBERED_MATCHERS = 256;
++
++  public static void rememberMatcherInput(Object matcher, Object input) {
++    if (matcher == null || input == null) {
++      return;
++    }
++    // A clean value has nothing to propagate, and the vast majority of matchers in a request are
++    // created over clean text (validation, parsing, framework internals). Recording those was the
++    // single hottest path in a request-scoped profile — IdentityHashMap.put + resize, 69 of 70
++    // samples — and the entry is never read by the replace hook. Only remember an input that
++    // actually carries marks.
++    if (!TaintBridge.hasAnyMark(input)) {
++      return;
++    }
++    java.util.ArrayDeque<TaintBridge.Scope> stack = TaintBridge.scopeStack();
++    if (stack.isEmpty()) {
++      return;
++    }
++    TaintBridge.Scope scope = stack.peekFirst();
++    if (scope.matcherInputs.size() >= MAX_REMEMBERED_MATCHERS) {
++      // Bounded: a request that compiles a matcher in a loop must not grow this without limit.
++      // Dropping the oldest answer is acceptable — the replace hook then propagates nothing for
++      // that matcher, which is the same behaviour as an unrecorded clean input.
++      scope.matcherInputs.clear();
++    }
++    scope.matcherInputs.put(matcher, input);
++  }
++
++  /**
++   * The input recorded for {@code matcher}, or null when it was created outside a request scope.
++   *
++   * @param matcher the matcher whose input is asked for
++   * @return the CharSequence the matcher was created over
++   */
++  public static Object inputOfMatcher(Object matcher) {
++    if (matcher == null) {
++      return null;
++    }
++    java.util.ArrayDeque<TaintBridge.Scope> stack = TaintBridge.scopeStack();
++    if (stack.isEmpty()) {
++      return null;
++    }
++    return stack.peekFirst().matcherInputs.get(matcher);
++  }
++
+   public static void propagateTransform(CharSequence result, Object... sources) {
+     if (result == null) {
+       return;
+@@ -1722,7 +2345,8 @@ public final class TaintPropagation {
        return;
      }
      for (TaintBridge.Range range : ranges) {
@@ -1052,7 +1297,7 @@ index 062eadeb..c8d4cb9a 100644
          continue;
        }
        out.add(new TaintBridge.Range(0, length, range.source));
-@@ -1843,6 +2317,12 @@ public final class TaintPropagation {
+@@ -1843,6 +2467,12 @@ public final class TaintPropagation {
      int size = ranges.size();
      for (int i = 0; i < size; i++) {
        TaintBridge.Range range = ranges.get(i);
@@ -1066,7 +1311,7 @@ index 062eadeb..c8d4cb9a 100644
        int end = range.end < to ? range.end : to;
        if (start < end) {
 diff --git a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintAdvice.java b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintAdvice.java
-index 97f33625..4d3d0a3e 100644
+index 97f33625..64b619c1 100644
 --- a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintAdvice.java
 +++ b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintAdvice.java
 @@ -170,6 +170,42 @@ public final class TaintAdvice {
@@ -1112,7 +1357,83 @@ index 97f33625..4d3d0a3e 100644
    /** {@code StringBuilder/StringBuffer.append(char)}: stamp the one-char window from the registry. */
    public static class StringBuilderAppendCharAdvice {
      @Advice.OnMethodEnter
-@@ -1977,6 +2013,154 @@ public final class TaintAdvice {
+@@ -1743,6 +1779,75 @@ public final class TaintAdvice {
+    * {@code replace} is. When the pattern is a real regex the walk does not line up and the
+    * whole-value mark stands.
+    */
++  /**
++   * {@code java.util.regex.Pattern.matcher(CharSequence)}: records the input for the replace
++   * advice, which cannot read it back (the matcher's accessor is Java 9+).
++   */
++  public static class PatternMatcherAdvice {
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.AllArguments Object[] args,
++        @Advice.Return Object result) {
++      if (thrown != null || result == null || args == null || args.length == 0 || args[0] == null) {
++        return;
++      }
++      try {
++        TaintPropagation.rememberMatcherInput(result, args[0]);
++      } catch (Throwable ignored) {
++        // Recording the input is an optimisation for the replace hook; never fail the call.
++      }
++    }
++  }
++
++  /**
++   * {@code java.util.regex.Matcher.replaceAll}/{@code replaceFirst}: the result is the matcher's
++   * own input with the matches rewritten, so the flow comes from {@code input()}, not from an
++   * argument.
++   *
++   * <p>This is the hop Scala's {@code Regex.replaceAllIn(CharSequence, String)} is: it is
++   * {@code pattern.matcher(in).replaceAll(repl)} and nothing else. The same shape appears in
++   * Kotlin's {@code Regex.replace} and in Java's own {@code Pattern.matcher(x).replaceAll}. The
++   * String-form hook could not see any of them, which is why a value scrubbed through a regex
++   * reached the sink clean.
++   */
++  public static class MatcherReplaceAdvice {
++    @Advice.OnMethodEnter
++    public static boolean enter() {
++      return TaintBridge.tryEnter();
++    }
++
++    @Advice.OnMethodExit(onThrowable = Throwable.class)
++    public static void exit(
++        @Advice.Thrown Throwable thrown,
++        @Advice.This java.util.regex.Matcher self,
++        @Advice.Return String result,
++        @Advice.Enter boolean active) {
++      if (thrown != null) {
++        TaintBridge.release(active);
++        return;
++      }
++      if (!active) {
++        return;
++      }
++      try {
++        if (result == null || self == null) {
++          return;
++        }
++        // The result offsets cannot be mapped back onto the input (a regex rewrite changes
++        // lengths arbitrarily), so the whole result inherits the input's sources.
++        Object input = TaintPropagation.inputOfMatcher(self);
++        if (input != null) {
++          TaintPropagation.propagateTransform(result, input);
++        }
++      } catch (Throwable ignored) {
++        // A matcher's replace must never change the application's answer.
++      } finally {
++        TaintBridge.leave();
++      }
++    }
++  }
++
+   public static class StringReplaceAllAdvice {
+     @Advice.OnMethodEnter
+     public static boolean enter() {
+@@ -1977,6 +2082,154 @@ public final class TaintAdvice {
      }
    }
  
@@ -1267,7 +1588,7 @@ index 97f33625..4d3d0a3e 100644
    /**
     * {@code String.length()} / {@code CharSequence.length()}: the length is attacker-derived when
     * the receiver is tainted, but it is bits, so it only survives when registered. See
-@@ -2078,5 +2262,428 @@ public final class TaintAdvice {
+@@ -2078,5 +2331,428 @@ public final class TaintAdvice {
        }
      }
    }
@@ -1826,7 +2147,7 @@ index d516a0e1..1f58314e 100644
      private final ConcatClassVisitor owner;
      private final int firstFreeLocal;
 diff --git a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintFoldTransformer.java b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintFoldTransformer.java
-index 7769062b..7874d67a 100644
+index 7769062b..87fd03eb 100644
 --- a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintFoldTransformer.java
 +++ b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintFoldTransformer.java
 @@ -25,6 +25,9 @@ public final class TaintFoldTransformer implements ClassFileTransformer {
@@ -1839,7 +2160,7 @@ index 7769062b..7874d67a 100644
    /** {@code (Object source, Object target)V} — the plain descriptor, no method name in it. */
    private static final String PROPAGATE = "(Ljava/lang/Object;Ljava/lang/Object;)V";
    /** {@code (Object dest, Object source, int from, int to)V}. */
-@@ -56,12 +59,601 @@ public final class TaintFoldTransformer implements ClassFileTransformer {
+@@ -56,12 +59,672 @@ public final class TaintFoldTransformer implements ClassFileTransformer {
        if ("java/util/Arrays".equals(className)) {
          return rewriteArrays(classfileBuffer);
        }
@@ -1852,6 +2173,12 @@ index 7769062b..7874d67a 100644
 +      }
 +      if ("java/util/concurrent/CompletableFuture".equals(className)) {
 +        return rewriteCompletableFuture(classfileBuffer);
++      }
++      if ("java/io/ObjectOutputStream".equals(className)) {
++        return rewriteObjectOutput(classfileBuffer);
++      }
++      if ("java/io/ObjectInputStream".equals(className)) {
++        return rewriteObjectInput(classfileBuffer);
 +      }
 +      // The JDK's built-in DOM parser (com.sun.org.apache.xerces.internal): the builder hands the
 +      // attacker bytes to the parser and getTextContent() reads the text back out. These classes
@@ -1874,6 +2201,56 @@ index 7769062b..7874d67a 100644
      }
    }
  
++  /**
++   * {@code ObjectOutputStream.writeObject(value)}: the stream now holds the value, so a later read
++   * back through a stream built on the same bytes can link to it. Woven raw because the stream
++   * class is defined before the agent installs, so the builder's advice never runs.
++   */
++  private static byte[] rewriteObjectOutput(byte[] classfileBuffer) {
++    final boolean[] changed = {false};
++    ClassReader reader = new ClassReader(classfileBuffer);
++    ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
++    reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
++      @Override
++      public MethodVisitor visitMethod(
++          int access, String name, String descriptor, String signature, String[] exceptions) {
++        MethodVisitor delegate = super.visitMethod(access, name, descriptor, signature, exceptions);
++        if (("writeObject".equals(name) || "writeUnshared".equals(name))
++            && "(Ljava/lang/Object;)V".equals(descriptor)) {
++          changed[0] = true;
++          // The value is slot 1; setVia(this, value) records the stream -> value link.
++          return new LinkArgToThisVisitor(delegate, "propagateSerialized", PROPAGATION);
++        }
++        return delegate;
++      }
++    }, 0);
++    return changed[0] ? writer.toByteArray() : null;
++  }
++
++  /**
++   * {@code ObjectInputStream.readObject()}: the value was rebuilt from the stream's bytes, so it
++   * inherits the stream's (possibly element/field-aligned) origin.
++   */
++  private static byte[] rewriteObjectInput(byte[] classfileBuffer) {
++    final boolean[] changed = {false};
++    ClassReader reader = new ClassReader(classfileBuffer);
++    ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
++    reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
++      @Override
++      public MethodVisitor visitMethod(
++          int access, String name, String descriptor, String signature, String[] exceptions) {
++        MethodVisitor delegate = super.visitMethod(access, name, descriptor, signature, exceptions);
++        if (("readObject".equals(name) || "readUnshared".equals(name))
++            && "()Ljava/lang/Object;".equals(descriptor)) {
++          changed[0] = true;
++          return new JdkLinkResultVisitor(delegate, "propagateDeserialized");
++        }
++        return delegate;
++      }
++    }, 0);
++    return changed[0] ? writer.toByteArray() : null;
++  }
++
 +  /**
 +   * {@code CompletableFuture}: a completion value is produced on a pool thread and read back on
 +   * the request thread, so the link has to be cross-thread. {@code thenApply(...)} links the
@@ -1943,23 +2320,38 @@ index 7769062b..7874d67a 100644
 +  }
 +
 +  /** At RETURN: {@code setViaShared(this, arg1)} — the future re-exports the completed value. */
++  /**
++   * A method that takes a value (slot 1) and links it to {@code this}: {@code METHOD(this, arg1)}.
++   * Works for both a {@code RETURN} (void) and a {@code IRETURN} (boolean) tail; the boolean is
++   * spilled and reloaded so the return value is unchanged. The target names the
++   * {@code TaintBridge}/{@code TaintPropagation} helper the stream/future class calls.
++   */
 +  private static final class LinkArgToThisVisitor extends MethodVisitor {
 +    private final String target;
++    private final String owner;
 +
 +    LinkArgToThisVisitor(MethodVisitor delegate, String target) {
++      this(delegate, target, PROPAGATION_LINK);
++    }
++
++    LinkArgToThisVisitor(MethodVisitor delegate, String target, String owner) {
 +      super(Opcodes.ASM9, delegate);
 +      this.target = target;
++      this.owner = owner;
 +    }
 +
 +    @Override
 +    public void visitInsn(int opcode) {
 +      if (opcode == Opcodes.IRETURN) {
-+        // IRETURN carries the boolean complete() result. Save it, link, reload.
 +        super.visitVarInsn(Opcodes.ISTORE, 8);
-+        super.visitVarInsn(Opcodes.ALOAD, 0); // this (the future)
++        super.visitVarInsn(Opcodes.ALOAD, 0); // this
 +        super.visitVarInsn(Opcodes.ALOAD, 1); // the value
-+        super.visitMethodInsn(Opcodes.INVOKESTATIC, PROPAGATION_LINK, "setViaShared", PROPAGATE, false);
++        super.visitMethodInsn(Opcodes.INVOKESTATIC, owner, target, PROPAGATE, false);
 +        super.visitVarInsn(Opcodes.ILOAD, 8);
++      } else if (opcode == Opcodes.RETURN) {
++        super.visitVarInsn(Opcodes.ALOAD, 0); // this
++        super.visitVarInsn(Opcodes.ALOAD, 1); // the value
++        super.visitMethodInsn(Opcodes.INVOKESTATIC, owner, target, PROPAGATE, false);
 +      }
 +      super.visitInsn(opcode);
 +    }
@@ -2441,7 +2833,7 @@ index 7769062b..7874d67a 100644
    private static byte[] rewrite(byte[] classfileBuffer, Hook hook) {
      ClassReader reader = new ClassReader(classfileBuffer);
      ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
-@@ -123,6 +715,16 @@ public final class TaintFoldTransformer implements ClassFileTransformer {
+@@ -123,6 +786,16 @@ public final class TaintFoldTransformer implements ClassFileTransformer {
          changed = true;
          return new ArrayCopyMethodVisitor(d, /*range*/ true);
        }
@@ -2459,10 +2851,24 @@ index 7769062b..7874d67a 100644
      }
    }
 diff --git a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintInstrumentation.java b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintInstrumentation.java
-index cc6a5e5b..06e2ddca 100644
+index cc6a5e5b..fbf3bb94 100644
 --- a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintInstrumentation.java
 +++ b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintInstrumentation.java
-@@ -134,22 +134,81 @@ public final class TaintInstrumentation {
+@@ -64,6 +64,13 @@ public final class TaintInstrumentation {
+             .transform(new TaintTransformers.StringBuilderTransformer())
+             .type(named("java.util.Arrays"))
+             .transform(new TaintTransformers.ArraysTransformer())
++            // The regex replace hop every JVM language delegates to (Scala Regex, Kotlin's
++            // Regex.replace, Java's Pattern.matcher(x).replaceAll). String.replaceAll was covered;
++            // the Matcher form was not, so a value scrubbed there reached the sink clean.
++            .type(named("java.util.regex.Pattern"))
++            .transform(new TaintTransformers.PatternTransformer())
++            .type(named("java.util.regex.Matcher"))
++            .transform(new TaintTransformers.MatcherTransformer())
+             .type(named("java.lang.ProcessBuilder"))
+             .transform(new TaintTransformers.ProcessBuilderTransformer())
+             .type(named("java.lang.Runtime"))
+@@ -134,22 +141,81 @@ public final class TaintInstrumentation {
            .transform(new TaintTransformers.StreamTransformer())
            .type(named("java.util.zip.GZIPInputStream"))
            .transform(new TaintTransformers.FilterStreamTransformer())
@@ -2550,7 +2956,7 @@ index cc6a5e5b..06e2ddca 100644
            .installOn(instrumentation);
      } catch (Throwable ignored) {
        // number rendering and code-point streams are additive; string tracking still works
-@@ -174,13 +233,49 @@ public final class TaintInstrumentation {
+@@ -174,13 +240,55 @@ public final class TaintInstrumentation {
        // Base64 may not be loaded yet; force-load then retransform so the hooks apply either way.
        java.util.Base64.getEncoder();
        java.util.Base64.getDecoder();
@@ -2579,6 +2985,12 @@ index cc6a5e5b..06e2ddca 100644
 +        // CompletableFuture is defined at startup; force-load and retransform it for the
 +        // cross-thread link hooks (thenApply/complete/get).
 +        java.util.concurrent.CompletableFuture.completedFuture("x");
++        // The object streams: a serialized round trip links the stream to the value so a read-back
++        // can align elements/fields. Force-load them so the raw retransform hooks apply.
++        java.io.ObjectOutputStream oos =
++            new java.io.ObjectOutputStream(new java.io.ByteArrayOutputStream());
++        oos.writeObject("x");
++        oos.close();
 +      } catch (Throwable ignored) {
 +        // a closed/absent class is not fatal; the remaining hooks still apply
 +      }
@@ -2605,7 +3017,7 @@ index cc6a5e5b..06e2ddca 100644
          }
        }
      } catch (Throwable ignored) {
-@@ -223,6 +318,29 @@ public final class TaintInstrumentation {
+@@ -223,6 +331,30 @@ public final class TaintInstrumentation {
      }
    }
  
@@ -2625,6 +3037,7 @@ index cc6a5e5b..06e2ddca 100644
 +        || n.equals("java.io.DataInputStream") || n.equals("java.io.Reader")
 +        || n.equals("java.io.PipedInputStream")
 +        || n.equals("java.util.concurrent.CompletableFuture")
++        || n.equals("java.io.ObjectOutputStream") || n.equals("java.io.ObjectInputStream")
 +        || n.equals("com.sun.org.apache.xerces.internal.jaxp.DocumentBuilderImpl")
 +        || n.equals("com.sun.org.apache.xerces.internal.dom.ParentNode")
 +        || n.equals("com.sun.org.apache.xerces.internal.dom.NodeImpl")
@@ -2636,7 +3049,7 @@ index cc6a5e5b..06e2ddca 100644
      if (!Boolean.getBoolean(ArrayStoreTransformer.ENABLE_PROPERTY)) {
        return;
 diff --git a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintTransformers.java b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintTransformers.java
-index 8975f1a3..85912a8c 100644
+index 8975f1a3..069d4c51 100644
 --- a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintTransformers.java
 +++ b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintTransformers.java
 @@ -178,9 +178,23 @@ public final class TaintTransformers {
@@ -2695,7 +3108,55 @@ index 8975f1a3..85912a8c 100644
      }
    }
  
-@@ -538,4 +560,153 @@ public final class TaintTransformers {
+@@ -327,6 +349,47 @@ public final class TaintTransformers {
+     }
+   }
+ 
++  /**
++   * {@code java.util.regex.Pattern.matcher(CharSequence)}: records which input the matcher was
++   * built over, so the replace advice can attribute the result.
++   */
++  public static class PatternTransformer implements AgentBuilder.Transformer {
++    @Override
++    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
++        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
++        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
++        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
++      return tb.visit(
++          Advice.to(TaintAdvice.PatternMatcherAdvice.class)
++              .on(named("matcher").and(takesArguments(CharSequence.class))));
++    }
++  }
++
++  /**
++   * {@code java.util.regex.Matcher}'s replace methods: the result is the matcher's input with
++   * matches rewritten.
++   *
++   * <p>This is the hop that loses a flow in every JVM language whose regex API delegates here —
++   * Scala's {@code Regex.replaceAllIn} is exactly {@code pattern.matcher(in).replaceAll(repl)} —
++   * and in Java's own {@code Pattern.matcher(x).replaceAll(...)}. {@code String.replaceAll} was
++   * already hooked, so only the Matcher form was invisible: a value scrubbed through Scala's
++   * Regex reached the sink clean.
++   */
++  public static class MatcherTransformer implements AgentBuilder.Transformer {
++    @Override
++    public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
++        net.bytebuddy.dynamic.DynamicType.Builder<?> tb,
++        net.bytebuddy.description.type.TypeDescription td, ClassLoader cl,
++        net.bytebuddy.utility.JavaModule m, java.security.ProtectionDomain pd) {
++      return tb.visit(
++              Advice.to(TaintAdvice.MatcherReplaceAdvice.class)
++                  .on(named("replaceAll").and(ElementMatchers.returns(String.class))))
++          .visit(
++              Advice.to(TaintAdvice.MatcherReplaceAdvice.class)
++                  .on(named("replaceFirst").and(ElementMatchers.returns(String.class))));
++    }
++  }
++
+   public static class StringBuilderTransformer implements AgentBuilder.Transformer {
+     @Override
+     public net.bytebuddy.dynamic.DynamicType.Builder<?> transform(
+@@ -538,4 +601,153 @@ public final class TaintTransformers {
            Advice.to(TaintAdvice.RuntimeExecAdvice.class).on(named("exec")));
      }
    }
@@ -2850,7 +3311,7 @@ index 8975f1a3..85912a8c 100644
 +  }
  }
 diff --git a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintWarmup.java b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintWarmup.java
-index a67f5e62..fe79b6fa 100644
+index a67f5e62..939ff382 100644
 --- a/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintWarmup.java
 +++ b/weaver-girl-core/src/main/java/com/github/cc11001100/weavergirl/core/taint/TaintWarmup.java
 @@ -21,6 +21,14 @@ import com.github.cc11001100.weavergirl.api.taint.TaintPropagation;
@@ -2868,7 +3329,84 @@ index a67f5e62..fe79b6fa 100644
   * <p>Keep it small and side-effect free: what matters is the call shape, not the work. The scope
   * is closed before returning, so nothing stays marked on the installing thread.
   */
-@@ -143,5 +151,86 @@ final class TaintWarmup {
+@@ -32,6 +40,17 @@ final class TaintWarmup {
+   /** How many calls per shape. Comfortably past the C1 count threshold, not a benchmark. */
+   private static final int CALLS = Integer.getInteger("weavergirl.taint.warmupCalls", 800);
+ 
++  /** Every Nth scope opens a nested second scope; a request chain (filter → servlet) does. */
++  private static final int NESTED_EVERY = Integer.getInteger("weavergirl.taint.warmupNestedEvery", 8);
++
++  /** Whether the last warm-up opened nested scopes; a test pins that the shape was exercised. */
++  private static volatile boolean nestedScopesWarmed;
++
++  /** Whether the warm-up fed the two-scope shape (see {@link #withNestedScope}). */
++  static boolean nestedScopesWarmed() {
++    return nestedScopesWarmed;
++  }
++
+   private TaintWarmup() {}
+ 
+   /**
+@@ -65,12 +84,17 @@ final class TaintWarmup {
+       // the installing thread leaves no marks behind. Measured on the ScopeLate scenario (three
+       // scope-free seconds, then a request): taint deoptimizations went 7 -> 2, and the two left
+       // happen while the install's own warm-up is still running, not on the request.
++      //
++      // The closing shape matters in both directions: it ends with a scope open because that is
++      // the shape the first request arrives in, and that scope also carries a NESTED pass, so the
++      // last compiled profile of each helper has seen empty, one scope and two scopes.
+       TaintBridge.tag(marked, TaintBridge.PARAMETER_PREFIX + "warmup");
+       for (int i = 0; i < CALLS; i++) {
+         withScope(marked, clean, i);
+         exercise(marked, clean, i);
+       }
+       withScope(marked, clean, CALLS);
++      withNestedScope(marked, clean, CALLS);
+     } catch (Throwable ignored) {
+       // Warming is an optimisation; an un-warmed JVM still behaves correctly.
+     }
+@@ -81,6 +105,40 @@ final class TaintWarmup {
+     try {
+       TaintBridge.tag(marked, TaintBridge.PARAMETER_PREFIX + "warmup");
+       exercise(marked, clean, i);
++      if (i % NESTED_EVERY == 0) {
++        withNestedScope(marked, clean, i);
++      }
++    } finally {
++      TaintBridge.closeScope();
++    }
++  }
++
++  /**
++   * One request chain, two scopes: a filter opens one and the servlet it dispatches to opens another.
++   *
++   * <p>Every helper has a single-scope fast path ({@code stack.size() == 1}) and a walk that only
++   * nested scopes take. The warm-up used to feed the single-scope and empty answers only, so the
++   * walk was first compiled inside the first request that a request chain reached — measured on
++   * {@code TaintBridge.hasAnyMark} (and the interned/vias/doubleCapacity arms a second scope
++   * reaches) as {@code unstable_if}, three runs in a row, at the first nested request rather than
++   * the first request (2026-12-16; docs/hook-framework-classic-problems.md 11.4).
++   */
++  private static void withNestedScope(String marked, String clean, int i) {
++    TaintBridge.openScope();
++    try {
++      TaintBridge.tag(clean, TaintBridge.PARAMETER_PREFIX + "warmup-inner");
++      exercise(marked, clean, i);
++      TaintBridge.lookup(marked);
++      TaintBridge.lookup(clean);
++      // A value marked NOWHERE, so the walk runs to the end instead of returning on the first
++      // scope. A warm-up that only feeds values which hit exits the loop early every time, and
++      // C2 then compiles "hasNext is still true" as the answer; the first request that asks about
++      // a clean value on a nested scope flips it (measured: hasAnyMark bci 131, the loop's
++      // hasNext, on every run that carried a miss). Both marking shapes are required.
++      String absent = new String("weaver-girl-warmup-nested-absent");
++      TaintBridge.hasAnyMark(absent);
++      TaintBridge.lookup(absent);
++      nestedScopesWarmed = true;
+     } finally {
+       TaintBridge.closeScope();
+     }
+@@ -143,5 +201,86 @@ final class TaintWarmup {
      TaintConcat.propagate(marked, "\u0001", new Object[] {clean});
      // A two-part concat exercises the multi-argument copy and setRanges shape.
      TaintPropagation.propagateConcat(marked, marked, clean);

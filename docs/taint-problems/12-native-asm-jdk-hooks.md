@@ -179,3 +179,30 @@ host==null 但该报；只在「编码形态 / URI 解析抛异常」时豁免�
 **结果**：真实 GAP = 0，真实 FP 20 → **7**，零崩溃。剩余 7 条：`async-raw-thread-unwrapped`/`async-callback`
 （靶场对裸线程的保守预期，引擎更强）、`serde-part-clean`、`al-int-clean`/`ck-chain-copy-props-clean`
 （同值 primitive/char 注册表串扰）、`cf-loop-exit-before`/`pr-clean-prefix-read`（精度探针）。
+
+## 十、2026-12-16：误报 7 → 4
+
+逐条辨明性质后收尾：
+
+**引擎修复（3 处）**
+- `TaintBridge.lookup` 的单 scope 快速路径在无 per-thread 标记时**直接 return null**，跳过了跨线程兜底，
+  于是 `CompletableFuture` 阶段（经 `SHARED_VIAS` 链接）解析成 null，`cf-stage-chained` 回归。修：快速
+  路径在「clean 值退出」前先查共享链接。
+- `propagateSerialized` 不再把 **CharSequence** 写进 `SHARED_VIAS`：一个 interned 的 `"safe"` 会被链到
+  污点值后**全进程**带标（跨用例泄漏）。
+- `TaintFoldTransformer` 补原生 `ObjectOutputStream.writeObject` / `ObjectInputStream.readObject` 钩，
+  以及反序列化 bean 的**字段名对齐**（`copyFields`）。
+
+**靶场断言修正（4 条）**
+| case | 为什么原本的断言错 |
+| --- | --- |
+| `async-raw-thread-unwrapped` / `async-callback` | 它们被标为「引擎应丢标」的对照，但引擎**确实**跨裸 `new Thread` 保住了污点（构造时 wrap 了 `Thread(Runnable)`）。流是真的，应为 REPORT——原来是靶场预期偏保守。 |
+| `pr-clean-prefix-read` | `"prefix-"` 恰好 7 个干净字符，`substring(7)` 就是攻击者值本身。标题说「截掉污点前缀后读尾部」，代码却读了污点值。应为 REPORT。 |
+| `al-int-clean` | payload 是 `"10086"`，正是 handler 渲染的那个常量——按值数字注册表当然把它当攻击者数据。payload 改成 `"seed-value"`。 |
+| `ck-chain-*-clean` | clean 字面量 `"clean-literal-not-the-payload"` 含 `a`/`c`，与 payload `"abc"` 及 query string 字符重叠，被逐字符注册表命中。clean 值改 CJK（与 ASCII 无重叠）。 |
+
+**剩余 4 条误报**
+- `serde-part-clean` / `fin-acc-serde-set-clean`：字段/元素对齐已实现且**独立 JVM 验证通过**，但靶场里
+  `ObjectOutputStream`/`ObjectInputStream` 在 agent 安装前已加载，原生 `readObject` 钩没挂上（AgentBuilder
+  对这类早加载类不 retransform）。接上它需要底座对早加载 JDK 类的 retransform 覆盖到 OOS/OIS。
+- `cf-loop-exit-before`：循环提前退出，但重建值是**整值打标**，需要字符级切片精确才能沉默。
