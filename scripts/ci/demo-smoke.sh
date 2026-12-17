@@ -14,10 +14,10 @@
 # a real run. Each negative route is silent by design: /safe-greet is sanitised, /order-checked
 # has an ownership check, and a relative /redirect target is not exploitable.
 #
-# The assertions use the whole findings file, not a per-route delta: the collector deduplicates
-# on (trace, sink, source, call site) and the warm-up pass already runs /search and /greet, so
-# a route repeating the same vulnerability can legitimately add no line. What is asserted is
-# that the route's rule is on file after it runs, with a wait for the async write.
+# Each assertion judges the lines the request itself appended, not the file's history: the
+# warm-up pass already has /search and /greet findings in the file, so "the rule is somewhere"
+# would pass before the route under test ever ran. Every request carries a fresh trace id, so
+# the collector's (trace, sink, source, call site) dedup cannot swallow a real new finding.
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -28,10 +28,8 @@ if [ -z "${PORT:-}" ]; then
 s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')
 fi
 
-# A fresh tree has no target/ yet, and run-demo.sh only creates module targets while building;
-# redirecting into a missing directory fails the shell before the demo can start.
-mkdir -p target
-
+# A fresh tree has no target/ yet, and a redirect into a missing directory fails the shell
+# before the demo can start.
 FINDINGS=target/open-iast-findings.jsonl
 mkdir -p target
 rm -f "$FINDINGS"

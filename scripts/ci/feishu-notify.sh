@@ -151,10 +151,17 @@ if [ "${FEISHU_DRY_RUN:-0}" = "1" ]; then
   exit 0
 fi
 
-# --data-binary @- keeps the payload off the argument list as well as the URL.
+# The webhook URL carries the bot's token, so it is kept off curl's argument list: a shared
+# runner's `ps` would otherwise show it. It goes into a 0600 config file that is removed as
+# soon as curl exits; the payload goes in on stdin.
+CONFIG=$(mktemp) || { log "mktemp failed"; exit 0; }
+chmod 600 "$CONFIG" 2>/dev/null
+trap 'rm -f "$CONFIG"' EXIT
+printf 'url = "%s"\n' "$(printf '%s' "$FEISHU_WEBHOOK_URL" | sed 's/[\\"]/\\&/g')" >"$CONFIG"
 response=$(curl -sS --max-time 15 -X POST \
   -H 'Content-Type: application/json' \
-  --data-binary @- "$FEISHU_WEBHOOK_URL" <<<"$PAYLOAD" 2>&1) || {
+  -K "$CONFIG" \
+  --data-binary @- <<<"$PAYLOAD" 2>&1) || {
   log "curl failed: $response"; exit 0
 }
 
