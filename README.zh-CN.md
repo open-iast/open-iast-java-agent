@@ -47,8 +47,10 @@ sink 的"调用前 / 调用点"检查都通过底座注册表 `registerSinkSenso
 ### 污点传播（复用底座引擎）
 
 底座的 `taint=true` 负责 JDK 内部的字符串、容器、线程与进程传播。在
-`open-iast-taint-bench` 的 2812 条实测用例上，**没有已知的纯传播断点**（2026-12-10
-复核）；产品层只补底座看不见的部分：应用方法级的 **propagator** 规则（mapper、
+`open-iast-taint-bench` 的 3516 条实测用例（共 3527 条，11 条跳过：一条平台边界、
+一条无法安全织入的 intrinsic）上，**真实传播漏报为 0**，已知误报 7 条（全部是有记录的
+取舍，见 [docs/taint-problems/12-native-asm-jdk-hooks.md](docs/taint-problems/12-native-asm-jdk-hooks.md)）；
+2026-12-15 复核。产品层只补底座看不见的部分：应用方法级的 **propagator** 规则（mapper、
 DTO 拷贝、`Map.put`、序列化边界…）。
 
 ### 检测能力
@@ -88,7 +90,7 @@ mvn clean package          # 构建产品插件与演示靶场
 
 ```bash
 curl "http://127.0.0.1:18080/search?q=1'%20OR%20'1'='1"          # SQL 注入
-curl "http://127.0.0.1:18080/greet?name=<script>alert(1)</script>"  # XSS
+curl "http://127.0.0.1:18080/greet?name=%3Cscript%3Ealert(1)%3C/script%3E"  # XSS
 curl "http://127.0.0.1:18080/exec?cmd=id"                            # 命令注入
 curl "http://127.0.0.1:18080/file?name=../../../etc/passwd"          # 路径穿越
 curl "http://127.0.0.1:18080/redirect?to=http://evil.example"        # 开放重定向
@@ -171,6 +173,10 @@ cat target/open-iast-findings.jsonl
 | 研判层：在纯污点之上的启发式/LLM 决策 | [docs/triage.md](docs/triage.md) |
 | `ai`：通用 AI 底座（LLM 客户端 + JEV 式判定引擎） | [docs/ai.md](docs/ai.md) |
 | 底座需求单（本产品对 Weaver-Girl 提出的问题与复验） | [docs/weaver-girl-requirements.md](docs/weaver-girl-requirements.md) |
+| CI 作业、靶场断言与飞书通知（密钥只放 Actions Secrets） | [docs/ci.md](docs/ci.md) |
+| 版本变更记录 | [CHANGELOG.md](CHANGELOG.md) |
+| 本版已知问题与原因 | [KNOWN-ISSUES.md](KNOWN-ISSUES.md) |
+
 | 配套 Web 控制台：上报接口与 UI | [open-iast-console](https://github.com/open-iast/open-iast-console) |
 
 ## 模块
@@ -192,25 +198,39 @@ cat target/open-iast-findings.jsonl
 
 交付前本仓库的约定是必须**实际跑通**，而不是只编译：
 
-- `mvn -o clean install` 全绿（Java 8 字节码，JUnit 5）；`core` 的端到端测试用底座
-  `weaver-girl-testkit` 在进程内真实织入，不是模拟。
+- `mvn clean install` 全绿（Java 8 字节码，JUnit 5）；`core` 的端到端测试用底座
+  `weaver-girl-testkit` 在进程内真实织入，不是模拟。只有本地已安装底座时才用 `mvn -o`。
 - `./run-demo.sh` 起靶场后，一次请求复现 8 类 sink + IDOR + 跨服务传播，全部写入
-  `target/open-iast-findings.jsonl`；`/order-checked` 与 `/safe-greet` 按设计沉默。
+  `target/open-iast-findings.jsonl`；`/order-checked`、`/safe-greet` 与相对路径
+  `/redirect` 按设计沉默。
+
+以上两步在每个 push 和 PR 上由 GitHub Actions 自动执行：
+
+- `.github/workflows/ci.yml` —— `构建与测试` 作业跑 `mvn clean install`，并把测试条数汇总进
+  通知；`靶场端到端` 作业跑 `scripts/ci/demo-smoke.sh`，逐条路由断言该出现的规则与必须沉默
+  的路由，失败时把整份 findings 打进日志。两条作业的结论都会推送到飞书群，消息里带分支、
+  提交、耗时、测试结果、findings 统计与运行链接。
+- 飞书的 webhook 与签名密钥只存在于仓库的 Actions Secrets（`FEISHU_WEBHOOK_URL`、
+  `FEISHU_WEBHOOK_SECRET`），仓库与工作流文件里没有它们；Fork PR 拿不到 Secrets，通知自动
+  跳过。本地验证脚本自身：`FEISHU_DRY_RUN=1` 只打印将要发送的卡片，不发请求。
 
 引擎本身由两个独立靶场持续验证（同组织下的单独仓库，不在本仓库内）：
 
-- `open-iast-taint-bench` —— 2812 条实测用例，覆盖度本身即测试；2026-12-10 复核为
-  2812/2812 与断言一致、**无纯传播断点**。
+- `open-iast-taint-bench` —— 3527 条用例，覆盖度本身即测试；2026-12-15 复核为
+  3516 实跑 / 11 跳过（一条原生边界、一条 JIT 偶发，均有文档记录），**真实传播漏报 0**，
+  已知误报 7 条（有记录的取舍）。
 - `open-iast-idor-bench` —— IDOR 的值追踪与跨请求比对靶场。
 
 ## 环境要求
 
 - JDK 8+（发布字节码目标 Java 8；底座与本产品在同一批 JVM 上运行）。
 - Maven 3.6+。
-- Weaver-Girl 构件（`io.github.cc11001100:*`，当前 `1.1.0` release），来自 JitPack 或
-  在 Weaver-Girl 检出中 `./mvnw install`。
-- 运行时需要 Weaver-Girl agent 及其能力 jar——本仓库不发布它们；`run-demo.sh` 用
-  `WEAVER_VERSION`（默认 `1.1.0`）定位与产品 pom 一致的底座版本。
+- Weaver-Girl 构件：默认从 JitPack 解析 `com.github.weaver-girl.weaver-girl:*:v1.1.0`（根 pom 的
+  默认坐标）。若底座是本地源码 `./mvnw install` 装的，用
+  `-Dweaver-girl.groupId=io.github.cc11001100 -Dweaver-girl.version=1.1.0` 覆盖坐标，
+  之后即可 `mvn -o` 离线构建。
+- 运行时需要 Weaver-Girl agent 及其能力 jar——本仓库不发布它们；`run-demo.sh` 优先使用
+  本地源码构建的底座（`WEAVER_ROOT`），没有时从 Maven 解析同一版本。
 
 ## 许可证
 

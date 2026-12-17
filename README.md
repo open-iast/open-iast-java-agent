@@ -53,10 +53,11 @@ through the base's registry, `registerSinkSensor` / `registerCallSiteSensor`
 ### Taint propagation (the base's engine, reused)
 
 The base's `taint=true` handles JDK-internal String, container, thread and process propagation.
-On the 2812 measured cases of `open-iast-taint-bench` there is **no known pure-propagation
-break** (re-verified 2026-12-10). The product only fills what the base cannot see:
-application-level **propagator** rules (mappers, DTO copies, `Map.put`, serialization
-boundaries, …).
+On the 3516 measured cases of `open-iast-taint-bench` (of 3527, 11 skipped: a platform boundary and
+an intrinsic that cannot be woven safely) there are **zero real propagation gaps** and 7 known
+false positives, all recorded trade-offs (re-verified 2026-12-15). The product only fills what the
+base cannot see: application-level **propagator** rules (mappers, DTO copies, `Map.put`,
+serialization boundaries, …).
 
 ### Detection capabilities
 
@@ -97,7 +98,7 @@ Then, in another terminal:
 
 ```bash
 curl "http://127.0.0.1:18080/search?q=1'%20OR%20'1'='1"          # SQL injection
-curl "http://127.0.0.1:18080/greet?name=<script>alert(1)</script>"  # XSS
+curl "http://127.0.0.1:18080/greet?name=%3Cscript%3Ealert(1)%3C/script%3E"  # XSS
 curl "http://127.0.0.1:18080/exec?cmd=id"                            # command injection
 curl "http://127.0.0.1:18080/file?name=../../../etc/passwd"          # path traversal
 curl "http://127.0.0.1:18080/redirect?to=http://evil.example"        # open redirect
@@ -181,6 +182,9 @@ rule pack, the product still grades the base's built-in SQL, command and other s
 | Triage: the decision layer over plain taint (heuristic + LLM) | [docs/triage.md](docs/triage.md) |
 | `ai`: the generic AI foundation (LLM client + JEV-style decision engine) | [docs/ai.md](docs/ai.md) |
 | The base requirements this product raised (and their re-verification) | [docs/weaver-girl-requirements.md](docs/weaver-girl-requirements.md) |
+| CI jobs, demo assertions and the Feishu card (secrets stay in Actions) | [docs/ci.md](docs/ci.md) |
+| Release history | [CHANGELOG.md](CHANGELOG.md) |
+| What is known broken in this version, and why | [KNOWN-ISSUES.md](KNOWN-ISSUES.md) |
 | The web console: ingest API and the UI findings land in | [open-iast-console](https://github.com/open-iast/open-iast-console) |
 
 ## Modules
@@ -202,28 +206,45 @@ rule pack, the product still grades the base's built-in SQL, command and other s
 
 The repository's own rule is that delivery must **actually run**, not merely compile:
 
-- `mvn -o clean install` green (Java 8 bytecode, JUnit 5); `core`'s end-to-end tests weave real
-  classes in-process through the base's `weaver-girl-testkit`, not a simulation.
+- `mvn clean install` green (Java 8 bytecode, JUnit 5); `core`'s end-to-end tests weave real
+  classes in-process through the base's `weaver-girl-testkit`, not a simulation. Use `mvn -o` only
+  when the base is installed locally (see Requirements).
 - `./run-demo.sh` plus a set of requests reproduces 8 sink kinds + IDOR + cross-service flow,
-  all written to `target/open-iast-findings.jsonl`; `/order-checked` and `/safe-greet` stay
-  silent by design.
+  all written to `target/open-iast-findings.jsonl`; `/order-checked`, `/safe-greet` and a
+  relative `/redirect` stay silent by design.
+
+Both steps run automatically on every push and pull request:
+
+- `.github/workflows/ci.yml` — the `构建与测试` job runs `mvn clean install` and folds the test
+  counts into the notification; the `靶场端到端` job runs `scripts/ci/demo-smoke.sh`, which
+  asserts the rule each remote route must raise and that the sanitised routes stay silent, and
+  prints the whole findings file when an assertion fails. Both job conclusions are pushed to a
+  Feishu chat with branch, commit, duration, test results, findings summary and a run link.
+- The Feishu webhook and its signing secret live only in the repository's Actions secrets
+  (`FEISHU_WEBHOOK_URL`, `FEISHU_WEBHOOK_SECRET`); neither the repo nor the workflow files
+  contain them. Fork PRs get no secrets, so their notification is skipped. To try the script
+  locally, `FEISHU_DRY_RUN=1` prints the card without sending it.
 
 The engine itself is verified continuously by two separate benches (same organisation,
 separate repositories, not in this repo):
 
-- `open-iast-taint-bench` — 2812 measured cases where coverage itself is the test; re-verified
-  2026-12-10 at 2812/2812 consistent with its assertions and **no pure-propagation break**.
+- `open-iast-taint-bench` — 3527 cases where coverage itself is the test; re-verified 2026-12-15
+  at 3516 run / 11 skipped (a native boundary and a JIT flake, both documented), **zero real
+  propagation gaps**, 7 known false positives (recorded trade-offs).
 - `open-iast-idor-bench` — the IDOR value-tracking and cross-request bench.
 
 ## Requirements
 
 - JDK 8+ (the shipped bytecode targets Java 8; the base and this product run on the same JVMs).
 - Maven 3.6+.
-- The Weaver-Girl artifacts (`io.github.cc11001100:*`, currently the `1.1.0` release), from
-  JitPack or `./mvnw install` in the Weaver-Girl checkout.
+- The Weaver-Girl artifacts, resolved from JitPack under
+  `com.github.weaver-girl.weaver-girl:*:v1.1.0` (the default in the root pom). A machine that
+  installed the base from source overrides the coordinates with
+  `-Dweaver-girl.groupId=io.github.cc11001100 -Dweaver-girl.version=1.1.0` and may then build
+  offline with `mvn -o`.
 - The Weaver-Girl agent and its capability jars at run time — this repository does not ship
-  them; `run-demo.sh` uses `WEAVER_VERSION` (default `1.1.0`) to locate a base version that
-  matches the product pom.
+  them; `run-demo.sh` uses a base built from source (`WEAVER_ROOT`) when one is present, and
+  otherwise resolves the same version from Maven.
 
 ## License
 
