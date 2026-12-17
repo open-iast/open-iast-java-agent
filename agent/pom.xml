@@ -7,7 +7,7 @@
     <parent>
         <groupId>com.github.java.sec</groupId>
         <artifactId>open-iast-java-agent</artifactId>
-        <version>1.0-SNAPSHOT</version>
+        <version>0.0.1</version>
     </parent>
 
     <artifactId>open-iast-agent</artifactId>
@@ -34,7 +34,7 @@
             <version>${project.version}</version>
         </dependency>
         <dependency>
-            <groupId>io.github.cc11001100</groupId>
+            <groupId>${weaver-girl.groupId}</groupId>
             <artifactId>weaver-girl-api</artifactId>
         </dependency>
     </dependencies>
@@ -58,7 +58,7 @@
                             <createDependencyReducedPom>false</createDependencyReducedPom>
                             <artifactSet>
                                 <excludes>
-                                    <exclude>io.github.cc11001100:weaver-girl-api</exclude>
+                                    <exclude>${weaver-girl.groupId}:weaver-girl-api</exclude>
                                 </excludes>
                             </artifactSet>
                             <relocations>

@@ -22,14 +22,39 @@ public final class Expander {
   /** Expand {@code cell} to slices in its own coordinate space, merged and capped. */
   public static List<Range> expand(Cell cell, SourceTable table, int maxDepth, int cap) {
     List<Range> raw = new ArrayList<Range>();
-    expandInto(cell, 0, 0, cell.length, 0, table, maxDepth, raw);
+    expandGuarded(cell, table, maxDepth, raw);
     return TaintGraph.normalize(raw, cap);
+  }
+
+  /**
+   * Walk {@code cell}, degrading to a whole-value mark per source when the stack runs out.
+   *
+   * <p>{@code expandInto} recurses once per level of the deformation chain. The depth cap
+   * ({@code maxDepth}, 4096) keeps that inside the default stack on a fresh thread, but a caller
+   * that has already used a large part of its stack leaves the same recursion no room: measured,
+   * the same 20,000-append chain expands from a fresh thread and throws
+   * {@link StackOverflowError} once an earlier deep call consumed part of the stack. A sink report
+   * must never fail a request over its own bookkeeping, so the overflow is absorbed here and the
+   * value folds to the whole-value mark the depth cap already produces — sources are kept, only
+   * the exact slice offsets degrade.
+   */
+  private static void expandGuarded(Cell cell, SourceTable table, int maxDepth, List<Range> out) {
+    try {
+      expandInto(cell, 0, 0, cell.length, 0, table, maxDepth, out);
+    } catch (StackOverflowError tooDeep) {
+      // The partial walk unwound; discard it and emit one span per source, the same shape the
+      // depth cap emits. (Clearing the list is what keeps two halves of one value apart.)
+      out.clear();
+      for (int id : cell.sources.ids()) {
+        out.add(new Range(0, cell.length, table.label(id)));
+      }
+    }
   }
 
   /** The raw spans before merge/cap (for tests and diffing). */
   static List<Range> expandRaw(Cell cell, SourceTable table, int maxDepth) {
     List<Range> out = new ArrayList<Range>();
-    expandInto(cell, 0, 0, cell.length, 0, table, maxDepth, out);
+    expandGuarded(cell, table, maxDepth, out);
     return out;
   }
 

@@ -30,6 +30,12 @@ public final class CellPool {
       new java.util.ArrayList<WeakReference<Cell>>();
   private int nextId;
   private int epoch;
+  /**
+   * Cells still tracked (in {@code tracked}, not yet released). Maintained on add/release/sweep
+   * instead of recounted, because {@code Store} asks for it on every write (the {@code maxCells}
+   * high-water stat) and a full weak-reference scan per write made a write O(n) in the scope size.
+   */
+  private int liveCount;
 
   /** Intern a candidate by structure. Returns the canonical cell and takes no reference itself. */
   Cell intern(Cell candidate) {
@@ -48,6 +54,7 @@ public final class CellPool {
     }
     index.put(key, new WeakReference<Cell>(candidate));
     tracked.add(new WeakReference<Cell>(candidate));
+    liveCount++;
     return candidate;
   }
 
@@ -125,6 +132,7 @@ public final class CellPool {
 
   private void release(Cell cell) {
     index.remove(keyOf(cell));
+    liveCount--;
     if (cell.a != null) {
       unref(cell.a);
     }
@@ -169,12 +177,17 @@ public final class CellPool {
       WeakReference<Cell> ref = it.next();
       Cell cell = ref.get();
       if (cell == null) {
-        it.remove(); // a cleared handle: nothing to do
+        // A cleared handle means the JVM collected the cell: release() already decremented
+        // liveCount for it, so this only drops the dead handle. (A cell cleared WITHOUT a
+        // release would be the only way liveCount could over-count; every path that drops a
+        // cell from the pool goes through release().)
+        it.remove();
         continue;
       }
       if (!live.containsKey(cell)) {
         index.remove(keyOf(cell));
         it.remove();
+        liveCount--;
         released++;
       }
     }
@@ -200,17 +213,7 @@ public final class CellPool {
 
   /** Cells still tracked (strongly reachable via roots/edges or not yet swept). */
   public int size() {
-    int n = 0;
-    java.util.Iterator<WeakReference<Cell>> it = tracked.iterator();
-    while (it.hasNext()) {
-      WeakReference<Cell> ref = it.next();
-      if (ref.get() == null) {
-        it.remove();
-      } else {
-        n++;
-      }
-    }
-    return n;
+    return liveCount;
   }
 
   /** Distinct structure keys currently indexed. */
@@ -231,6 +234,7 @@ public final class CellPool {
   public void clear() {
     index.clear();
     tracked.clear();
+    liveCount = 0;
     nextId = 0;
     epoch = 0;
   }

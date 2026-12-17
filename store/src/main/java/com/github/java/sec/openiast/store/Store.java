@@ -20,6 +20,24 @@ public final class Store {
   private static final int DEFAULT_MAX_DEPTH = 4096;
   private static final int EXPAND_CACHE = 4096;
 
+  /**
+   * The most values one scope may track before it stops taking new ones.
+   *
+   * <p>Bound is the whole point of the store: without it a long request that touches millions of
+   * distinct strings (a batch job reading a file under the agent) grows one shape per value and
+   * OOMs the application. Measured on a flat workload: ~117 bytes per tracked value, so a million
+   * is ~110 MB inside one request — too much for a component that runs in the application's
+   * process. This cap is ~31 MB — more than ten times the largest request measured here (20,000
+   * distinct values in one test), and low enough that the store is never the memory headline.
+   * A mark is an optimisation for the finding pipeline, never a reason to fail the request: once
+   * the cap is reached the store stops taking NEW values (one already known keeps updating its
+   * shape) and
+   * reports the overflow once so an operator can see it. Values already flowing still hit their
+   * sinks through the base engine, whose own shadow is bounded separately; only the store's extra
+   * structure is ceded, not detection.
+   */
+  public static final int DEFAULT_MAX_TRACKED_VALUES = 1 << 18;
+
   private static final ThreadLocal<Scope> CURRENT = new ThreadLocal<Scope>();
 
   private Store() {
@@ -43,6 +61,10 @@ public final class Store {
       scope.cellValues.clear();
       scope.cache.clear();
       scope.stats.clear();
+      // The leak probe keeps one weak handle per cell this request ever interned; without this
+      // clear a pooled worker's next request pays a scan over all of them (diagnostics only, but
+      // measured: 262k stale handles after one 262k-value request).
+      scope.probe.clear();
     }
     CURRENT.remove();
   }
@@ -172,6 +194,9 @@ public final class Store {
       return null;
     }
     Scope scope = requireScope();
+    if (overCap(scope, value)) {
+      return cell;
+    }
     scope.marks.put(value, cell);
     return cell;
   }
@@ -273,6 +298,21 @@ public final class Store {
   public static void setCheckpointPolicy(int maxNodes) {
     Scope scope = requireScope();
     scope.maxNodes = maxNodes > 0 ? maxNodes : 0;
+  }
+
+  /**
+   * Set the most values the current scope tracks before new identities are refused.
+   *
+   * <p>Default {@link #DEFAULT_MAX_TRACKED_VALUES}; a deployment tunes it with
+   * {@code store.maxTrackedValues}. 0 or a negative number keeps the default (an unbounded store
+   * is never a safe setting for a component that runs inside the application's request).
+   *
+   * @param maxValues the cap, or 0/negative for the default
+   * @since 0.0.1
+   */
+  public static void setValueCap(int maxValues) {
+    Scope scope = requireScope();
+    scope.maxValues = maxValues > 0 ? maxValues : DEFAULT_MAX_TRACKED_VALUES;
   }
 
   /** Run a checkpoint now: collect cells the roots no longer reach and that are older than the
@@ -415,6 +455,9 @@ public final class Store {
       return null;
     }
     Scope scope = requireScope();
+    if (overCap(scope, result)) {
+      return scope.marks.get(result);
+    }
     SourceSet sources = a == null ? SourceSet.EMPTY : a.sources;
     TagSet tags = a == null ? TagSet.EMPTY : a.tags;
     if (b != null) {
@@ -590,7 +633,7 @@ public final class Store {
     Scope scope = requireScope();
     Cell holderCell = scope.marks.get(holder);
     Cell read = holderCell == null ? null : holderCell.fields.get(name);
-    if (read != null && scope.marks.get(fieldValue) == null) {
+    if (read != null && scope.marks.get(fieldValue) == null && !overCap(scope, fieldValue)) {
       scope.marks.put(fieldValue, read);
     }
     return read;
@@ -624,7 +667,7 @@ public final class Store {
     Scope scope = requireScope();
     Cell containerCell = scope.marks.get(container);
     Cell read = containerCell == null ? null : containerCell.elements.get(key);
-    if (read != null && scope.marks.get(elementValue) == null) {
+    if (read != null && scope.marks.get(elementValue) == null && !overCap(scope, elementValue)) {
       scope.marks.put(elementValue, read);
     }
     return read;
@@ -682,6 +725,12 @@ public final class Store {
   public static int valuesCount() {
     Scope scope = CURRENT.get();
     return scope == null ? 0 : scope.values.size();
+  }
+
+  /** How many values (objects) this scope's value index currently holds (the cap's subject). */
+  public static int trackedValues() {
+    Scope scope = CURRENT.get();
+    return scope == null ? 0 : scope.marks.size();
   }
 
   // ---- execution subgraph ----
@@ -800,14 +849,38 @@ public final class Store {
     return scope;
   }
 
+  /**
+   * The in-request collector: run one mark-and-sweep when the graph has grown past the budget.
+   *
+   * <p>Two guards keep this from becoming a quadratic tax on a request whose graph is almost
+   * entirely live. First, a checkpoint that reclaims nothing doubles the budget: re-marking the
+   * same live set every few thousand writes is pure cost, so the next one waits further
+   * ({@code sinceCheckpoint} is the countdown, measured in cells). Second, a checkpoint runs at
+   * most once per {@code maxNodes} cells written, which bounds its share of the request's work
+   * even when it keeps reclaiming (the live set is dropping) and the doubling resets.
+   */
   private static void maybeAutoCheckpoint(Scope scope) {
     if (scope.maxNodes <= 0) {
       return;
     }
-    if (scope.pool.size() > scope.maxNodes) {
-      scope.pool.checkpoint(scope.marks.values());
-      scope.stats.checkpoints++;
+    int live = scope.pool.size();
+    if (live <= scope.maxNodes) {
+      scope.sinceCheckpoint = 0;
+      return;
     }
+    if (scope.sinceCheckpoint > 0) {
+      scope.sinceCheckpoint--;
+      return;
+    }
+    int released = scope.pool.checkpoint(scope.marks.values());
+    scope.stats.checkpoints++;
+    // A sweep that found nothing new to free is paying to re-mark the same live set: back off by
+    // doubling the budget so the next one is further away. A sweep that freed something keeps
+    // the budget, because the graph is churning.
+    if (released == 0) {
+      scope.maxNodes = scope.maxNodes > (1 << 22) ? scope.maxNodes : scope.maxNodes * 2;
+    }
+    scope.sinceCheckpoint = scope.maxNodes;
   }
 
   /**
@@ -818,6 +891,10 @@ public final class Store {
    * hundreds of intermediate shapes a chain builds.
    */
   private static Cell internDerived(Scope scope, Object value, Cell.Builder builder) {
+    // A value already known keeps resolving its shape; only a NEW entry can push past the cap.
+    if (overCap(scope, value)) {
+      return scope.marks.get(value);
+    }
     Cell cell = scope.pool.intern(builder.build());
     scope.stats.cellsCreated++;
     scope.stats.maxCells = Math.max(scope.stats.maxCells, scope.pool.size());
@@ -835,6 +912,9 @@ public final class Store {
   }
 
   private static Cell internValue(Scope scope, Object value, Cell.Builder builder) {
+    if (overCap(scope, value)) {
+      return scope.marks.get(value);
+    }
     Cell candidate = builder.build();
     Cell cell = scope.pool.intern(candidate);
     if (cell != candidate) {
@@ -854,6 +934,30 @@ public final class Store {
     }
     maybeAutoCheckpoint(scope);
     return cell;
+  }
+
+  /**
+   * Whether a NEW value must be refused because this scope already tracks the cap.
+   *
+   * <p>Only new identities are refused: a value that already has a shape keeps updating it, so a
+   * request that has hit the cap still follows the data it already knew (a long-built string keeps
+   * its slices) instead of silently going blind mid-request. The overflow is reported once per
+   * scope so an operator can see that the store ceded the rest of this request.
+   */
+  private static boolean overCap(Scope scope, Object value) {
+    if (scope.maxValues <= 0 || scope.marks.size() < scope.maxValues) {
+      return false;
+    }
+    if (scope.marks.containsKey(value)) {
+      return false;
+    }
+    if (!scope.overflowed) {
+      scope.overflowed = true;
+      System.err.println(
+          "[open-iast-store] scope reached " + scope.maxValues
+              + " tracked values; new values are not tracked for the rest of this request");
+    }
+    return true;
   }
 
   private static List<Range> expand(Scope scope, Cell cell) {
@@ -899,6 +1003,10 @@ public final class Store {
     final int maxDepth = DEFAULT_MAX_DEPTH;
     /** Budget: when tracked cells exceed this, a checkpoint runs automatically. 0 = off. */
     int maxNodes = 0;
+    /** The most values this scope tracks before new identities are refused (see {@link #overCap}). */
+    int maxValues = DEFAULT_MAX_TRACKED_VALUES;
+    /** Whether the cap notice for this scope has been printed; one line, not one per value. */
+    boolean overflowed;
     /** Countdown to the next automatic checkpoint; avoids collecting on every propagation. */
     int sinceCheckpoint = 0;
     /** The execution trace currently recording, if any. */

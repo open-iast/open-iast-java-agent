@@ -1,0 +1,189 @@
+# Build, test, run the demo end to end, and report each job's result to a Feishu bot.
+#
+# The Feishu webhook URL and its signing secret are NOT in this file: this repository is
+# public, so they live only in Actions secrets named FEISHU_WEBHOOK_URL and
+# FEISHU_WEBHOOK_SECRET. A run without them — a fork PR, or a clone with no secrets — skips
+# the notification and stays green; scripts/ci/feishu-notify.sh treats an unset URL as
+# "nothing to do".
+#
+# Why `pull_request` and not `pull_request_target`: the latter hands repository secrets to
+# a workflow that executes the fork's code. This pipeline never needs that.
+#
+# Rotating the bot: replace the two repository secrets in Settings → Secrets and variables →
+# Actions. Nothing in the repository changes.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: 构建与测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 记录开始时间
+        id: timer
+        run: echo "start=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      # `install` (not `package`): the reactor's modules resolve each other from the local
+      # repository, and the shade step in `agent` only regenerates the plugin jar on a clean
+      # build. Tests run here on purpose — a card that says "green" must mean the suite ran.
+      - name: mvn clean install
+        run: mvn -B -ntp clean install
+
+      - name: 汇总测试结果
+        if: always()
+        id: summary
+        run: |
+          python3 - "$GITHUB_OUTPUT" <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+
+          totals = failed = errored = skipped = 0
+          reports = glob.glob("*/target/surefire-reports/TEST-*.xml")
+          for path in reports:
+              try:
+                  suite = ET.parse(path).getroot()
+              except Exception:
+                  continue  # a truncated report from a crashed fork must not fail the summary
+              totals += int(suite.get("tests", 0))
+              failed += int(suite.get("failures", 0))
+              errored += int(suite.get("errors", 0))
+              skipped += int(suite.get("skipped", 0))
+          if not reports:
+              text = "未找到 surefire 报告"
+          else:
+              text = f"测试 {totals} 条：通过 {totals - failed - errored - skipped}，失败 {failed}，错误 {errored}，跳过 {skipped}"
+          with open(sys.argv[1], "a", encoding="utf-8") as out:
+              out.write("text=" + text + "\n")
+          PY
+
+      - name: 保存测试报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: "*/target/surefire-reports/"
+          if-no-files-found: ignore
+          retention-days: 7
+
+      # `job.status` in an `always()` step is the status at the moment this step starts, so
+      # a failed earlier step is reported as failure, not as the step's own result.
+      # A fork PR has no secrets: the script sees an unset URL and logs "skipping". That is
+      # the one case where silence is correct — there is no bot to tell.
+      - name: 飞书通知
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          JOB_TITLE: 构建与测试
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_WORKFLOW: ${{ github.workflow }}
+          GITHUB_JOB: ${{ github.job }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SUMMARY: ${{ steps.summary.outputs.text }}
+        run: |
+          DURATION_MS=$(( ($(date +%s) - ${{ steps.timer.outputs.start }}) * 1000 ))
+          export DURATION_MS
+          bash scripts/ci/feishu-notify.sh
+
+  demo:
+    name: 靶场端到端
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 记录开始时间
+        id: timer
+        run: echo "start=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      # run-demo.sh builds the reactor and resolves the base from JitPack when there is no
+      # local checkout; demo-smoke.sh then drives every sink route and asserts the finding
+      # each one must (and must not) produce.
+      - name: 启动靶场并断言 findings
+        run: bash scripts/ci/demo-smoke.sh
+
+      - name: 保存靶场日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-run
+          path: |
+            target/run-demo.log
+            target/open-iast-findings.jsonl
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: 统计 findings
+        if: always()
+        id: findings
+        run: |
+          if [ -f target/open-iast-findings.jsonl ]; then
+            n=$(wc -l < target/open-iast-findings.jsonl | tr -d ' ')
+            kinds=$(jq -r '.ruleId' target/open-iast-findings.jsonl | sort -u | paste -sd'、' -)
+            {
+              echo "count=$n"
+              echo "text=${n} 条：${kinds}"
+            } >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "count=0"
+              echo "text=未生成 findings 文件"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 飞书通知
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+          JOB_TITLE: 靶场端到端
+          FEISHU_WEBHOOK_URL: ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_WEBHOOK_SECRET: ${{ secrets.FEISHU_WEBHOOK_SECRET }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_WORKFLOW: ${{ github.workflow }}
+          GITHUB_JOB: ${{ github.job }}
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SUMMARY: ${{ steps.findings.outputs.text }}
+          FINDINGS: ${{ steps.findings.outputs.count }}
+        run: |
+          DURATION_MS=$(( ($(date +%s) - ${{ steps.timer.outputs.start }}) * 1000 ))
+          export DURATION_MS
+          bash scripts/ci/feishu-notify.sh
