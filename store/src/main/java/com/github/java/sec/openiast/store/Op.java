@@ -24,6 +24,14 @@ public final class Op {
     this.p3 = p3;
   }
 
+  /**
+   * {@code p1} = the repeated part's length, {@code p2} = how many times it repeats, {@code p3} =
+   * how many characters preceded the first repetition (the clean prefix's length).
+   */
+  public static Op repeat(int partLength, int count, int prefixLength) {
+    return new Op(OpKind.REPEAT, partLength, count, prefixLength);
+  }
+
   public static Op append(int offset) {
     return new Op(OpKind.APPEND, offset, 0, 0);
   }

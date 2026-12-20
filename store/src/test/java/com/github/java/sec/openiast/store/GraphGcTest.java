@@ -89,8 +89,14 @@ class GraphGcTest {
     // Two same-length values with the same source and op are structurally identical, so they intern
     // to ONE cell referenced by the roots of both tagged values — the sharing this engine is built
     // for. Tagging makes each a root; the shared cell is one structure under those roots.
-    Store.tag("a", "q");
-    Store.tag("b", "q");
+    String a = new String("a");
+    String b = new String("b");
+    Store.tag(a, "q");
+    Store.tag(b, "q");
+    // Promote both: the structural sharing this test asserts is a CELL-level fact, and two
+    // one-source short strings legitimately live in the inline tier until something needs a cell.
+    Store.cellOf(a);
+    Store.cellOf(b);
     GraphStats stats = Store.graphStats();
     assertTrue(stats.liveCells() >= 1);
     assertEquals(1, stats.indexed(), "one structure shared by the two roots");

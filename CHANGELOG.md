@@ -6,8 +6,59 @@ All notable changes to this project. Format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **store: a shared leaf now takes one root reference per value.** The mid-tier leaf index hands
+  one cell to every value of the same `(length, source)`, but `bindLeaf` only called `retainRoot`
+  when the cell was not already rooted. A tag benchmark measured a 3.6× cliff at 17 characters
+  (18 ns inline vs 69 ns); after the fix, 17-1024 characters tag in ~21 ns and the retained heap of
+  a loop whose parts are mid-tier values no longer drifts.
+- **store: a superseded loop node leaves the pool index.** `unrootOnly` dropped the root flag but
+  kept the cell indexed, so a 1000-step loop kept 1000 intermediate REPEATs live; the live counter
+  also went negative when the same unit was released through a second path. Now the index entry
+  goes with the root flag, and `CellPool.size()` counts the authoritative set (cached per
+  millisecond, since the tests read it per iteration).
+- **store: a second tag from a different source UNIONS.** `tag` used to build a fresh
+  single-source cell on the second tag, silently dropping the first source (one slice instead of
+  two). Same-source re-tags are a no-op (and skip the bookkeeping entirely).
+- **store: `Expander.expand(null, …)` answers no slices** instead of throwing an NPE (the sink
+  path legitimately reaches it with an unmarked value).
+
 ### Added
 
+- **store: an ALTERNATING append loop folds into one whole-cycle `REPEAT`.** `acc + id + name +
+  id + name …` (the second most common long-chain shape) used to keep one cell per iteration; it
+  now keeps a single node whose child `a` is the prefix and `b` the cycle unit (`seed + part0 +
+  … + partK`). The bug was one step in `stepAtOffset`: an offset landing EXACTLY on a cycle
+  boundary returned that step's successor, so a loop folded once and never extended. Slices are
+  byte-for-byte identical to the unfolded chain (verified per length, 4…1001 steps, in separate
+  JVMs). Measured, alternating loop: 1000 steps 6 cells / 15.9 ms against 1003 cells / 22.8 ms;
+  **5000 steps 6 cells / 28.6 ms against 5003 cells / 33.4 s** (the unfolded 2n-deep recursion
+  also collapses into whole-value slices past the depth cap). `AlternatingLoopTest` pins the
+  fold engaging, the one-node property at 1000 steps, identical slices, and the three-part cycle.
+
+### Fixed (follow-up)
+
+- **store: `CellPool.size()` went O(n) and made appends quadratic.** The live counter was replaced
+  by a walk over the tracked set (`HashMap.containsValue` per cell), and `maxCells` read it on
+  every `internDerived`/`internValue`: a 20,000-step morph chain ran **354 s and was still going**
+  (jstack: `HashMap.containsValue → CellPool.size → internDerived → append`). Restored the O(1)
+  counter (falling back to `index.size()` if it ever underflows) and made `maxCells` read the O(1)
+  `indexed()`. Same test now **0.25 s**, and `StringMorphChainTest` asserts a 5 s ceiling.
+
+### Added
+
+- **The reporting channel, end to end.** The collector is now the agent half of a durable
+  channel rather than a best-effort POST loop: every batch carries the agent's self-description
+  (host, app, product version, project, service) that the console writes onto the agent row; a
+  quiet agent sends `…/agent/ping` every 20 s so it stays ONLINE; batching is capped at the
+  console's 500-finding batch limit; the buffer is bounded in findings *and* bytes, the oldest
+   dropped and counted, and the count reported so the console's `dropped_total` covers loss on
+   both sides of the link; a console outage's refused window is spilled to a spool file at
+  shutdown and reloaded into the buffer at the next start. Verified against a live console:
+  identity landed on the agent row, three findings ingested, heartbeat kept `lastSeenAt` fresh
+  with no traffic, and a finding generated during an outage was spooled and delivered after
+  the restart.
 - **CI pipeline** (`.github/workflows/ci.yml`): `构建与测试` runs `mvn clean install` and
   summarises the test counts; `靶场端到端` runs `scripts/ci/demo-smoke.sh`, which launches the
   demo under the agent and asserts, per route, the rule that must appear and that the

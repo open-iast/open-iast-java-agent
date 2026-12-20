@@ -67,6 +67,11 @@ public final class TaintGraph {
     if (ranges.size() <= limit) {
       return new ArrayList<Range>(ranges);
     }
+    // Keep the WIDEST slices (most characters covered, the most informative) but RESERVE half the
+    // budget for the LATEST ones. A long string is built by appending over time, and the last
+    // appended part is the one most likely to be the attacker's payload — the earlier "widest
+    // first, ties by position" sort dropped it whenever many equal-width slices filled the budget
+    // (measured: a 300-part string kept param-299 out of the report entirely).
     List<Range> widest = new ArrayList<Range>(ranges);
     widest.sort(
         (x, y) -> {
@@ -77,7 +82,33 @@ public final class TaintGraph {
           }
           return x.getStart() - y.getStart();
         });
-    List<Range> kept = new ArrayList<Range>(widest.subList(0, limit));
+    int latestBudget = Math.max(1, limit / 4);
+    int widestBudget = limit - latestBudget;
+
+    // The latest slices, by position in the value's own coordinate space.
+    List<Range> byPosition = new ArrayList<Range>(ranges);
+    byPosition.sort(
+        (x, y) ->
+            x.getStart() != y.getStart() ? x.getStart() - y.getStart() : x.getEnd() - y.getEnd());
+    List<Range> latest =
+        new ArrayList<Range>(
+            byPosition.subList(Math.max(0, byPosition.size() - latestBudget), byPosition.size()));
+
+    List<Range> kept = new ArrayList<Range>(limit);
+    for (int i = 0; i < widest.size() && kept.size() < widestBudget; i++) {
+      Range candidate = widest.get(i);
+      boolean duplicate = false;
+      for (int j = 0; j < latest.size(); j++) {
+        if (latest.get(j) == candidate) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (!duplicate) {
+        kept.add(candidate);
+      }
+    }
+    kept.addAll(latest);
     kept.sort(
         (x, y) ->
             x.getStart() != y.getStart() ? x.getStart() - y.getStart() : x.getEnd() - y.getEnd());

@@ -119,15 +119,15 @@ public final class GraphCodec {
           Integer d = tagDense.get("id" + tid);
           out.writeInt(d == null ? -1 : d.intValue());
         }
-        out.writeInt(cell.fields.size());
-        for (java.util.Map.Entry<String, Cell> fe : cell.fields.entrySet()) {
+        out.writeInt(cell.fieldTable.size());
+        for (java.util.Map.Entry<String, Cell> fe : cell.fields().entrySet()) {
           byte[] kb = fe.getKey().getBytes(StandardCharsets.UTF_8);
           out.writeInt(kb.length);
           out.write(kb);
           out.writeInt(fe.getValue() == null ? -1 : index.get(fe.getValue()).intValue());
         }
-        out.writeInt(cell.elements.size());
-        for (java.util.Map.Entry<String, Cell> ee : cell.elements.entrySet()) {
+        out.writeInt(cell.elementTable.size());
+        for (java.util.Map.Entry<String, Cell> ee : cell.elements().entrySet()) {
           byte[] kb = ee.getKey().getBytes(StandardCharsets.UTF_8);
           out.writeInt(kb.length);
           out.write(kb);
@@ -215,7 +215,9 @@ public final class GraphCodec {
         Store.openScopeIfNeeded();
         Cell a = aIdx < 0 ? null : nodes.get(aIdx);
         Cell b = bIdx < 0 ? null : nodes.get(bIdx);
-        nodes.add(Store.newCellForDecode(length, objectLevel, sources, tags, op, a, b, fields, elements));
+        nodes.add(Store.newCellForDecode(length, objectLevel, sources, tags, op, a, b,
+            NameTable.from(fields, Store.namesOfCurrentScope()),
+            NameTable.from(elements, Store.namesOfCurrentScope())));
       }
       return new Graph(nodes.isEmpty() ? null : nodes.get(nodes.size() - 1), table);
     } catch (IOException e) {
@@ -235,23 +237,55 @@ public final class GraphCodec {
     }
   }
 
+  /**
+   * Post-order walk with an explicit stack (children before parents).
+   *
+   * <p>The recursive form overflowed on a 20,000-append chain (measured): a chain is one level
+   * per append, and a cross-process export must not die on the very shape an attacker can build
+   * cheaply. The explicit stack also keeps the cycle guard ({@code visiting}) meaningful.
+   */
   private static void walk(
-      Cell cell, List<Cell> post, IdentityHashMap<Cell, Boolean> seen,
+      Cell root, List<Cell> post, IdentityHashMap<Cell, Boolean> seen,
       IdentityHashMap<Cell, Boolean> visiting) {
-    if (cell == null || seen.containsKey(cell) || visiting.containsKey(cell)) {
-      return;
+    java.util.ArrayDeque<Object[]> stack = new java.util.ArrayDeque<Object[]>();
+    stack.push(new Object[] {root, Boolean.FALSE});
+    while (!stack.isEmpty()) {
+      Object[] frame = stack.peek();
+      Cell cell = (Cell) frame[0];
+      if (seen.containsKey(cell)) {
+        stack.pop();
+        continue;
+      }
+      if (!Boolean.TRUE.equals(frame[1])) {
+        if (visiting.containsKey(cell)) {
+          // Already on the stack below (a cycle): this pre-pass stops here, the post-pass adds it.
+          stack.pop();
+          continue;
+        }
+        visiting.put(cell, Boolean.TRUE);
+        frame[1] = Boolean.TRUE;
+        for (int i = cell.fieldTable.size() - 1; i >= 0; i--) {
+          pushIfOpen(stack, cell.fieldTable.childAt(i), seen, visiting);
+        }
+        for (int i = cell.elementTable.size() - 1; i >= 0; i--) {
+          pushIfOpen(stack, cell.elementTable.childAt(i), seen, visiting);
+        }
+        pushIfOpen(stack, cell.b, seen, visiting);
+        pushIfOpen(stack, cell.a, seen, visiting);
+        continue;
+      }
+      visiting.remove(cell);
+      seen.put(cell, Boolean.TRUE);
+      post.add(cell);
+      stack.pop();
     }
-    visiting.put(cell, Boolean.TRUE);
-    for (Cell f : cell.fields.values()) {
-      walk(f, post, seen, visiting);
+  }
+
+  private static void pushIfOpen(
+      java.util.ArrayDeque<Object[]> stack, Cell child, IdentityHashMap<Cell, Boolean> seen,
+      IdentityHashMap<Cell, Boolean> visiting) {
+    if (child != null && !seen.containsKey(child) && !visiting.containsKey(child)) {
+      stack.push(new Object[] {child, Boolean.FALSE});
     }
-    for (Cell e : cell.elements.values()) {
-      walk(e, post, seen, visiting);
-    }
-    walk(cell.a, post, seen, visiting);
-    walk(cell.b, post, seen, visiting);
-    visiting.remove(cell);
-    seen.put(cell, Boolean.TRUE);
-    post.add(cell);
   }
 }

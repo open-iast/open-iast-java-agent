@@ -21,6 +21,14 @@ public final class Expander {
 
   /** Expand {@code cell} to slices in its own coordinate space, merged and capped. */
   public static List<Range> expand(Cell cell, SourceTable table, int maxDepth, int cap) {
+    lastDepthCapped = 0;
+    // A null cell is "no shape", i.e. no slices: a caller legitimately reaches here with a value
+    // that was never marked (rangesOf(cellOf(unmarked))), and expandGuarded dereferences
+    // cell.length. Returning an empty list is the answer that keeps a sink report from failing a
+    // request over its own bookkeeping (the same reason the StackOverflowError below is absorbed).
+    if (cell == null) {
+      return new ArrayList<Range>();
+    }
     List<Range> raw = new ArrayList<Range>();
     expandGuarded(cell, table, maxDepth, raw);
     return TaintGraph.normalize(raw, cap);
@@ -51,6 +59,14 @@ public final class Expander {
     }
   }
 
+  /** The length of one REPEAT period: p1 for a part repeat, or the whole-cycle unit's length. */
+  private static int periodLen(Op op) {
+    return Math.max(0, op.p1);
+  }
+
+  /** How many times the last expansion hit the depth cap and degraded to whole-value spans. */
+  public static int lastDepthCapped;
+
   /** The raw spans before merge/cap (for tests and diffing). */
   static List<Range> expandRaw(Cell cell, SourceTable table, int maxDepth) {
     List<Range> out = new ArrayList<Range>();
@@ -71,14 +87,15 @@ public final class Expander {
     // A structured cell (an object/bean/container) is not a character window: expand each field
     // and element in its own space, prefixed with the field name so sinks and tests can tell them
     // apart.
-    if (!cell.fields.isEmpty() || !cell.elements.isEmpty()) {
-      for (java.util.Map.Entry<String, Cell> e : cell.fields.entrySet()) {
-        expandInto(e.getValue(), depth + 1, 0, e.getValue().length,
-            shift + cell.length, table, maxDepth, out);
+    if (!cell.fieldTable.isEmpty() || !cell.elementTable.isEmpty()) {
+      // The dense arrays: no Map view, no per-entry wrapper while walking a shape.
+      for (int i = 0; i < cell.fieldTable.size(); i++) {
+      Cell f = cell.fieldTable.childAt(i);
+        expandInto(f, depth + 1, 0, f.length, shift + cell.length, table, maxDepth, out);
       }
-      for (java.util.Map.Entry<String, Cell> e : cell.elements.entrySet()) {
-        expandInto(e.getValue(), depth + 1, 0, e.getValue().length,
-            shift + cell.length, table, maxDepth, out);
+      for (int i = 0; i < cell.elementTable.size(); i++) {
+      Cell e = cell.elementTable.childAt(i);
+        expandInto(e, depth + 1, 0, e.length, shift + cell.length, table, maxDepth, out);
       }
       return;
     }
@@ -99,7 +116,7 @@ public final class Expander {
     boolean leaf =
         cell.op.kind == OpKind.KEEP
             && cell.a == null && cell.b == null
-            && cell.fields.isEmpty() && cell.elements.isEmpty();
+            && cell.fieldTable.isEmpty() && cell.elementTable.isEmpty();
     if (leaf) {
       for (int id : cell.sources.ids()) {
         out.add(new Range(from + shift, to + shift, table.label(id)));
@@ -107,6 +124,10 @@ public final class Expander {
       return;
     }
     if (depth >= maxDepth) {
+      // The one silent degradation in the engine: past the depth cap the slices fold to one span
+      // per source. The flow is kept (a source is never lost), only the offsets blur — so it must
+      // be counted, not silent: a product needs to know that its report for this request is coarse.
+      lastDepthCapped++;
       for (int id : cell.sources.ids()) {
         out.add(new Range(shift, shift + cell.length, table.label(id)));
       }
@@ -114,6 +135,52 @@ public final class Expander {
     }
     int aLen = cell.a == null ? 0 : cell.a.length;
     switch (cell.op.kind) {
+      case REPEAT: {
+        // A collapsed append loop: {@code prefix + part * count}. Expand in the same coordinates
+        // the uncompressed chain would use, so a sink cannot tell the two apart:
+        //   child a  = everything before the first repetition (a.length == p3)
+        //   child b  = ONE copy of the part
+        // The window [lo,hi) is split into the prefix part (maps onto a), and the repeated span,
+        // which maps onto b's coordinates modulo the period.
+        int periodLen = periodLen(cell.op);
+        int count = Math.max(0, cell.op.p2);
+        int prefix = Math.max(0, cell.op.p3);
+        if (periodLen <= 0 || count <= 0) {
+          break;
+        }
+        // Prefix: [0, prefix) of the result maps 1:1 onto child a. (p3 is 0 for a whole-cycle
+        // REPEAT, in which case child a IS the repeating unit and is handled below.)
+        if (cell.a != null && prefix > 0 && to > 0) {
+          expandInto(cell.a, depth + 1, Math.min(from, prefix), Math.min(to, prefix), shift,
+              table, maxDepth, out);
+        }
+        // Repetitions: [prefix, prefix + count*periodLen). The repeating unit is "the period":
+        // one part (b) over a whole-cycle repeat (a). Each character at absolute position x came
+        // from the unit at (x - prefix) % periodLen, in the unit's own [0, periodLen) window.
+        // p2 is the character length the repeated span covers (for a whole cycle: its length;
+        // for a partially appended next cycle: the covered prefix of it). It is NOT a cycle
+        // count — a cycle's steps do not divide evenly when the prefix leaves it mid-way.
+        int repeatEnd = prefix + count;
+        int rFrom = Math.max(from, prefix);
+        int rTo = Math.min(to, repeatEnd);
+        Cell unit = prefix > 0 ? cell.b : cell.a;
+        if (unit != null && rFrom < rTo) {
+          // Walk the period-aligned blocks that intersect [rFrom, rTo). One block is one copy of
+          // the unit, placed at `absolute`; inside it the window is [bLo, bHi) of the unit.
+          int startOffset = rFrom - prefix;
+          int block = (startOffset / periodLen) * periodLen;
+          int absolute = prefix + block;
+          while (absolute < rTo) {
+            int bLo = Math.max(0, rFrom - absolute);
+            int bHi = Math.min(periodLen, rTo - absolute);
+            if (bLo < bHi) {
+              expandInto(unit, depth + 1, bLo, bHi, shift + absolute, table, maxDepth, out);
+            }
+            absolute += periodLen;
+          }
+        }
+        break;
+      }
       case APPEND: {
         // b starts at the append offset (op.p1), which is correct even when a is an untracked
         // clean prefix (a == null with aLen == 0 would otherwise mis-place b at 0).
@@ -152,11 +219,26 @@ public final class Expander {
         }
         break;
       case TRIM: {
+        // Op.p1/p2 are the counts passed to Store.trim(source, result, left, right): the result
+        // starts at `left`, and the source's last `right` characters are gone. The sub-window
+        // [from,to) of the RESULT maps to [from+left, to+left) of the SOURCE, clipped to the
+        // source's retained tail. This is exact (used to borrow CASE's aLen clip, which dropped
+        // the source's prefix whenever `left > 0` — measured: the first trim of a tagged value
+        // lost every slice and the whole chain downstream was clean).
         int left = cell.op.p1;
         int right = cell.op.p2;
-        expandInto(
-            cell.a, depth + 1, from + left, Math.min(to + left, aLen - right),
-            shift - left, table, maxDepth, out);
+        int retainedEnd = aLen - right;
+        int mappedFrom = from + left;
+        int mappedTo = Math.min(to + left, retainedEnd);
+        if (mappedFrom >= mappedTo) {
+          // The slice window fell entirely in trimmed padding: a whole-value fallback keeps the
+          // source rather than silently reporting a clean result.
+          for (int id : cell.sources.ids()) {
+            out.add(new Range(shift, shift + cell.length, table.label(id)));
+          }
+          break;
+        }
+        expandInto(cell.a, depth + 1, mappedFrom, mappedTo, shift - left, table, maxDepth, out);
         break;
       }
       case INSERT: {

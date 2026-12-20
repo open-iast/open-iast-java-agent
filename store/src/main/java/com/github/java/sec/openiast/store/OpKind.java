@@ -39,4 +39,14 @@ public enum OpKind {
   UNION,
   /** No change: a plain reference (a copy, a hand-off). */
   KEEP,
+  /**
+   * The same part appended {@code p2} times onto the same prefix (p1 = the period length, the
+   * part's own length). Collapses an append loop — {@code sb.append(param)} repeated — into ONE
+   * node instead of one per iteration: a 1000-iteration builder held 1001 cells (254 KB) and now
+   * holds a handful, while expansion emits exactly the same slice.
+   *
+   * <p>Added LAST on purpose: {@link GraphCodec} writes {@code OpKind.ordinal()}, so a value in
+   * the middle would renumber every kind after it and misread persisted graphs.
+   */
+  REPEAT,
 }

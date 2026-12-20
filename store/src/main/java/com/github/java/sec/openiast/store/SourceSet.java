@@ -71,6 +71,22 @@ public final class SourceSet {
     if (other.containsAll(this)) {
       return other;
     }
+    // Single-segment sets (the dominant shape: one source, or one source plus a few tags): a
+    // 4-instruction field test decides the merge, where the TreeMap path below would allocate two
+    // trees and a chain of nodes per union. A concatenation of a clean literal and one request
+    // value is exactly this case.
+    if (isSingleSegment() && other.isSingleSegment()) {
+      int sb = segmentOf(this);
+      int ob = segmentOf(other);
+      if (sb == ob) {
+        return new SourceSet(bits | other.bits, sb << 6, EMPTY, Long.bitCount(bits | other.bits));
+      }
+      // Different segments: the chain's HEAD is the lowest base and its parents go upward
+      // (matches build(), whose descending walk leaves the lowest segment at the head).
+      SourceSet high = sb > ob ? this : other;
+      SourceSet low = sb > ob ? other : this;
+      return new SourceSet(low.bits, low.segmentBase(), high, high.size + low.size);
+    }
     TreeMap<Integer, Long> segments = new TreeMap<Integer, Long>();
     collectSegments(this, segments);
     SourceSet merged = build(segments);
@@ -105,6 +121,21 @@ public final class SourceSet {
       chain = new SourceSet(bits, e.getKey(), chain, chain.size + Long.bitCount(bits));
     }
     return chain;
+  }
+
+  /** Whether this set has a single 64-bit segment (the common case). */
+  private boolean isSingleSegment() {
+    return parent == null || parent.isEmpty();
+  }
+
+  /** The segment number of a single-segment set. */
+  private int segmentOf(SourceSet set) {
+    return set.base >>> 6;
+  }
+
+  /** The segment's bit base ({@code segment << 6}). */
+  private int segmentBase() {
+    return base;
   }
 
   /** Whether {@code id} is present. */
