@@ -132,7 +132,7 @@ public final class Cell {
      * different mappings can collide on it. Child identity is enough because the pool hands out
      * one cell per (op, children, sources, tags), so a shared child is literally the same object.
      */
-    private static boolean sameStructure(NameTable x, NameTable y) {
+    static boolean sameStructure(NameTable x, NameTable y) {
       if (x == y) {
         return true;
       }

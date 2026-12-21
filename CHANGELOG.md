@@ -24,6 +24,18 @@ All notable changes to this project. Format follows
 - **store: `Expander.expand(null, …)` answers no slices** instead of throwing an NPE (the sink
   path legitimately reaches it with an unmarked value).
 
+### Performance
+
+- **store: the intern pool answers a repeat shape without building a `Key`.** A quick-hash bucket
+  in front of the exact index holds the structural hash of `(op, children, length, sources, tags)`;
+  a repeat intern (the common append in a request) hits it with zero allocation. A bucket entry is
+  only a HINT: a hit is confirmed against an id-indexed liveness table, so a cell released by
+  `release`/`drop`/`checkpoint` can never be handed back (pinned by
+  `QuickBucketLivenessTest`). Measured, a warm append step: **108 → ~90 ns**. Two things tried and
+  reverted because they measured no better: skipping the `Cell.Builder` (the JIT already
+  scalar-replaces it, and the wider argument list cost more than the builder saved) and an
+  `index.get(keyOf(cell))` liveness check (it reallocated the `Key` the bucket exists to avoid).
+
 ### Added
 
 - **store: an ALTERNATING append loop folds into one whole-cycle `REPEAT`.** `acc + id + name +

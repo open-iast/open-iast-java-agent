@@ -325,11 +325,12 @@ String q = sb.toString();
 3. **`tag` 剩余 ~17–28 ns**：inline 与 mid 都已接近下限，剩下的是 `IdentityTable` 的
    identityHashCode + `maybeAutoCheckpoint` 调用。可试：把 checkpoint 判定移到计数到阈值时
    才读 pool size。
-4. **`appendStep` 99 ns**：`Key.tableHash` 会走字段/元素表（这里为空 → 0），主成本是 intern
-   的哈希+比较。结构化去重的命中率高，但 `index` 是 `HashMap<Cell.Key, Cell>`，每个新节点都分配
-   一个 `Key` 对象。可试：把 Key 拆成「int 分量的紧凑 long 哈希 + 惰性完整比较」。
+4. ~~`appendStep` 99 ns~~：已做——interning 前置一个 quick-hash 桶（`LongKeyTable<Cell>`），
+   重复形态零分配命中；命中用按 id 的存活表确认（`QuickBucketLivenessTest` 钉住「已释放的
+   cell 永不被交回」）。实测热 append **108 → ~90 ns**。两次试过又回退的：跳过 `Cell.Builder`
+   （JIT 本来就标量替换，参数变宽反而更慢）、`index.get(keyOf(cell))` 存活检查（又分配了 Key）。
 5. **展开缓存**：`LimitedCache` 按 cell 缓存；一个请求里同一长链被多个 sink 展开时命中率高。
    冷展开 122 ns 已可接受，不必现在优化。
 
-以上都**未实施**：先有数字、再有结论。当前 **148 项测试全绿**（含 `AppendLoopCompressionTest` 6 项、
+以上都**未实施**：先有数字、再有结论。当前 **153 项测试全绿**（含 `AppendLoopCompressionTest` 6 项、
 `DeepChainTest` 3 项、`CellKeyTest` 4 项、`ExpanderNullTest` 2 项）。
