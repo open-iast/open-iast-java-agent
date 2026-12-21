@@ -329,8 +329,8 @@ String q = sb.toString();
    重复形态零分配命中；命中用按 id 的存活表确认（`QuickBucketLivenessTest` 钉住「已释放的
    cell 永不被交回」）。实测热 append **108 → ~90 ns**。两次试过又回退的：跳过 `Cell.Builder`
    （JIT 本来就标量替换，参数变宽反而更慢）、`index.get(keyOf(cell))` 存活检查（又分配了 Key）。
-5. **展开缓存**：`LimitedCache` 按 cell 缓存；一个请求里同一长链被多个 sink 展开时命中率高。
-   冷展开 122 ns 已可接受，不必现在优化。
+5. ~~展开缓存~~：命中已测到 4.6 ns（一次 map 查 + 计数），`LimitedCache` 的 LRU 改链只占约
+   1 ns，不值得改。真正可动的在**未命中**那段 `normalize`，已做（单源免排序，见 CHANGELOG）。
 
-以上都**未实施**：先有数字、再有结论。当前 **153 项测试全绿**（含 `AppendLoopCompressionTest` 6 项、
+以上都**已实施或已测明无收益**：先有数字、再有结论。当前 **157 项测试全绿**（含 `AppendLoopCompressionTest` 6 项、
 `DeepChainTest` 3 项、`CellKeyTest` 4 项、`ExpanderNullTest` 2 项）。

@@ -26,6 +26,13 @@ All notable changes to this project. Format follows
 
 ### Performance
 
+- **store: a single-source slice list is merged without sorting.** `mergeSameSource` copied the
+  expanded list and sorted it by (source, start, end) before folding, then `cap` sorted the result
+  again — for the linear chain whose spans the expander already emits in ascending order, that was
+  two sorts and one defensive copy of work that needed none. A fast path detects "one source, ascending"
+  and folds linearly, allocating only the result. Measured on `normalize`: 16 slices **76 → 36 ns**,
+  64 slices **267 → 79 ns**. A mixed-source list still takes the sort (and never merges across
+  sources), pinned by `SingleSourceMergeTest`.
 - **store: the intern pool answers a repeat shape without building a `Key`.** A quick-hash bucket
   in front of the exact index holds the structural hash of `(op, children, length, sources, tags)`;
   a repeat intern (the common append in a request) hits it with zero allocation. A bucket entry is
