@@ -98,6 +98,23 @@ public final class Trace {
     return Collections.unmodifiableList(new ArrayList<Flow>(flows));
   }
 
+  /**
+   * Takes every flow recorded so far and clears the list, oldest first.
+   *
+   * <p>A request reports its flows as it reaches sinks and the tail again when the request ends;
+   * draining makes those two writers disjoint, so a sink already reported is never written twice
+   * and the trace does not have to be closed before a partial report. The dedupe in {@link
+   * #sink} still applies to the flows that remain.
+   */
+  public List<Flow> drainFlows() {
+    if (flows.isEmpty()) {
+      return java.util.Collections.emptyList();
+    }
+    List<Flow> drained = new ArrayList<Flow>(flows);
+    flows.clear();
+    return drained;
+  }
+
   /** Flows that hit a given sink kind. */
   public List<Flow> flowsFor(String sinkKind) {
     List<Flow> out = new ArrayList<Flow>();
