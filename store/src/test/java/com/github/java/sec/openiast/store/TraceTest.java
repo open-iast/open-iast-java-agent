@@ -105,6 +105,27 @@ class TraceTest {
   }
 
   @Test
+  void aRepeatAfterAFlushIsStillOneFlow() {
+    // The demo's xss path: the product's sink interceptor records the hit, flushes the pending
+    // flows to disk, and then the base listener records the same hit. Deduplication must know the
+    // request's whole sink history, not only what has not been reported yet — measured before the
+    // fix as the /greet flow written twice for one request.
+    Trace trace = Store.beginTrace("GET /greet");
+    String name = "<script>";
+    trace.source(name, "http.parameter:name");
+    String page = "hello, " + name;
+    Store.append(name, page, name, "hello, ".length());
+    trace.sink("xss", page);
+    List<Flow> first = trace.drainFlows();
+    assertEquals(1, first.size(), "first writer takes the flow");
+    assertTrue(trace.flows().isEmpty(), "the pending list is drained");
+    Flow repeat = trace.sink("xss", page);
+    assertEquals(first.get(0), repeat, "the second observer's hit is the same flow");
+    assertTrue(trace.flows().isEmpty(), "a duplicate is not re-queued for a second write");
+    Store.endTrace(trace);
+  }
+
+  @Test
   void twoTracesInOneScopeAreIsolated() {
     Trace a = Store.beginTrace("a");
     String q = "q";

@@ -21,6 +21,25 @@ public final class Trace {
   private final String name;
   private final long startMs;
   private final List<Flow> flows = new ArrayList<Flow>();
+  /**
+   * Every flow this trace ever recorded, drained or not, keyed by {@code (cell, sink kind,
+   * sources)}.
+   *
+   * <p>{@link #drainFlows()} empties {@link #flows} for the reporter, but deduplication must not
+   * depend on what has not been written yet: a value that hit a sink, was flushed, and then hits
+   * the same sink again in the same request (the product's interceptor and the base listener both
+   * observe one hit, with a flush in between) is one flow. Measured on the demo: the xss flow was
+   * written twice for one {@code /greet} request. The map is what the pending list cannot be —
+   * it is the request's whole sink history, and it dies with the trace.
+   */
+  private final java.util.Map<FlowKey, Flow> recorded =
+      new java.util.LinkedHashMap<FlowKey, Flow>();
+  /**
+   * The most sink hits one trace remembers for deduplication. The base's own set caps at 4096 per
+   * request; matching it bounds what a pathological request can retain after its flows are
+   * drained, and a repeat beyond the cap only means one extra report, never a lost one.
+   */
+  private static final int MAX_RECORDED_KEYS = 4096;
   private volatile boolean ended;
   private Store.Scope scope;
   /** Retained after close so flows' lazy slices/labels still resolve. */
@@ -82,15 +101,61 @@ public final class Trace {
     // One flow per (sink kind, source set, value): a product sink and the base listener both
     // observe the same hit, and a loop hitting the same sink is one vulnerability, not N.
     java.util.List<String> sources = cell.labels(sourceTable);
-    for (Flow existing : flows) {
-      if (existing.cell() == cell && existing.sinkKind().equals(sinkKind)
-          && existing.sources().equals(sources)) {
-        return existing;
-      }
+    FlowKey key = new FlowKey(cell, sinkKind, sources);
+    Flow known = recorded.get(key);
+    if (known != null) {
+      return known;
     }
     Flow flow = new Flow(sinkKind, cell, System.currentTimeMillis(), this);
+    recorded.put(key, flow);
+    if (recorded.size() > MAX_RECORDED_KEYS) {
+      // A very long request must not grow its sink history without limit; the oldest entries are
+      // the ones least likely to repeat, and dropping them only risks one duplicate line.
+      java.util.Iterator<FlowKey> it = recorded.keySet().iterator();
+      if (it.hasNext()) {
+        it.next();
+        it.remove();
+      }
+    }
     flows.add(flow);
     return flow;
+  }
+
+  /** Identity of one sink hit: the cell, the sink kind, and the source set it carried. */
+  private static final class FlowKey {
+    private final Cell cell;
+    private final String sinkKind;
+    private final java.util.List<String> sources;
+    private final int hash;
+
+    FlowKey(Cell cell, String sinkKind, java.util.List<String> sources) {
+      this.cell = cell;
+      this.sinkKind = sinkKind;
+      this.sources = sources;
+      int h = System.identityHashCode(cell);
+      h = h * 31 + (sinkKind == null ? 0 : sinkKind.hashCode());
+      h = h * 31 + sources.hashCode();
+      this.hash = h;
+    }
+
+    @Override
+    public int hashCode() {
+      return hash;
+    }
+
+    @Override
+    public boolean equals(Object other) {
+      if (this == other) {
+        return true;
+      }
+      if (!(other instanceof FlowKey)) {
+        return false;
+      }
+      FlowKey that = (FlowKey) other;
+      return cell == that.cell
+          && (sinkKind == null ? that.sinkKind == null : sinkKind.equals(that.sinkKind))
+          && sources.equals(that.sources);
+    }
   }
 
   /** The flows recorded so far, oldest first. */
