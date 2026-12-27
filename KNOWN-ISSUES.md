@@ -177,6 +177,19 @@ a product pin to it; then track the call-site reads the base already offers so a
 
 ## 10. The graph store (store/) records flows only on the servlet thread, and a nested dispatch resets its scope
 
+> **Status 2026-12-27: the worker-thread half is fixed; the nested-dispatch half is fixed too.**
+> `core/StoreEngine` now hands a request's `Trace` to a worker through the base's inherited scope
+> id (`TaintBridge.inheritedScopeId()`): a sink on a pool thread or a bare `new Thread` lands on
+> the submitting request's trace, a worker borrows a store scope of its own and its `Flow`/`Trace`
+> records through the source table of the scope that recorded it (`Trace.sink` reads
+> `Store.currentSources()`), and the hand-off is withdrawn when the request ends. A nested
+> (forward/include) dispatch pushes the outer trace instead of closing the store scope; only the
+> outermost `end()` closes it. Covered by `core/WorkerThreadFlowTest` (4 cases) and
+> `core/NestedDispatchTest` (2 cases). **What is still not wired** is a "task finished" callback
+> for the borrowed scope: a worker's own scope is reclaimed on its next event or when the request's
+> base scope disappears, because the base offers no hook at the end of a `Runnable`. Kept below
+> for the design record.
+
 **What.** `store/` is a separate module (22 classes, 3475 lines, 72 tests, **no base dependency in
 compile scope**) that keeps the per-request execution subgraph. It is wired into the runtime by
 `core/StoreEngine`, one class, which opens a `Trace` in `CrossServiceInterceptor` (servlet entry)

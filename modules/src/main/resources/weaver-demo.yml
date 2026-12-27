@@ -4,6 +4,14 @@
 # the URL; jdbc observes SQL; taint=true instruments String/StringBuilder/ProcessBuilder/Runtime.
 # The product's open-iast plugin adds the rules below and grades the findings.
 
+# Deterministic baseline: the base's adaptive sampling raises the hook sample rate under load, so
+# the SAME demo request reports on one run and not the next — with sampling on, "no finding" cannot
+# be told apart from "the hook was skipped this time", and every assertion in the bench and the
+# end-to-end scripts measures the machine's load instead of the engine (docs/taint-engine.md §三·一).
+# It must be a TOP-LEVEL scalar: the base's YAML loader keeps only zero-indent `key: value` lines as
+# plugin options, so an indented key under plugins: would read as a pin and pin nothing.
+adaptiveSampling: false
+
 plugins:
   open-iast:
     enabled: true

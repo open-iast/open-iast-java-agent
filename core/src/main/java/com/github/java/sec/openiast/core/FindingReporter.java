@@ -43,21 +43,89 @@ public final class FindingReporter {
       new java.util.HashMap<String, Finding>();
   private String mergedTrace;
 
+  /**
+   * The identity of the request a finding belongs to, used to scope both the merge set and the
+   * store's de-duplication.
+   *
+   * <p>A finding's trace id is the APM span's and is absent when the agent runs without an APM
+   * product — no {@code traceparent} to continue, no span started. Falling back to a shared empty
+   * string then makes every request look like the first one: the second request's finding hits the
+   * first request's merge entry, and {@link FindingStore#record} rejects it as a duplicate of a
+   * finding it has already recorded. Measured before this: a bare taint scope replayed three
+   * times reported once and dropped the other two.
+   *
+   * <p>The base opens one taint scope per request, and its id is the request identity the collector
+   * already falls back to (see {@code CollectorPlugin}'s {@code scopeIdOfTheCurrentThread}). When
+   * neither a span nor a scope exists — a static initialiser, a shim that never went through the
+   * servlet plugin — there is genuinely no request boundary, and the empty string is honest.
+   */
+  private static String requestIdentityOf(String traceId) {
+    if (traceId != null) {
+      return traceId;
+    }
+    try {
+      long scopeId = com.github.cc11001100.weavergirl.api.taint.Taint.currentScopeId();
+      return scopeId == 0L ? "" : "scope:" + scopeId;
+    } catch (Throwable absentApi) {
+      return "";
+    }
+  }
+
+  /**
+   * The identity a finding is recorded under. {@link Finding#dedupeKey()} prefers the trace id and
+   * falls back to the empty string, which collapses distinct requests; this returns the finding
+   * with the request identity filled in for the one case the trace id is absent.
+   */
+  private static Finding withRequestIdentity(Finding finding, String identity) {
+    // Only the no-trace case needs the repair: with a trace id the key is already per-request and
+    // stamping the finding would change what the exporter writes.
+    if (finding.getTraceId() != null || identity.isEmpty()) {
+      return finding;
+    }
+    return copy(finding, identity, finding.getSpanId(), finding.getStart(), finding.getEnd());
+  }
+
+  /**
+   * The same finding with the given trace/span and slice: {@link Finding} is immutable, and the two
+   * places that need a derived instance (a request-identity stamp, a widened span) differ only in
+   * those fields.
+   */
+  private static Finding copy(
+      Finding source, String traceId, String spanId, int start, int end) {
+    return Finding.builder()
+        .ruleId(source.getRuleId())
+        .kind(source.getKind())
+        .severity(source.getSeverity())
+        .sinkKind(source.getSinkKind())
+        .source(source.getSource())
+        .argument(source.getArgument())
+        .slice(start, end)
+        .callSite(source.getClassName(), source.getMethodName(), source.getLineNumber())
+        .trace(traceId, spanId)
+        .timestampMs(source.getTimestampMs())
+        .description(source.getDescription())
+        .build();
+  }
+
   /** GRADED-ONLY. The merged finding may still be widened by a later slice; we replace it. */
   private void mergeOrRecord(Finding finding) {
+    String trace = requestIdentityOf(finding.getTraceId());
+    // One request identity for both the merge set and the store's de-duplication. Without a span
+    // the trace id is null, and recording the raw finding would let the store fold this request
+    // into an earlier one (see requestIdentityOf).
+    Finding stamped = withRequestIdentity(finding, trace);
     if (finding.getSinkKind() == null
         || !SinkChecker.judgesWholeValue(finding.getSinkKind())) {
-      store.record(finding);
+      store.record(stamped);
       return;
     }
-    String trace = finding.getTraceId();
     synchronized (merged) {
       if (mergedTrace == null ? trace != null : !mergedTrace.equals(trace)) {
         merged.clear();
         mergedTrace = trace;
       }
       String key =
-          (trace == null ? "" : trace)
+          trace
               + '|' + finding.getRuleId()
               + '|' + finding.getSource()
               + '|' + finding.getSinkKind()
@@ -66,8 +134,8 @@ public final class FindingReporter {
               + ':' + finding.getLineNumber();
       Finding prior = merged.get(key);
       if (prior == null) {
-        merged.put(key, finding);
-        store.record(finding);
+        merged.put(key, stamped);
+        store.record(stamped);
         return;
       }
       // A later slice: widen the span so the report covers the attacker-controlled union, but do
@@ -76,19 +144,7 @@ public final class FindingReporter {
       int end = Math.max(prior.getEnd(), finding.getEnd());
       if (start != prior.getStart() || end != prior.getEnd()) {
         Finding widened =
-            Finding.builder()
-                .ruleId(prior.getRuleId())
-                .kind(prior.getKind())
-                .severity(prior.getSeverity())
-                .sinkKind(prior.getSinkKind())
-                .source(prior.getSource())
-                .argument(prior.getArgument())
-                .slice(start, end)
-                .callSite(prior.getClassName(), prior.getMethodName(), prior.getLineNumber())
-                .trace(prior.getTraceId(), prior.getSpanId())
-                .timestampMs(prior.getTimestampMs())
-                .description(prior.getDescription())
-                .build();
+            copy(prior, prior.getTraceId(), prior.getSpanId(), start, end);
         merged.put(key, widened);
         store.replace(prior, widened);
       }

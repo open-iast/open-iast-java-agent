@@ -131,6 +131,13 @@ finding，报告被灌满。实测（690 字符 builder 喂 200 个不同源片�
 - collector 再按 `(trace, sink, source, 调用点)` 在**导出前**去重，保证一次请求里同一 sink 的多条
   切片只落一行（底座的 store 只在一个 trace 内去重，跨请求会重复）。
 
+> **请求身份（2026-12-27）**：这条去重键的第一个分量必须是"这次请求"，而不是"这次 trace 的 span
+> id"。`traceId` 来自 APM span，未配 APM 时为空；空串会让**三个不同请求**被折叠成一条（实测：
+> 裸 taint scope 回放 3 次只报 1 次）。`core/FindingReporter` 与 collector 统一了口径：有 span 用
+> trace id，没有就回退到底座 per-request 的 scope id（`"scope:" + Taint.currentScopeId()`）；
+> 两者都没有（静态初始化等）时才退回空键，那种场合确实没有请求边界。回归测试见
+> `core/ReplayDeterminismTest#aReplayWithoutASpanStillReportsEachRequest`。
+
 ### 2. 数据变形（deformation）导致污点"传着传着就偏/就丢"
 
 变形 = 重建字符串、偏移不再可映射：`String.format`、`split`、解码、归一化。此前底座对这些**没有
@@ -184,6 +191,12 @@ StateSpace 家族）把剩下的漏报收窄到一处：**数据被压成"比特
 靶场在负载高时，底座的自适应采样（`adaptiveSampling`，默认开）会把 hook 采样掉一半，同一条
 用例时而 REPORT 时而 NO_REPORT。**断言型基准必须以 `adaptiveSampling: false` 运行**，否则
 测到的是采样率而不是引擎能力。这一轮的所有数字都在关采样下测得。
+
+demo 已经把这条钉死了：`modules/src/main/resources/weaver-demo.yml` 顶层写了
+`adaptiveSampling: false`。位置是关键——底座的 YAML 加载器只把**零缩进**的 `key: value` 行收作
+plugin option，写在 `plugins:` 下面的同 name 键会被静默丢弃（两种写法都用底座真实的
+`YamlConfigLoader` 解析验证过，见 `modules/src/test/java/.../DemoConfigDeterminismTest`，它在键
+缺失或被缩进时会红）。同一请求重放是否恒定由 `core/ReplayDeterminismTest` 守着。
 
 ## 四、仍缺的传播能力（按优先级）
 
