@@ -33,6 +33,8 @@
         <module>idor</module>
         <!-- the engine's storage heap: an immutable reference graph of taint cells -->
         <module>store</module>
+        <!-- taint data persisted to disk to save memory: bounded area, rotation, read-back -->
+        <module>taint-persistence</module>
         <module>core</module>
         <!-- the single WeaverPlugin jar that ships in plugins/ next to the agent -->
         <module>agent</module>
@@ -42,6 +44,8 @@
         <module>triage</module>
         <!-- runnable demonstration: vulnerable app + agent launch -->
         <module>modules</module>
+        <!-- real-framework fixture: a Spring MVC application on embedded Tomcat -->
+        <module>spring-demo</module>
     </modules>
 
     <properties>

@@ -1,0 +1,21 @@
+# The Spring fixture's agent configuration, next to the servlet demo's weaver-demo.yml.
+#
+# The product plugin is the same one the servlet demo loads; the real difference this fixture
+# proves is the entry point: a request routed by Spring MVC's DispatcherServlet (a subclass of
+# HttpServlet, reached through its service() method) rather than the demo's own servlet.
+
+# Deterministic baseline, same reason as weaver-demo.yml: adaptive sampling raises the hook
+# sample rate under load, so the same request would report on one run and not the next.
+# It must be a TOP-LEVEL scalar here too.
+adaptiveSampling: false
+
+plugins:
+  # The fixture's own pack: the base jdbc SQL sink graded the same way as the demo's, plus an xss
+  # sink on the fixture's response writer (see spring-demo-rules.yml for why it is not just the
+  # demo's pack). DEMO_ROOT is substituted by run-spring-demo.sh.
+  open-iast:
+    enabled: true
+    rulesPath: DEMO_ROOT/spring-demo/src/main/resources/spring-demo-rules.yml
+  open-iast-collector:
+    findingExportEnabled: true
+    findingFile: DEMO_ROOT/target/spring-findings.jsonl

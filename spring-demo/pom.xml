@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.github.java.sec</groupId>
+        <artifactId>open-iast-java-agent</artifactId>
+        <version>0.0.1</version>
+    </parent>
+
+    <artifactId>open-iast-spring-demo</artifactId>
+    <packaging>jar</packaging>
+    <name>Open IAST - Spring MVC demo</name>
+    <description>A deliberately vulnerable Spring MVC application on an embedded Tomcat, used to
+        prove the product reports findings through a real framework entry point (not only through
+        the demo servlet). Never deployed.</description>
+
+    <properties>
+        <maven.deploy.skip>true</maven.deploy.skip>
+        <!-- The Java 8 stack, because that is what the demo thread and the base target: Spring
+             5.3.x is the last line that runs on javax.servlet and Java 8. A 6.x Spring would need
+             jakarta.servlet and Java 17, which no other module here is compiled or tested on. -->
+        <spring.version>5.3.28</spring.version>
+        <tomcat.version>9.0.76</tomcat.version>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-webmvc</artifactId>
+            <version>${spring.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-context</artifactId>
+            <version>${spring.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.tomcat.embed</groupId>
+            <artifactId>tomcat-embed-core</artifactId>
+            <version>${tomcat.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>javax.servlet</groupId>
+            <artifactId>javax.servlet-api</artifactId>
+            <version>${javax.servlet.version}</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <version>${h2.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+        </dependency>
+        <!-- MockMvc without a container: the route-shape test runs in `mvn install` on every build,
+             so a refactor that stops /safe-greet from encoding the text it echoes fails fast
+             instead of only in the 15-minute agent smoke. -->
+        <dependency>
+            <groupId>org.springframework</groupId>
+            <artifactId>spring-test</artifactId>
+            <version>${spring.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <configuration>
+                    <!-- the fixture runs on the Java 8 / javax.servlet stack the demo also uses -->
+                    <source>8</source>
+                    <target>8</target>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+</project>

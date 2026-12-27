@@ -245,6 +245,13 @@ sanitizers:
 - Without `tag:`, the interceptor **clears** the return value's taint (the base's behaviour):
   every downstream sink sees a clean value.
 
+**The tag is stamped on the object the sanitiser returns, not on its input or a fragment of
+it.** A route that encodes one piece and then concatenates has produced a fresh string that
+carries the source but not the proof of encoding: the sink sees taint and fires. Encode the
+finished text as the last step (`escape("hello, " + name + "!")`), which is the shape the demo's
+`/safe-greet` and the Spring fixture's `/safe-greet` both use — the fixture's `OrdersControllerTest`
+pins it so a refactor cannot silently reintroduce the fragment shape.
+
 ### Statement checkers (`sinkKind`)
 
 Some sink kinds also run a value-level check on top of taint and tags (`SinkChecker`), the

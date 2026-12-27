@@ -119,9 +119,33 @@ class CollectorPluginTest {
     assertTrue(!output.exists() || output.length() == 0, "a clean value emits nothing");
   }
 
+  /**
+   * One finding used to pay two full-stack {@code Throwable} traces (the named caller and the
+   * rendered stack). They now come from one bounded capture, so a 400-frame request pays a flat
+   * window instead of every frame twice.
+   */
+  @Test
+  void theFramesAnEmitReadsAreOneBoundedCapture() {
+    StackTraceElement[] frames = captureAtDepth(400);
+    assertTrue(
+        frames.length <= CollectorPlugin.FINDING_CAPTURE_BUDGET,
+        "the export read " + frames.length + " frames; one finding must not read the whole stack");
+  }
+
+  private static StackTraceElement[] captureAtDepth(int remaining) {
+    if (remaining == 0) {
+      return CollectorPlugin.findingFrames();
+    }
+    return captureAtDepth(remaining - 1);
+  }
+
   private static boolean hasScopeIdAccessor() {
     try {
-      Class.forName("com.github.cc11001100.weavergirl.api.taint.Taint", false, null)
+      // Use the context loader that loaded Taint in this JVM: the min_supported_api gate means an
+      // older api may be what the build resolved, and `false, null` (bootstrap loader) would then
+      // report "missing" for a method the loaded class actually has.
+      Class.forName("com.github.cc11001100.weavergirl.api.taint.Taint", false,
+              CollectorPluginTest.class.getClassLoader())
           .getMethod("currentScopeId");
       return true;
     } catch (Throwable absent) {
@@ -135,6 +159,20 @@ class CollectorPluginTest {
 
     FakeContext(String findingFile) {
       config.put("findingFile", findingFile);
+    }
+
+    /** The remote shape: no file, an ingest URL and its key. */
+    FakeContext(String findingFile, String findingUrl, String findingToken) {
+      if (findingFile != null) {
+        config.put("findingFile", findingFile);
+      }
+      config.put("findingUrl", findingUrl);
+      config.put("findingToken", findingToken);
+    }
+
+    FakeContext put(String key, String value) {
+      config.put(key, value);
+      return this;
     }
 
     @Override

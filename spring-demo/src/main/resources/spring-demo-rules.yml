@@ -1,0 +1,47 @@
+# The Spring fixture's rule pack. It is the servlet demo's pack narrowed to the sinks the
+# fixture actually reaches, plus one sink rule on the fixture's own response writer.
+#
+# Why a separate pack instead of pointing rulesPath at config/demo-rules.yml: the servlet demo's
+# xss rule names ITS response writer (com.example.openiast.demo.ResponseWriterBean), so under the
+# fixture it can never fire — a fixture that only reported SQL would leave "does reflected text
+# reach an xss sink through a framework entry point" unanswered. The demo's own classes are not
+# on the fixture's classpath either, so importing the whole pack would register four sensors that
+# can never match and silently pretend coverage.
+#
+# What is intentionally NOT carried over from config/demo-rules.yml:
+#   - the path-traversal sink (needs FileReaderBean; no route here reaches it)
+#   - the IDOR object access + its authorizer (the fixture has no ownership model to test)
+#   - the template call-site sensor (Formatter is not on this classpath)
+# The SQL sink is not written here at all: it is the base jdbc plugin's own sink, graded by the
+# grader block below — which is the point (the fixture proves the base entry wiring, not new rules).
+
+grader:
+  # Same grading as the servlet demo: attacker text concatenated into a statement.
+  sql:
+    ruleId: sql-injection
+    severity: CRITICAL
+    description: "Attacker data concatenated into a SQL statement."
+
+sinks:
+  # Reflected XSS through the fixture's own response writer. P0 is the text argument; the base
+  # weaves Taint.sink into write()'s own body before it runs (a sensor: true rule), exactly as it
+  # does for the demo's writer. /orders/greet reflects the bound name; /orders/safe-greet encodes
+  # it first, so the sanitiser's tag exempts the sink.
+  - id: spring-xss
+    className: com.example.openiast.springdemo.ResponseWriter
+    methodName: write
+    sinkKind: xss
+    severity: HIGH
+    positions: [P0]
+    sensor: true
+    description: "Attacker text reflected into a Spring MVC response unchanged."
+
+sanitizers:
+  # Proves the encoding, so the xss sink's built-in tag check exempts this route
+  # (html-encoded is in xss's disallowed set) without clearing taint that could still matter to a
+  # SQL sink. Without a `tag`, the outer interceptor order would make this outcome depend on
+  # which interceptor the base happens to run first.
+  - id: spring-html-escape
+    className: com.example.openiast.springdemo.HtmlEscaper
+    methodName: escape
+    tag: html-encoded

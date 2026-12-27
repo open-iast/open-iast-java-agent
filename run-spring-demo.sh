@@ -1,0 +1,103 @@
+#!/bin/bash
+# Run the Spring MVC fixture under the weaver-girl agent with this product's plugins.
+#
+#   ./run-spring-demo.sh                    # build the product, then launch
+#   PORT=18091 ./run-spring-demo.sh         # different port
+#   MVN_FLAGS="-q -o" ./run-spring-demo.sh  # offline build (base must then be installed in ~/.m2)
+#
+# The base agent jar and the capability plugins are looked up the same way run-demo.sh does:
+# a base checkout built from source first, Maven resolution (JitPack by default) second. The
+# product jars are the ones run-demo.sh stages, so this script cannot drift from it.
+#
+# What is different from run-demo.sh is only the application: a real Spring MVC dispatch
+# (DispatcherServlet, an HttpServlet subclass) instead of the demo's own servlet. A finding
+# here proves the product works through a framework entry point, not only through a servlet
+# the demo wrote itself.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+PORT=${PORT:-18081}
+MVN_FLAGS=${MVN_FLAGS:--q}
+WEAVER_ROOT=${WEAVER_ROOT:-/home/cc11001100/github/weaver-girl/weaver-girl}
+WEAVER_GROUP_ID=${WEAVER_GROUP_ID:-com.github.weaver-girl.weaver-girl}
+VERSION_INPUT=${WEAVER_VERSION:-v1.1.0}
+case "$VERSION_INPUT" in
+  v*) WEAVER_TAG="$VERSION_INPUT" ;;
+  *)  WEAVER_TAG="v$VERSION_INPUT" ;;
+esac
+WEAVER_NUMBER=${WEAVER_TAG#v}
+case "$WEAVER_GROUP_ID" in
+  com.github.weaver-girl.*) WEAVER_COORD="$WEAVER_TAG" ;;
+  *)                        WEAVER_COORD="$WEAVER_NUMBER" ;;
+esac
+WEAVER_ARGS=(-Dweaver-girl.groupId="$WEAVER_GROUP_ID" -Dweaver-girl.version="$WEAVER_COORD")
+
+BASE_VENDOR="target/weaver-girl"
+PLUGIN_DIR="target/iast-spring-plugins"
+CAPABILITIES="plugin-servlet plugin-jdbc runtime-taint runtime-json-events runtime-management-api"
+AGENT_JAR="$WEAVER_ROOT/weaver-girl-agent/target/weaver-girl-agent-$WEAVER_NUMBER.jar"
+if [ -f "$AGENT_JAR" ] && [ -d "$WEAVER_ROOT/weaver-girl-agent/target/plugins" ]; then
+  echo "Using weaver-girl from $WEAVER_ROOT (built from source)"
+  BASE_PLUGINS="$WEAVER_ROOT/weaver-girl-agent/target/plugins"
+else
+  echo "Resolving weaver-girl $WEAVER_TAG from Maven ($WEAVER_GROUP_ID)..."
+  rm -rf "$BASE_VENDOR"
+  mkdir -p "$BASE_VENDOR"
+  artifacts=(weaver-girl-agent)
+  for capability in $CAPABILITIES; do
+    artifacts+=("weaver-girl-$capability")
+  done
+  for artifact in "${artifacts[@]}"; do
+    mvn $MVN_FLAGS -N "${WEAVER_ARGS[@]}" dependency:copy \
+      -Dartifact="$WEAVER_GROUP_ID:$artifact:$WEAVER_TAG" \
+      -DoutputDirectory="$BASE_VENDOR"
+  done
+  AGENT_JAR="$BASE_VENDOR/weaver-girl-agent-$WEAVER_TAG.jar"
+  BASE_PLUGINS="$BASE_VENDOR"
+fi
+if [ ! -f "$AGENT_JAR" ]; then
+  echo "ERROR: weaver-girl agent jar not found at $AGENT_JAR" >&2
+  exit 1
+fi
+
+echo "Building the product and the Spring fixture..."
+mvn $MVN_FLAGS "${WEAVER_ARGS[@]}" -DskipTests package
+
+echo "Staging plugins/ ..."
+rm -rf "$PLUGIN_DIR"
+mkdir -p "$PLUGIN_DIR"
+for capability in $CAPABILITIES; do
+  jar="$BASE_PLUGINS/weaver-girl-$capability-$WEAVER_NUMBER.jar"
+  if [ ! -f "$jar" ]; then
+    jar="$BASE_PLUGINS/weaver-girl-$capability-$WEAVER_TAG.jar"
+  fi
+  if [ ! -f "$jar" ]; then
+    echo "ERROR: no $capability jar at $BASE_PLUGINS (looked for -$WEAVER_NUMBER and -$WEAVER_TAG)" >&2
+    exit 1
+  fi
+  cp "$jar" "$PLUGIN_DIR"/
+done
+PRODUCT_VERSION=${PRODUCT_VERSION:-0.0.1}
+for product in agent collector triage; do
+  jar="$product/target/open-iast-$product-$PRODUCT_VERSION.jar"
+  if [ ! -f "$jar" ]; then
+    echo "ERROR: build did not produce $jar" >&2
+    exit 1
+  fi
+  cp "$jar" "$PLUGIN_DIR"/
+done
+
+echo "Resolving the Spring fixture's runtime dependencies..."
+mvn $MVN_FLAGS "${WEAVER_ARGS[@]}" -pl spring-demo dependency:copy-dependencies \
+  -DoutputDirectory=target/dependency -DincludeScope=runtime
+
+CONFIG="spring-demo/target/iast-spring.yml"
+mkdir -p "$(dirname "$CONFIG")"
+sed -e "s#DEMO_ROOT#$PWD#g" spring-demo/src/main/resources/weaver-spring-demo.yml > "$CONFIG"
+
+echo "Running the Spring demo with the agent on port $PORT"
+exec java \
+  -javaagent:"$AGENT_JAR"=plugins="$PLUGIN_DIR",config="$CONFIG",taint=true \
+  -Ddemo.port="$PORT" ${EXTRA_JAVA_OPTS:-} \
+  -cp "spring-demo/target/classes:spring-demo/target/dependency/*" \
+  com.example.openiast.springdemo.SpringDemoApplication

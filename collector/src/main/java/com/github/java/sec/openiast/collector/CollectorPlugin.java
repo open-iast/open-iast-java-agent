@@ -4,6 +4,7 @@ import com.github.cc11001100.weavergirl.api.plugin.PluginContext;
 import com.github.cc11001100.weavergirl.api.plugin.WeaverPlugin;
 import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
 import com.github.cc11001100.weavergirl.api.taint.TaintBridge;
+import com.github.cc11001100.weavergirl.api.util.ThreadStacks;
 import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -73,7 +74,9 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
   private String findingUrl;
   private String findingToken;
   private CollectorRemote remote;
-  /** One-batch buffer: a POST per finding would be one request per sink hit, not a batch. */
+
+  /** The console's heartbeat: a long-lived agent with no finding still proves it runs. */
+  private String pingUrl;
 
   /** Drains the buffer off the request threads; the request path only appends. */
   private final java.util.concurrent.ScheduledExecutorService flusher =
@@ -134,7 +137,20 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
         context.getLogger().error("findingUrl is set but findingToken is empty; not exporting", null);
         return;
       }
-      this.remote = new CollectorRemote(findingUrl, findingToken);
+      // The spool file keeps an unreachable console's window across an application restart.
+      this.remote =
+          new CollectorRemote(
+              findingUrl, findingToken, context.getConfig("spoolFile", defaultSpoolFile()));
+      this.remote.setAgentJson(agentJson(context));
+      this.remote.reload();
+      // The ingest URL always ends in /ingest; the heartbeat is its sibling. Derive it rather
+      // than ask the operator for a second setting that can silently disagree with the first.
+      this.pingUrl = findingUrl.trim().replaceAll("/+$", "");
+      if (this.pingUrl.endsWith("/ingest")) {
+        this.pingUrl = this.pingUrl.substring(0, this.pingUrl.length() - "/ingest".length()) + "/ping";
+      } else {
+        this.pingUrl = null;
+      }
       TaintBridge.addObserver(this);
       // The console's project -> application -> service -> API model is fed by the routes this
       // agent can see. Off by config because it registers a ClassFileTransformer, which a
@@ -142,10 +158,12 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
       if (context.getConfigBoolean("routeCollectEnabled", true)) {
         registerRouteCollector(context);
       }
-      // One POST per 100 findings, or per second, whichever comes first: the agent's request
-      // thread only appends, and a console that is slow or down costs the collector nothing
-      // but the retry buffer.
+      // One POST per batch per second: the agent's request thread only appends, and a console
+      // that is slow or down costs the collector nothing but the retry buffer.
       flusher.scheduleWithFixedDelay(this::flushRemote, 1, 1, java.util.concurrent.TimeUnit.SECONDS);
+      // A quiet agent (no finding for a while) still proves it runs; a console that shows an
+      // idle application as offline is the failure the heartbeat exists to prevent.
+      flusher.scheduleWithFixedDelay(this::pingRemote, 10, 20, java.util.concurrent.TimeUnit.SECONDS);
       context.getLogger().info("exporting findings to console " + findingUrl);
       return;
     }
@@ -182,7 +200,13 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
     String ruleId = grade == null ? sinkKind : grade[0];
     String severity = grade == null ? "MEDIUM" : grade[1];
 
-    StackTraceElement caller = callerFrame();
+    // One bounded capture serves both views: the named caller and the short stack the console
+    // renders. Before this the emit paid two whole-stack Throwable traces per finding, and a
+    // framework stack makes that grow with depth (28 µs at 200 frames, 79 µs at 600, measured in
+    // the base's ThreadStacks). The window is the base's default search budget; the caller this
+    // names sits a few frames below the top, so the window is depth past the answer, not before it.
+    StackTraceElement[] frames = findingFrames();
+    StackTraceElement caller = callerFrame(frames);
     String callerClass = caller == null ? null : caller.getClassName();
     String callerMethod = caller == null ? null : caller.getMethodName();
     int line = caller == null ? -1 : caller.getLineNumber();
@@ -228,7 +252,7 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
 
     String json =
         json(ruleId, severity, sinkKind, sourceLabel, argument, start, end,
-            callerClass, callerMethod, line, traceId, spanId, stackTrace());
+            callerClass, callerMethod, line, traceId, spanId, stackTrace(frames));
     if (findingUrl != null && !findingUrl.trim().isEmpty()) {
       enqueueRemote(json);
       return;
@@ -260,34 +284,63 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
         || className.startsWith("org.eclipse.jetty.")
         || className.startsWith("org.h2.")
         || className.startsWith("com.github.cc11001100.weavergirl.plugins.")
-        || className.startsWith("com.github.cc11001100.weavergirl.core.");
+        || className.startsWith("com.github.cc11001100.weavergirl.core.")
+        // Frame 0 of a bounded capture is the base's own capture entry point
+        // (ThreadStacks.capture), which none of the prefixes above name. Without this the export
+        // named ThreadStacks.capture as the caller, measured on the demo once the capture became
+        // bounded — the base's exact-name machinery list is what identifies that frame.
+        || ThreadStacks.isInfrastructure(className);
   }
 
-  /** The first non-engine, non-library frame: the application code that reached the sink. */
-  private static StackTraceElement callerFrame() {
-    StackTraceElement[] frames = new Throwable().getStackTrace();
+  /**
+   * The frames one emit reads: a bounded capture, not a whole-stack {@code Throwable}.
+   *
+   * <p>The caller and the short stack the console renders come from this one array, so one emit
+   * pays one walk. The budget is the base's default search budget, the same window its own caller
+   * search reads — the caller is always a few frames from the top, so the bound never hides the
+   * answer, and a deep framework stack no longer makes the export cost grow with depth.
+   *
+   * <p>Package-private so a test asserts this shape directly: one bounded capture per emit instead
+   * of the two full traces (caller + rendered stack) the export used to pay.
+   */
+  static StackTraceElement[] findingFrames() {
+    return ThreadStacks.capture(FINDING_CAPTURE_BUDGET);
+  }
+
+  /** The frames an emit reads; see {@link #findingFrames()}. */
+  static final int FINDING_CAPTURE_BUDGET = ThreadStacks.defaultSearchBudget();
+
+  /**
+   * The first non-engine, non-library frame: the application code that reached the sink.
+   *
+   * <p>A frame is preferred when it carries a source line. A sink woven into a method's own body
+   * fires at that method's entry, where the class file has no line number, so the first
+   * application frame of such an emit is the sink method with {@code -1} (measured:
+   * {@code ResponseWriterBean.write(-1)} for a sensor sink, {@code OrderDao.findById(-1)} for an
+   * IDOR emit). Naming that frame points a developer at nothing and hides the real caller one
+   * frame below, so a {@code -1} frame is only taken when the whole stack is like that.
+   */
+  /**
+   * The same choice over frames the caller already captured, so one emit pays one walk.
+   *
+   * @param frames the frames from {@link #findingFrames}
+   * @return the frame to name, or null when none is application code
+   */
+  static StackTraceElement callerFrame(StackTraceElement[] frames) {
+    StackTraceElement firstApplication = null;
     for (StackTraceElement frame : frames) {
       String className = frame.getClassName();
-      if (className.startsWith("com.github.cc11001100.weavergirl.api.taint.")
-          || className.startsWith("com.github.java.sec.openiast.")) {
+      if (isEngineOrLibrary(className)) {
         continue;
       }
-      if (className.startsWith("java.")
-          || className.startsWith("javax.")
-          || className.startsWith("jdk.")
-          || className.startsWith("sun.")
-          || className.startsWith("com.sun.")
-          || className.startsWith("net.bytebuddy.")
-          || className.startsWith("org.eclipse.jetty.")
-          || className.startsWith("org.h2.")
-          // The base's own plugins sit between the application and the sink.
-          || className.startsWith("com.github.cc11001100.weavergirl.plugins.")
-          || className.startsWith("com.github.cc11001100.weavergirl.core.")) {
-        continue;
+      if (firstApplication == null) {
+        firstApplication = frame;
       }
-      return frame;
+      if (frame.getLineNumber() >= 0) {
+        return frame;
+      }
     }
-    return null;
+    return firstApplication;
   }
 
   /**
@@ -315,8 +368,7 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
    * library frames the same way the single caller frame is filtered. Bounded to a few frames:
    * a full stack of a deep framework call is noise the console cannot use.
    */
-  private static String stackTrace() {
-    StackTraceElement[] frames = new Throwable().getStackTrace();
+  private static String stackTrace(StackTraceElement[] frames) {
     StringBuilder out = new StringBuilder();
     int kept = 0;
     for (StackTraceElement frame : frames) {
@@ -433,8 +485,13 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
    */
   private static long scopeIdOfTheCurrentThread() {
     try {
+      // The context loader, not the bootstrap one: the agent appends the api to the bootstrap
+      // search path, but in-process tests resolve it from the test class path, and
+      // Class.forName(..., false, null) cannot see that loader. It would report "no accessor" for
+      // an api that has one, and every request would then collapse into the trace-less key.
       Class<?> taint =
-          Class.forName("com.github.cc11001100.weavergirl.api.taint.Taint", false, null);
+          Class.forName("com.github.cc11001100.weavergirl.api.taint.Taint", false,
+              CollectorPlugin.class.getClassLoader());
       java.lang.reflect.Method method = taint.getMethod("currentScopeId");
       return ((Number) method.invoke(null)).longValue();
     } catch (Throwable absent) {
@@ -451,6 +508,160 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
       return;
     }
     remote.add(json);
+  }
+
+  /** The {@code "agent":{...}} self-description the console records and shows in its UI. */
+  private String agentJson(PluginContext context) {
+    StringBuilder out = new StringBuilder(160);
+    out.append('{');
+    appendJsonField(out, "hostName", context.getConfig("hostName", defaultHostName()))
+        .append(',');
+    appendJsonField(out, "appName", context.getConfig("appName", defaultAppName()))
+        .append(',');
+    appendJsonField(out, "appVersion", context.getConfig("appVersion", ""))
+        .append(',');
+    appendJsonField(out, "productVersion", context.getConfig("productVersion", productVersion()))
+        .append(',');
+    appendJsonField(out, "projectKey", context.getConfig("projectKey", ""))
+        .append(',');
+    appendJsonField(out, "serviceName", context.getConfig("serviceName", ""));
+    out.append('}');
+    return out.toString();
+  }
+
+  /** The finding's own JSON escaper is not reusable here; this one is the same rules, simpler. */
+  private static StringBuilder appendJsonField(StringBuilder out, String key, String value) {
+    out.append('"').append(key).append("\":");
+    if (value == null || value.isEmpty()) {
+      out.append("null");
+      return out;
+    }
+    out.append('"');
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      switch (c) {
+        case '"':
+          out.append("\\\"");
+          break;
+        case '\\':
+          out.append("\\\\");
+          break;
+        case '\n':
+          out.append("\\n");
+          break;
+        case '\r':
+          out.append("\\r");
+          break;
+        case '\t':
+          out.append("\\t");
+          break;
+        default:
+          if (c < 0x20) {
+            out.append(String.format("\\u%04x", (int) c));
+          } else {
+            out.append(c);
+          }
+      }
+    }
+    out.append('"');
+    return out;
+  }
+
+  /** The host the JVM runs on; the console shows one agent row per deployment. */
+  private static String defaultHostName() {
+    try {
+      return java.net.InetAddress.getLocalHost().getHostName();
+    } catch (Throwable unavailable) {
+      return System.getProperty("hostname", System.getProperty("user.name", "unknown-host"));
+    }
+  }
+
+  /**
+   * The application's own name, from the launch line. A standalone jar has no unambiguous
+   * "application" otherwise; the console lets the operator rename the row afterwards.
+   */
+  private static String defaultAppName() {
+    try {
+      String command = System.getProperty("sun.java.command", "");
+      if (!command.isEmpty()) {
+        String first = command.split("\\s+")[0];
+        String name = new java.io.File(first).getName();
+        if (name.endsWith(".jar")) {
+          name = name.substring(0, name.length() - ".jar".length());
+        }
+        if (!name.isEmpty()) {
+          return name;
+        }
+      }
+    } catch (Throwable ignored) {
+      // Best-effort identity, never a reason to skip reporting.
+    }
+    return "java-application";
+  }
+
+  /**
+   * The product version, read from this jar's own build metadata. The base logs which plugin
+   * versions run and an older collector against a newer console is exactly what an operator
+   * needs to know, so the agent tells the console what it is running.
+   */
+  static String productVersion() {
+    try {
+      java.io.InputStream in =
+          CollectorPlugin.class.getResourceAsStream(
+              "/META-INF/maven/com.github.java.sec/open-iast-collector/pom.properties");
+      if (in != null) {
+        try {
+          java.util.Properties props = new java.util.Properties();
+          props.load(in);
+          String version = props.getProperty("version");
+          if (version != null && !version.trim().isEmpty()) {
+            return version.trim();
+          }
+        } finally {
+          in.close();
+        }
+      }
+    } catch (Throwable ignored) {
+      // Absent build metadata means "unknown", which the console renders as a dash.
+    }
+    return "unknown";
+  }
+
+  /**
+   * Where the spool lives when the console is unreachable. Under the JVM's working directory by
+   * default — the same place the JSONL fallback writes — overridable with {@code spoolFile}.
+   */
+  private static String defaultSpoolFile() {
+    return new java.io.File("open-iast-spool.jsonl").getAbsolutePath();
+  }
+
+  /**
+   * The heartbeat: a quiet agent (no findings for a while) still proves it runs, so the console
+   * can keep it ONLINE without waiting for the next finding. One GET, best-effort, off the
+   * request thread; a failure is silent because the next tick retries.
+   */
+  void pingRemote() {
+    if (pingUrl == null) {
+      return;
+    }
+    java.net.HttpURLConnection connection = null;
+    try {
+      connection = (java.net.HttpURLConnection) new java.net.URL(pingUrl).openConnection();
+      connection.setRequestMethod("GET");
+      connection.setConnectTimeout(3000);
+      connection.setReadTimeout(5000);
+      connection.setRequestProperty("Authorization", "Bearer " + findingToken);
+      int code = connection.getResponseCode();
+      if (code / 100 != 2) {
+        System.err.println("[open-iast-collector] heartbeat answered HTTP " + code);
+      }
+    } catch (Throwable e) {
+      // A heartbeat is a nicety: the findings channel is what matters, and it retries too.
+    } finally {
+      if (connection != null) {
+        connection.disconnect();
+      }
+    }
   }
 
   /**
@@ -488,8 +699,19 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
   @Override
   public void destroy() {
     if (findingUrl != null && !findingUrl.trim().isEmpty()) {
+      // A bounded shutdown drain: the console may be mid-outage, and an application redeploy
+      // must not wait on it. Whatever the drain cannot deliver is spilled to disk for the next
+      // start instead of dying with the process.
       flusher.shutdownNow();
+      try {
+        flusher.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+      }
       flushRemote();
+      if (remote != null) {
+        remote.spill();
+      }
       try {
         TaintBridge.removeObserver(this);
       } catch (Throwable ignored) {

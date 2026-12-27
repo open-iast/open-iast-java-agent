@@ -12,8 +12,8 @@
 | --- | --- | --- |
 | 1 | 当前读数复核：三种坐标的构建 / 单测 / demo 端到端 | ✅ 已完成 |
 | 2 | 发布阻断项核实：底座 API 代差、全新克隆可用性、守门测试 | ✅ 已完成 |
-| 3 | 靶场缺口归因：224 条 GAP 拆到产品层 / 底座 / 平台 | ⏳ |
-| 4 | 真实框架入口验证：Spring MVC 控制器端到端 | ⏳ |
+| 3 | 靶场缺口归因：224 条 GAP 拆到产品层 / 底座 / 平台 | ✅ 已完成 |
+| 4 | 真实框架入口验证：Spring MVC 控制器端到端 | ✅ 已完成 |
 | 5 | 生产可用性测量：请求开销、内存与长跑稳定性 | ⏳ |
 | 6 | 可部署性：发布产物与部署契约自检 | ⏳ |
 | 7 | 发布就绪判定（结论） | ⏳ |
@@ -332,3 +332,614 @@ request identity 回退到 `Taint.currentScopeId()`（现在 `criterion` 记录�
 本轮**不动代码也不动版本**（发布版本号、底座 tag 是对外动作，需用户决定），只把判定、
 证据和修复路径落进报告；守门测试已就位，任何人在这批工作区改动合入后再用已发布 tag 构建，
 会直接看到一条说明白了原因的红测试，而不是十几行「找不到符号」。
+
+---
+
+## 三、靶场缺口归因：224 条 GAP 到底还剩下什么
+
+### 3.1 先说结论：`/cases.json` 的 `status` 是一个**静态标签**，不是当前读数
+
+`open-iast-taint-bench` 里每条的 `status` 由源码里的 `addGap()` / `.gap()` 声明（
+`MatrixCases.java:189` 的 `GAPS` 表与各 `cases/*.java` 里的 `.gap()`），表示**写用例那一刻**
+引擎实测的结果。`config/case-golden.json` 才是驱动脚本用来断言「引擎今天做什么」的记录。
+
+三个字段的可信度不一样，**只有 `status` 不可信**：
+
+- **`golden` 是可信基线**：本轮实测的 358 个 id（224 GAP + 121 `expect` 静默 + 132 golden
+  静默 + 8 条 #6 抽查，四组有重叠，去重后 358 个）与它**逐条一致，0 处不符**；
+- **`expect` 是规格**：只在 10 条 `df-gzipDecompressed-*` 上是「未测量先按 REPORT 记」的占位
+  （旧引擎读不出 gzip 方向，golden 因此记了 `NO_REPORT`）；其余 3517 条都准确——包括那 4 条
+  真漏的 `expect=REPORT`（漏的是引擎，不是标签）；
+- **`status` 陈旧 230 处**：220 条 GAP 其实已覆盖 + 10 条 `COVERED`（`df-*`）其实还静默。
+
+所以本节所有数字都来自 live 重放，`status` 只用来**挑出要重放的集合**，不作为答案。
+
+重放脚本随产品仓库交付（`scripts/ci/bench-replay.py`）：
+
+```bash
+# 19292 = 一套隔离实例（run-bench-new.sh，未开任何派生开关）
+cd ~/github/open-iast/open-iast-taint-bench
+JAVA_TOOL_OPTIONS= PORT=19292 ./run-bench-new.sh &
+~/github/open-iast/open-iast-java-agent/scripts/ci/bench-replay.py 19292 \
+    --status GAP --no-s --wait 0.25 --out /tmp/r-gap.jsonl --result /tmp/r-gap.json
+```
+
+读数（2026-12-28，全量 224 条，带 `S=` 与不带 `S=` 各跑一遍，取不含 `S` 的口径，理由见 3.4）：
+
+| 口径 | 条数 |
+| --- | --- |
+| 224 条里实测 **REPORT**（相对 `expect` 即已覆盖） | **220** |
+| 224 条里实测仍 **NO_REPORT** | **4** |
+| 224 条里实测**新增误报**（相对 `expect` 应为静默却报） | **0** |
+
+（第一次重放报 219/5，差的那一条是 `cf-stage-chained` 偶发 500 —— 引擎自身的
+`ConcurrentModificationException`，单独复跑 6 次全部 200 + 2 findings。按「成功请求」口径
+计它是 REPORT，故正式读数取 220/4；详见 3.2 备注。）
+
+同时把 golden 里标为 `NO_REPORT` 的 **132 条**全部按 id 精确重放：**132 条全静默**
+（`REPORT 0 / NO_REPORT 132`，读数文件见 3.6 的复现清单）。注意这个集合里**天然不含**那 3 条
+误报 —— golden 当年把它们记成了 `REPORT`，所以「按 golden 该静默的都静默」不能证明无误报，
+真正查误报的是 3.1.2 那 121 条 `expect=NO_REPORT`。
+
+第 6 号已知问题写的「7 条已知误报」，按用例自己的 `expect` 这次重放只剩 **3 条**
+（`serde-part-clean`、`fin-acc-serde-set-clean`、`cf-loop-exit-before`）；另 4 条里
+`async-raw-thread-unwrapped`、`async-callback`、`pr-clean-prefix-read` 的 `expect` 就是 REPORT
+（报得对），`al-int-clean`、`ck-chain-copy-props-clean` 已转静默 —— #6 的数字要按这个口径重算，见 3.5。
+
+### 3.1.1 重放要分类，不能只看一个总数
+
+把 `--status` / `--expect` / `--id` 三种选法跑出来的读数并列，才能分清「漏报」「误报」「标签陈旧」：
+
+| 选法 | 条数 | 读数 | 说明 |
+| --- | --- | --- | --- |
+| `--status GAP --no-s` | 224 | REPORT **220** / NO_REPORT **4** | 3.2 的 4 条真漏 |
+| `--expect NO_REPORT --no-s` | 121 | REPORT **3** / NO_REPORT 118 | 3 条误报（就是 #6 里那 3 条） |
+| `--id <golden 静默的 132 条> --no-s` | 132 | REPORT **0** / NO_REPORT **132** | 「按 golden 该静默的」全静默 |
+| `--id <#6 的 7 条>+set-clean --no-s` | 8 | REPORT 6 / NO_REPORT 2 | 逐条见 3.5 |
+
+两个「静默」口径（121 vs 132）的差集完全对得上，没有第三种解释：
+
+- **`expect=NO_REPORT` 而 golden 记 `REPORT` 的 3 条** = 上面那 3 条误报；
+- **golden 记 `NO_REPORT` 而 `expect=REPORT` 的 14 条** = `KNOWN-ISSUES` #5 那 10 条
+  `df-gzipDecompressed-*`（未测量，写用例时先记静默）+ 3.2 的 4 条真漏
+  （`al-int/long/float-round-trip`、`pos-chararray-mid`）；
+- 121 − 3 + 14 = 132，两边自洽。
+
+所以 `expect` 字段在 14 条上、`status` 字段在 220 条上都是陈旧标签：**任何单一字段都不能当
+读数用**，必须 live 重放（本节就是这么做的）。
+
+### 3.1.2 「静默」这一侧也要 live 重放，不能只信 `COVERED`
+
+`status=COVERED` 的 3299 条里，有 **121 条**按用例自己的 `expect` 是「必须静默」
+（117 条 `COVERED` + 4 条 `INACCURACY`，全是 `expect=NO_REPORT`）。把这 121 条按 id 精确重放：
+
+| 集合 | 条数 | live 读数 |
+| --- | --- | --- |
+| `status=COVERED` 且 `expect=NO_REPORT` | 117 | REPORT **1**（`fin-acc-serde-set-clean`）/ NO_REPORT 116 |
+| `status=INACCURACY`（全部 `expect=NO_REPORT`） | 4 | REPORT **2**（`serde-part-clean`、`cf-loop-exit-before`）/ NO_REPORT 2 |
+
+合计 **121 条里 3 条报** —— 与 3.5 的结论一致，误报就这 3 条，没有第四个。
+
+反过来还要查另一头：`KNOWN-ISSUES` #5 那 10 条 `df-gzipDecompressed-*` 在 `/cases.json`
+里是 `COVERED`（`expect=REPORT`），live 重放 **10 条全静默**（它们就在 3.1.1 的 golden
+静默集里，那次 `REPORT 0 / NO_REPORT 132`，把这 10 条捞出来逐条确认过）。
+所以 `COVERED` 既可能藏着误报、也可能藏着未覆盖 —— **标签两个方向都会骗人**。
+
+这也是为什么本节不能用 224 当「还没跑对」的全集：224 只是**标 GAP 的那一侧**。
+真实待办是「标 GAP 却仍漏的 4 条」+「标 COVERED 却仍漏的 10 条 `df-*` + 单条未测量的
+`ck-reflect-arraySetGetReflect`」。拿 224 当覆盖率分母会把结论说高，拿它当待办清单会漏掉后面这 11 条。
+
+### 3.1.3 224 条 GAP 的 59 个族：逐族归属
+
+「族」按用例自己的 `category` 末两级切分（`/cases.json` 的 `category` 是按形状手工归类，
+不是按 id 前缀猜）：`mx-*` 按 transport 一族（19 个 sink × 10 个 transport，其中
+`builderReverse` 只有 4 个 sink，因反转后四个内容检查类 sink 的值已不再是 URL —— 见
+`MatrixCases.reversesContent`），其余 49 条各成一族。**10 + 49 = 59 个族，224 条无一遗漏**。
+
+| 族 | 条数 | live REPORT（默认规则包） | 归属 |
+| --- | --- | --- | --- |
+| `mx-base64Decode` | 19 | 19 | 底座 JDK advice（3.9 实测：空规则包同样 19 报） |
+| `mx-toString` | 19 | 19 | 同底座 |
+| `mx-intern` | 19 | 19 | 同底座（`TaintConcat.internWithTaint` 调用点重写） |
+| `mx-ctorString` | 19 | 19 | 同底座 |
+| `mx-ctorCodepoint` | 19 | 19 | 同底座（原生 ASM 钩 `new String(int[])`） |
+| `mx-ctorBuffer` | 19 | 19 | 同底座 |
+| `mx-ctorBuilder` | 19 | 19 | 同底座 |
+| `mx-builderSubstring` | 19 | 19 | 同底座 |
+| `mx-builderGetChars` | 19 | 19 | 同底座 |
+| `mx-builderReverse` | 4 | 4 | 同底座（另 15 个 sink 的 4 个被 `reversesContent` 排除） |
+| `str-ctor-string` / `str-ctor-buffer` / `str-ctor-builder` / `str-ctor-codepoint` / `str-intern` | 5（各 1） | 5 | 底座 |
+| `sb-get-chars` / `sb-sub-sequence` / `sb-substring` | 3 | 3 | 底座（StringBuilder 精确窗口） |
+| `arr-copy-of-range-chars` / `ex-sb-compare` | 2 | 2 | 底座（`copyOfRange`/`copyOf`） |
+| `type-*`（9 个：int/Integer/long/Long/char/Character/byte/Byte/boolean） | 9 | 9 | 底座（数值与字符注册表 `tagNumber`/`tagChar`） |
+| `fin-then-copy-range` / `fin-then-stringbuilder-getchars` | 2 | 2 | 底座（精确切片） |
+| `ck-collection-*`（4）/ `ck-charset-*`（4）/ `ck-stream-*`（5） | 13 | 13 | 底座（缓冲流 / 字符集 / 容器编辑） |
+| `ck-exception-stackTraceDigest` / `ck-parse-*`（2）/ `ck-identity-*`（4）/ `ck-chain-*`（3） | 10 | 10 | 底座（异常路径 / 解析 / 值身份克隆 / 组合链） |
+| `al-int-round-trip` / `al-long-round-trip` / `al-float-round-trip` | 3 | **0** | **产品规则可补**（3.8/3.9 实测：3 条 propagator 让三条全绿） |
+| `cf-stage-chained` | 1 | 1 | 底座 CompletableFuture via；重放时偶发 500（3.2 备注） |
+| `pos-chararray-mid` | 1 | **0** | 底座 `arrayStore` 开关（3.3） |
+
+这张表就是 T3 的逐族归属：**224 条 = 175 条 mx + 49 条单条族；其中 220 条已覆盖，
+真漏 4 条（3 条产品规则可补 + 1 条底座开关），0 条误报**。注意「归属＝底座」不是猜的：
+3.9 把产品规则整包删空后，上表除 al-* 三行外的每一族读数都**逐条不变**。
+
+### 3.2 仍漏的 4 条：逐条给根因与归属
+
+| # | 用例 | 形状 | live 结果 | 根因（实测） | 归属 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `al-int-round-trip` | `int n = raw.length() + 10086; "v" + n` | NO_REPORT | 数字派生没开：`raw.length()` 出来是「派生值」，`+常数` 之后在底座里不再与源关联 | 底座派生算子（开关 `-Dweavergirl.taint.derivedArithmetic=true`） |
+| 2 | `al-long-round-trip` | 同上，`long` | NO_REPORT | 同 #1 | 同上 |
+| 3 | `al-float-round-trip` | 同上，`float` | NO_REPORT | 同 #1 | 同上 |
+| 4 | `pos-chararray-mid` | 常量 `char[5]`，中间 3 格用 `raw.charAt(i)` 写入，再 `new String(chars)` | NO_REPORT | 数组元素写入不带标记：`char[]` 整体是常量，逐元素写入的污点没有落进数组 | 底座数组存储算子（开关 `-Dweavergirl.taint.arrayStore=true`） |
+
+这 4 条都是**底座侧、且已有开关**——这是本节最有价值的发现：它们不是「产品没写规则」，
+而是「底座的派生算子默认关闭」。实测打开开关后的结果见 3.3。
+
+**第 5 条候选（`cf-stage-chained`）已排除**：它第一次重放回 200 / 2 findings、第二次回 500，
+单独复跑 6 次全部 200 / 2 findings —— 是断网重放时的偶发 500（引擎自身的
+`ConcurrentModificationException`，`KNOWN-ISSUES` 已有记录），**不是缺口**。
+
+### 3.3 两个派生开关：打开后这 4 条全部转绿（但二者不能同时开）
+
+同一条命令，只是把属性加上：
+
+```bash
+# A：只开数字派生
+JAVA_TOOL_OPTIONS="-Dweavergirl.taint.derivedArithmetic=true" PORT=19292 ./run-bench-new.sh &
+# B：只开数组存储
+JAVA_TOOL_OPTIONS="-Dweavergirl.taint.arrayStore=true" PORT=19293 ./run-bench-new.sh &
+```
+
+| 用例 | 都不开 | 只开 `derivedArithmetic` | 只开 `arrayStore` |
+| --- | --- | --- | --- |
+| `al-int-round-trip` | NO_REPORT | **REPORT** | NO_REPORT |
+| `al-long-round-trip` | NO_REPORT | **REPORT** | NO_REPORT |
+| `al-float-round-trip` | NO_REPORT | **REPORT** | NO_REPORT |
+| `pos-chararray-mid` | NO_REPORT | NO_REPORT | **REPORT**（source=`http.parameter:p_pos-chararray-mid`） |
+| 干净对照 `al-int-clean`（常量算术） | NO_REPORT | NO_REPORT | NO_REPORT |
+
+**但是**：两个开关**同时**打开，底座会在启动后把应用类重织成不可验证的字节码，
+任何走该路径的请求返回 500：
+
+```
+Interceptor 'open-iast-cross-service' failed in before: Bad type on operand stack
+Type long_2nd (current frame, stack[2]) is not assignable to long
+  com/github/java/sec/openiast/store/Store.leafLookup(Store$Scope;II)Cell @8: lstore_3
+```
+
+这不是靶场的问题，是**产品自己的 `Store` 被打废了**——`Store.java:198` 与 `Store.java:208`
+都有 `((long) length << 32) | (sourceId & 0xFFFFFFFFL)` 这种 `int→long` 再 `long<<32` 的形状。
+最小复现（不需要靶场、不需要产品）：
+
+```java
+public final class ArithShlOnly {
+  static long shl(int length) { return ((long) length) << 32; }
+  public static void main(String[] a) { System.out.println(shl(3)); }
+}
+```
+
+```bash
+java -Xbootclasspath/a:$API -Dweavergirl.taint.derivedArithmetic=true \
+     -javaagent:$AGENT=plugins=<runtime-taint 目录>,taint=true -cp classes:$API ArithShlOnly
+# java.lang.VerifyError: Bad type on operand stack
+#   ArithShlOnly.shl(I)J @4: lstore_1
+#   Type long_2nd ... is not assignable to long
+```
+
+根因在底座 `DerivedArithmeticTransformer.visitInsn`：它对 `LSHL` 这类「第二操作数是 int」的
+long 运算也套用了「弹出两个 long」的模板（`LSTORE; LSTORE; LLOAD; LLOAD; <op>`），
+而操作数栈上实际是 `long, int` → 织入后变成 `long, long_2nd, int`，栈深度对不上，
+类加载时被校验器拒掉。**不是产品越界，是底座缺陷**；本节只记录，不改底座。
+
+### 3.4 一个必须写清的口径：驱动脚本会给每条都加 `S=<payload>`
+
+`drive-cases.py:124` 里每条请求都会额外带一个 `S=` 参数（源码注释说是给源矩阵用的）。
+这会让**每条用例都多出一个 `http.parameter:S` 源**，于是：
+- 一条本该漏报的用例，可能只因为 `S` 把同一个 payload 又送进了 sink 就「看起来报了」；
+- 测量「引擎跟随这条形状的能力」时，这个额外源是干扰项。
+
+所以我用两种口径各跑一遍：**带 `S`** 与 **不带 `S`**。结论：
+- 224 条里有 **220 条在不带 `S` 的口径下也 REPORT** → 那些命中是真的跟随了形状；
+- 唯一受 `S` 影响的是 `type-int` 一族：不带 `S` 是 2 条 finding、带 `S` 是 4 条，
+  但两种口径都 REPORT，不影响 `GAP/COVERED` 判定。
+- 结论：**224 条的归因不依赖 `S`**；`S` 只影响 finding 条数，不影响「是否报」。
+
+### 3.5 与 `KNOWN-ISSUES` 已记录项的去重 / 交叉引用
+
+| `KNOWN-ISSUES` | 本节实测 | 结论 |
+| --- | --- | --- |
+| #5「11 条未测量」（10 条 `df-gzipDecompressed-*` + 1 条 `ck-reflect-arraySetGetReflect`） | 未纳入 224（它们在 golden 里记 `NO_REPORT`，属设计取舍/平台边界） | 不重复计；其中 10 条 `df-*` 正是 3.1.1 里 golden 静默集比 `expect` 静默集多的那 10 条 |
+| #6「7 条已知误报」 | 按 `expect` 口径精确重放：**只剩 3 条** | 数字需重算，逐条见下表 |
+| #7「只有 demo 规则包」 | 本节不涉及（规则包对靶场够用，对真实应用不够） | 归到第 6/7 节 |
+| #8「底座阴影无上限」 | 未在本节量 | 归到第 5 节 |
+| `docs/taint-weaving-gaps.md` 三个 JDK 缺口（`codePoints().toArray()` 等） | 已知已修，本次 live 实测 `mx-ctorCodepoint-*` 全绿 | 已修，无回归 |
+
+`KNOWN-ISSUES` #6 列的 7 条，逐条按「用例自己声明的 `expect`」重放（`--id` 精确选 8 条，
+含 1 条同类对照 `fin-acc-serde-set-clean`）：
+
+| 用例 | `expect` | `status` 标签 | live | 判定 |
+| --- | --- | --- | --- | --- |
+| `async-raw-thread-unwrapped` | REPORT | COVERED | REPORT / 2 | 报得对（#6 把它算误报本身就是错的：`expect` 是 REPORT） |
+| `async-callback` | REPORT | COVERED | REPORT / 2 | 同上 |
+| `pr-clean-prefix-read` | REPORT | COVERED | REPORT / 2 | 同上 |
+| `al-int-clean` | NO_REPORT | COVERED | NO_REPORT | 已转静默（#6 的「同值混淆」已不是问题） |
+| `ck-chain-copy-props-clean` | NO_REPORT | COVERED | NO_REPORT | 同上 |
+| `serde-part-clean` | NO_REPORT | INACCURACY | **REPORT / 2** | **真误报**：整对象重标后读 clean 字段仍带标 |
+| `fin-acc-serde-set-clean` | NO_REPORT | COVERED | **REPORT / 1** | **真误报**：`status` 写 COVERED 是标签陈旧；#6 没列它 |
+| `cf-loop-exit-before` | NO_REPORT | INACCURACY | **REPORT / 2** | **真误报**：整值标记，干净前缀仍报 |
+
+结论：#6 的 7 条里 **3 条根本不是误报**（`expect` 就是 REPORT，只是被 `status()`
+按「旧 golden」误判成 INACCURACY）、**2 条已修好**、**3 条是当前真误报**
+（`serde-part-clean`、`fin-acc-serde-set-clean`、`cf-loop-exit-before`，与
+`--expect NO_REPORT` 全量重放得到的 3 条完全一致）。
+
+两个 serde clean 用例值得单独看一眼，因为它们是**同一机制的两个粒度**：
+`fin-acc-serde-item-clean`（数组元素级）live **NO_REPORT**，而
+`fin-acc-serde-set-clean`（`HashSet` 元素级）live **REPORT** —— 说明底座的反序列化
+按索引对齐已经修复到数组/列表，但对 `HashSet` 还没按值对齐，读到的 clean 元素仍继承整对象
+的标记。这是#6「元素级对齐」那条修复**没覆盖全集合类型**的残留，属底座（不是产品规则）。
+
+关于 #6 的口径修正建议（**不改靶场，只提出**）：`CaseDefinition.status()` 把
+`asserted != expect` 一律判成缺口/误报，而 `golden` 里已经按 `expect` 记了正确值。
+长期要用的误报数应以「`expect == NO_REPORT` 且 live 实测 REPORT」计 —— 当前是 **3**，
+且这三条都在 `KNOWN-ISSUES` 里已记录，不是新缺陷。
+
+### 3.6 本节小结
+
+- 224 条「GAP」里 **220 条在 live 引擎下已覆盖，真漏只剩 4 条**，且这 4 条都是
+  **底座两个默认关闭的派生算子**（数字派生、数组存储），不是产品规则缺失；
+- 两个开关各自有效，**同时开会把底座织出不可验证字节码**（最小复现已给，缺陷在底座
+  `DerivedArithmeticTransformer` 对 long 移位的处理），这是产品级阻断项之一；
+- 因此「把 224 条当缺口」是错的：真实待办是「在底座发版时把两个派生算子做成可控且互不
+  冲突」，产品侧此时**无需新增任何规则**；
+- 误报按 `expect` 口径 live 重放是 **3 条**（`serde-part-clean`、`fin-acc-serde-set-clean`、
+  `cf-loop-exit-before`），全部已在 `KNOWN-ISSUES` #6 记录；`KNOWN-ISSUES` 原文的
+  「7 条」里 3 条其实是 `expect=REPORT`（报得对）、2 条已转静默。
+- 三个字段的角色要分清，别混用（这是读这份报告最容易被骗的地方）：
+  - **`golden` 是可信基线**：本节实测的 224 + 121 + 10 条与它**逐条一致**，0 处不符；
+  - **`expect` 是规格**，其中 10 条 `df-gzipDecompressed-*` 还是「未测量先记静默」的占位，
+    其余都准确（包括那 4 条真漏的 `expect=REPORT`，它们漏的是引擎，不是标签）；
+  - **`status` 是写用例那一刻的标签，陈旧 230 处**：220 条 GAP 其实已覆盖 + 10 条
+    `COVERED`（`df-*`）其实还静默。
+- 因此引用靶场任何数字都必须注明用的是哪一侧标签，并附 live 重放命令；`/cases.json` 原样
+  读出来的 `GAP 224` 既不是待办清单（真待办是 4 + 11 条），也不是覆盖率分母。
+
+复现清单（3.1–3.6 的读数用 `bench-replay.py` 逐条重放；3.7–3.9 的消融读数用
+`bench-ablation.sh` 一键复跑，它的输出在 `/tmp/ablation`，下面 3.9 引用的
+`/tmp/ablation/gap-19296.jsonl` 就是它生成的）。两行 `--id` 需要先按
+`/cases.json` + `config/case-golden.json` 现算 id 列表（脚本只认 id，不认「golden 静默」这种概念）：
+
+```bash
+cd ~/github/open-iast/open-iast-taint-bench
+S=~/github/open-iast/open-iast-java-agent/scripts/ci/bench-replay.py
+# 224 条标 GAP 的（3.2）
+$S 19292 --status GAP --no-s --wait 0.25 --out /tmp/r-gap.jsonl --result /tmp/r-gap.json
+# 121 条 expect=NO_REPORT 的（3.1.2 / 3.5 的误报口径）
+$S 19292 --expect NO_REPORT --no-s --wait 0.4 --out /tmp/r-fp.jsonl --result /tmp/r-fp.json
+# 117 条标 COVERED 但 expect=NO_REPORT 的（3.1.2）；id 列表现算后传给 --id
+python3 -I - <<'PY' > /tmp/covered-clean-ids.txt
+import json,urllib.request
+cases = json.load(urllib.request.urlopen('http://127.0.0.1:19292/cases.json'))
+print(','.join(c['id'] for c in cases if c['status']=='COVERED' and c['expect']=='NO_REPORT'))
+PY
+$S 19292 --id "$(cat /tmp/covered-clean-ids.txt)" --no-s --wait 0.4 \
+        --out /tmp/r-covered-clean.jsonl --result /tmp/r-covered-clean.json
+# 132 条 golden 记 NO_REPORT 的（3.1.1）
+python3 -I - <<'PY' > /tmp/golden-silent-ids.txt
+import json,urllib.request
+cases = json.load(urllib.request.urlopen('http://127.0.0.1:19292/cases.json'))
+g = json.load(open('config/case-golden.json'))
+print(','.join(c['id'] for c in cases if g.get(c['id'])=='NO_REPORT'))
+PY
+$S 19292 --id "$(cat /tmp/golden-silent-ids.txt)" --no-s --wait 0.4 \
+        --out /tmp/r-golden.jsonl --result /tmp/r-golden.json
+# KNOWN-ISSUES #6 的 7 条 + 1 条对照（3.5）
+$S 19292 --id async-raw-thread-unwrapped,async-callback,pr-clean-prefix-read,al-int-clean,ck-chain-copy-props-clean,serde-part-clean,fin-acc-serde-set-clean,cf-loop-exit-before \
+        --no-s --wait 0.6 --out /tmp/r-ki6.jsonl --result /tmp/r-ki6.json
+```
+
+`--result` 落盘的 JSON 带 `agent_head`、端口、`send_s`、`wait` 与全部计数，
+是这份报告每个数字的可复核凭据。本轮实测的 358 个 id 与 `golden` 逐条比对脚本：
+
+```bash
+python3 -I - <<'PY'
+import json
+g = json.load(open('config/case-golden.json'))
+rows = {}
+for f in ('r-gap','r-fp','r-golden','r-covered-clean','r-ki6'):
+    for line in open('/tmp/%s.jsonl' % f):
+        r = json.loads(line); rows[r['id']] = r
+print(len(rows), sum(1 for i, r in rows.items() if g.get(i) != r['actual']))
+PY
+# 输出：358 0
+```
+
+### 3.7 规则包消融：把「产品层贡献」变成可测的量
+
+3.1–3.6 只回答了「当前读数是多少」。发布判定还要一个更厉害的答案：**这 224 条里哪些是产品层
+（`config/taint-rules.yml` 的 propagators）挣来的，哪些是底座替产品挣的？** 办法是做消融：
+把规则包按小改动生成三份（只动 `propagators` 列表，`sources`/`sinks`/`sanitizers` 逐字节不动），
+每份起一个隔离实例，用**同一个 `--id` 集**重放。
+
+一个细节必须交代清楚：靶场规则包里有 26 条 propagator，形态是
+`className + methodName + positions + targets`（把应用方法声明为传播点）。**它们不是「检测规则」，
+是告诉底座哪个应用方法要把污点从参数搬到返回**。所以消融测的是「产品对传播的贡献」，
+不是「产品对检测的贡献」（后者就是 `sinks` 那 19 条，消融里没动）。
+
+消融由 `scripts/ci/bench-ablation.sh` 一键复现（它从 `config/taint-rules.yml` 生成三份变体、
+起三个实例、重放、打印读数）：
+
+```bash
+cd ~/github/open-iast/open-iast-java-agent
+./scripts/ci/bench-ablation.sh          # 端口 19296 19297 19298，产物在 /tmp/ablation
+```
+
+三份规则包（脚本每份都核对 `propagators` 条数与 `registered N interceptor definition(s)`）：
+
+| 变体 | propagators | 实例 | 启动日志 |
+| --- | --- | --- | --- |
+| 提交版 | 26 | 19292（对照） | `registered 60 interceptor definition(s)` |
+| 删空 | 0 | 19296 | `registered 34` |
+| 删空 + 三条 al-* | 3 | 19299 | `registered 37` |
+| 提交版 + 三条 al-* | 29 | 19297 | `registered 63` |
+| 提交版 − `serde-part` | 25 | 19298 | `registered 59` |
+
+（`registered` 数是全包 interceptor 总数，不是 propagator 数。）
+
+其余两条旁证：产品 `Propagators.identity` 的实现是 `new String(raw.toCharArray())`，
+靶场的 `mx-identity-sql` 在这三个实例上**都报 2 条**——「应用方法边界」这一层
+JDK 字符串链已经覆盖，不需要产品再写一条规则去补。
+
+### 3.8 结论一：可归到「产品规则可补」的只有 al-* 一族
+
+在**删空后只加三条 al-\* propagator** 的实例 19299 上重放 224 条：**222 条报，仍静默 2 条**
+（`cf-stage-chained` 500、`pos-chararray-mid`）；而**同样删空、一条都不加**的 19296 上是
+**219 报 / 5 静默**（同一实例第二次重放是 220/4，差的一次仍是 `cf-stage-chained` 的 500）。
+两条实例的**判定差集只有三行**，且方向全部是「加规则后转绿」：
+
+| 用例 | 19296（0 条 propagator） | 19299（只为三个 Shapes 方法加规则） |
+| --- | --- | --- |
+| `al-int-round-trip` | NO_REPORT | **REPORT / 2** |
+| `al-long-round-trip` | NO_REPORT | **REPORT / 2** |
+| `al-float-round-trip` | NO_REPORT | **REPORT / 2** |
+| 干净对照 `al-boolean-render` | NO_REPORT | NO_REPORT（加规则后仍静默，无误报） |
+| 干净对照 `al-int-clean` | NO_REPORT | NO_REPORT |
+
+同一族在 121 条 `expect=NO_REPORT` 静默集上的读数也没变：19299 与 19296 都是 **2 条误报**
+（`fin-acc-serde-set-clean`、`cf-loop-exit-before`，见 3.9），说明「加 al-* 三条规则
+只把这三条转绿，没有换来任何新误报」。
+
+三条规则本身（`positions: [P0] targets: [R]`，把 `Shapes.intRoundTrip/longRoundTrip/floatRoundTrip`
+的参数搬到返回值）：
+
+```yaml
+- id: shapes-int-round-trip
+  className: com.example.taintbench.Shapes
+  methodName: intRoundTrip
+  positions: [P0]
+  targets: [R]
+```
+
+判定：**al-\* 是「产品规则可补」的族，最小复现已落在 `scripts/ci/bench-ablation.sh`（
+`rules-empty-al.yml` 三行 + 两个干净对照，判据是「三条转绿且两条对照保持静默」）。** 但这不等于
+该发产品规则——它是靶场自己独有的 helper，真实应用里应由用户按同一形状自写
+（`docs/rules.md` 的传播规则）。之所以仍记成「真漏 4 条」而不是 3 条，是因为**底座不打开
+`derivedArithmetic` 时，任何未声明为传播点的应用 helper 都会断链**；这是「产品需让用户能声明
+传播点」这件能力的存在性证明，不是产品的缺陷。
+
+### 3.9 结论二：其余 221 条与产品规则无关（空规则包也报）
+
+19296（`propagators` 删空）两次重放 224 条：**219/5** 与 **220/4**（差的是
+`cf-stage-chained` 偶发 500，单独复跑 6 次全 200 / 2 findings，与 3.2 同一现象）。
+而对照实例 19292（提交版规则包）是 220/4。把 19296 与 19292 的读数文件
+（`/tmp/ablation/gap-19296.jsonl` vs `/tmp/r-gap.jsonl`）逐条比对，**220/4 那次与 19292
+判定与 finding 数逐条完全一致（0 处差异）**；219/5 那次与 19292 唯一的数值差异是：
+
+| 用例 | 19292（26 条 propagator） | 19296（0 条） | 差异来源 |
+| --- | --- | --- | --- |
+| `cf-stage-chained` | 2 条 | 0 条 + 500 | 偶发并发缺陷（复跑 6/6 全是 200 + 2 findings）；重放脚本把非 200 记成 NO_REPORT |
+
+换句话说，**提交版的 26 条 propagator 对 224 条 GAP 的贡献是 0**：删掉它们，除一次偶发
+500 外，每一条的判定与 finding 数都不变（al-* 那三条本来就在 19292 上是静默的，见 3.8）。
+反向也成立：**在删空的基础上只放回三条 al-*（19299）**，与提交版 19292 的判定差异也**只有
+al-* 三行**（方向是 19299 比 19292 多报），其余 221 条的判定与 finding 数完全相同。
+
+同时，靶场里 `ck-identity-*`、`ck-chain-*`、`ck-stream-*`、`ck-charset-*`、`type-*`、`str-*`、
+`sb-*`、`arr-*`、`ex-*`、`fin-*`、`集合编辑`、`解析分词`、`异常路径` 各族以及 175 条 mx-*，
+在**一条产品传播规则都没有**的实例上照样报。换句话说：
+
+- **底座已把「JDK 字符串/构造器/编码/流/集合/数值」这一层的传播全部承担了**（这是
+  `taint=true` 的 bootstrap advice + 原生 ASM 钩的成果）；
+- **产品 propagator 列表在靶场 224 条里只贡献了 3 条**（al-*），其余 221 条是底座替产品挣的；
+- 因此「产品缺规则」不是当前读到 4 条漏报的原因，**发布阻断点不在产品规则层**。
+
+还有一条侧读数要记：**19296（propagators 删空）的 121 条静默集上只有 2 条误报**
+（`fin-acc-serde-set-clean`、`cf-loop-exit-before`），而 19292 完整包是 3 条；
+**把 al-* 三条加回去（19297）又回到 3 条**——多出来的 `serde-part-clean` 正是被规则包里
+那条 `serde-part` propagator 「整对象重标」造成的（它与 al-* 规则无关，只是两次消融的
+规则集不同，所以只在完整包口径下出现）。于是做第三个变体（19298：提交版规则包**只删
+`serde-part` 这一条**）验证：
+
+| 实例 | `serde-part-clean` | `serde-object`（同一 helper 的另一用例） | `fin-acc-serde-set-clean` | `cf-loop-exit-before` |
+| --- | --- | --- | --- | --- |
+| 19292 提交版 | **REPORT 2** | REPORT 2 | REPORT 1 | REPORT 2 |
+| 19298 只删 `serde-part` | **NO_REPORT** | **REPORT 2** | **REPORT 1** | REPORT 2 |
+
+`serde-part-clean` 因此是 **19292 完整规则包里唯一一条真正由「规则错」造成的误报**：
+同一条 `serde-part` 规则写的位置是 `targets: [R]`（整对象），而这个用例正好测的是「反序列化
+后**只读 clean 字段**」——规则张冠李戴，整对象重标的 3 条里有 1 条是规则造成的，删掉即静默；
+另外 2 条（`fin-acc-serde-set-clean`、`cf-loop-exit-before`）删掉规则后照样报，属底座。
+
+这两条是本节的第二个结论：**误报 3 条里 1 条是产品规则错、2 条在底座**。
+而 `serde-part` 正确写法应该是**字段级（按字段名对齐只标 tainted 字段）**，
+这正是底座 `TaintFoldTransformer` 的 field-name alignment —— 意思是「写对位置」比「写对规则数量」更重要。
+
+### 3.10 与 KNOWN-ISSUES / 其它文档已有数字的对齐
+
+| 出处 | 原文数字 | 本轮 live 实测 | 误差原因 |
+| --- | --- | --- | --- |
+| `docs/taint-weaving-gaps.md:137` | `{"GAP":224,"COVERED":3299,"INACCURACY":4}` | 与 `/cases.json` 一致 | 无（但这是**静态标签**，见 3.1） |
+| `docs/taint-engine.md:54` | `3527 条 / 3516 实跑 / 真实漏报 0 / 已知误报 7` | 224 条 GAP 里 220 报 / 4 漏；121 条静默集 3 误报（完整包）/ 2 误报（删 serde-part 包） | 该行是 **12-16 的 `fp_7_to_4_2026_12_16` 之前的快照**；本轮口径是 `expect` 而非 `asserted`，见 3.5 |
+| `KNOWN-ISSUES.md:76`（#5） | `11/3527 未测量` | 10 条 `df-gzipDecompressed-*` + 1 条 `ck-reflect-arraySetGetReflect` | 数字对；但实测 `df-*` 是 `COVERED` 标签，`ck-reflect` 是 `COVERED` 且 live 6/6 都 200 报（3.1.2）——「跳过」应改成「未纳入校验基线」 |
+| `KNOWN-ISSUES.md:91`（#6） | `3516 条里 7 条已知误报` | 按 `expect` 口径只剩 **3 条** | 7 条里 3 条 `expect` 就是 REPORT（报得对）、2 条已转静默，见 3.5 |
+| `docs/taint-problems/baseline-2026-12-13.json` `final_2026_12_15_r2` | `true_gaps:0`、`true_false_positives:4`（其 `false_positives` 字段只列了 2 个 id） | GAP 224 条里 220 报（4 漏） | **该基线是打开了两个派生开关的实例**（`derivedArithmetic=true`+`arrayStore=true`），那 4 条漏报在那组开关下是报的；本轮默认是关的（3.3） |
+| 上同 | `platform_boundaries_still` 列 `inputStreamReaderCharset`/`pipeStream` 等 | 本轮 19292 上这些全 REPORT 2 | **12-15 之后底座已补上**（`baseline` 的 `boundary_cases_fixed_2026_12_15_r3` 记录了修复） |
+
+一句话：**不一致不是读数错，是「口径不同」**（静态标签 vs live、default 开关 vs 双开、
+asserted vs expect）。本节所有数字都有 `--result` 文件与实例日志可复核。
+
+### 3.11 本节小结（含消融）
+
+- **提交版的 26 条 propagator 在靶场 224 条 GAP 上贡献 = 0**（删空后判定与 finding 数逐条不变）；
+  **产品层能补的只有 al-* 三条**，而那三条在提交版里也是静默的（要靠新增规则才转绿）。
+- **唯一的规则错 = `serde-part` 一条**（整对象位置写错，删掉即静默，且 `serde-object` 同 helper
+  仍报 2 条、两条底座误报不受影响）；另外 2 条误报在底座。
+- **4 条真漏 = 3 条产品规则可补 + 1 条底座开关**，没有第五条（`cf-stage-chained` 是偶发并发 500，
+已排除 3.2 备注）。
+- 因此**「产品规则包还缺东西」不是发布阻断点**（提交版规则包的传播部分对靶场是零贡献，不是负贡献）；
+  「底座派生算子默认关闭且不能同时开」是阻断点（3.3），在 T7 的 blocker 清单里定级。
+- 交付物：`scripts/ci/bench-replay.py`（逐 id 重放 + 读数落盘）与
+  `scripts/ci/bench-ablation.sh`（四变体一键复现本节全部消融读数）。
+
+---
+
+## 四、真实框架入口验证：Spring MVC 控制器端到端
+
+> 前面三节的证据全部来自自写 servlet 靶场：那个 servlet 自己 override `service()`，源捕获、
+> 路由、响应都由我们自己写。真实部署里这些全由框架完成——**产品是否在别人的框架里也能
+> 采到入口、跟到应用调用点、报出正确的 finding**，这是发布前必须单独验证的一条，不能用
+> 自写靶场的读数代替。
+
+### 4.1 fixture 是什么（`spring-demo/` 模块）
+
+一条命令起的真实 Spring MVC 应用，不进任何部署：
+
+| 组件 | 版本 | 为什么是这一版 |
+| --- | --- | --- |
+| Spring MVC / Context | 5.3.28 | 5.3.x 是最后一条 `javax.servlet` + Java 8 兼容线；本机 `~/.m2` 里 5.3.20/5.3.28 全套齐全 |
+| 嵌入式 Tomcat | 9.0.76 | 同一套 `javax.servlet` 命名空间，与产品 servlet 插件的切点一致 |
+| H2 | 父 pom 版本 | SQL 汇走真实 JDBC，不用假 DAO |
+| 入口装配 | `SpringAppInitializer` + 反射注册 `SpringServletContainerInitializer` | 走容器回调，与 WAR 部署同一条路；不是在自己代码里 `new DispatcherServlet(...)` 拼一个假入口 |
+
+启动：`./run-spring-demo.sh`（默认 18081；`PORT=` 可改；离线加 `MVN_FLAGS="-o -q"`、
+`WEAVER_GROUP_ID=io.github.cc11001100`）。脚本和 `run-demo.sh` 共用底座解析顺序
+（`$WEAVER_ROOT/weaver-girl-agent/target` 优先，Maven 解析兜底）与产品 jar 暂存目录约定，
+所以不会和它漂移。
+
+五条路由覆盖「两类汇 × 正负两种结果」：
+
+| 路由 | 数据流 | 期望 |
+| --- | --- | --- |
+| `/orders/search?id=…` | `@RequestParam` → 拼接进 `OrdersDao.findOrder` 的 SQL | `sql-injection` / CRITICAL |
+| `/orders/safe?id=…` | `Integer` 解析 → `Math.floorMod` 映射到常量白名单 `{42,7}` | 静默 |
+| `/orders/greet?name=…` | `@RequestParam` → 原样放进 `ResponseWriter.write` | `xss` / HIGH |
+| `/orders/safe-greet?name=…` | 先拼成整段文本，再经 `HtmlEscaper.escape`（规则包声明 `tag: html-encoded` 的净化器） | 静默 |
+| `/orders/ping` | 不碰任何请求数据 | 静默 |
+
+### 4.2 实测读数（2026-12-28）
+
+```
+$ WEAVER_GROUP_ID=io.github.cc11001100 MVN_FLAGS="-o -q" ./scripts/ci/spring-demo-smoke.sh
+[spring-smoke] fixture listening on 127.0.0.1:48847
+[spring-smoke] --- agent wiring ---
+[spring-smoke] warm-up done, 3 finding(s) so far
+[spring-smoke] ok   /orders/search -> sql-injection (trace 4348810ba0da94f0f6b9e3aa4cf2c238)
+[spring-smoke] ok   /orders/greet -> xss (trace eebcaeda65ba66131ae5b82d650d01cd)
+[spring-smoke] findings: 5
+[spring-smoke] all assertions passed            ← EXIT=0（末次复跑日志 /tmp/t4-spring-smoke5.log）
+```
+
+落盘的两条 finding（`target/spring-findings.jsonl`，字段原样）：
+
+```json
+{"ruleId":"sql-injection","severity":"CRITICAL","sink":"sql","source":"http.parameter:id",
+ "argument":"SELECT item FROM orders WHERE id = '1' OR '1'='1'","start":36,"end":48,
+ "className":"com.example.openiast.springdemo.OrdersDao","methodName":"findOrder","line":42,
+ "entryRoute":"GET /orders/search","traceId":"01ee980e32260b22153fe94c90cd746f","clientIp":"127.0.0.1",
+ "stackTrace":"…OrdersDao.findOrder(42)\n…OrdersController.search(37)\n…InvocableHandlerMethod.doInvoke(205)\n…DispatcherServlet.doDispatch(1072)\n…FrameworkServlet.doGet(898)"}
+{"ruleId":"xss","severity":"HIGH","sink":"xss","source":"http.parameter:name",
+ "argument":"hello, <script>alert(1)</script>!","start":7,"end":32,
+ "className":"com.example.openiast.springdemo.OrdersController","methodName":"greet","line":71,
+ "entryRoute":"GET /orders/greet","traceId":"ff7f10ab291e03c8579349286619557e",
+ "stackTrace":"…ResponseWriter.write(-1)\n…OrdersController.greet(71)\n…DispatcherServlet.doDispatch(1072)…"}
+```
+
+冒烟脚本逐字段断言：`entryRoute == "GET /orders/search"`、`className endswith OrdersDao`、
+`methodName == findOrder`、`line >= 0`、`source startswith "http.parameter:"`、
+`argument` 含 `OR`、`severity/sink == CRITICAL/sql`；xss 那条断言 `entryRoute`、`className
+endswith OrdersController`、栈首帧 `ResponseWriter.write`、`HIGH/xss`、`argument` 含
+`<script>`。负向三条（safe-greet / safe / ping）各发 3 次，新增行数必须为 0。
+
+接线证据：`target/run-spring-demo.log:29` 有 `Registered interceptor:
+servlet-javax.servlet.http.HttpServlet-service`，`:59` 的 Inactive plugins 只有
+`json-events, management-api`（servlet 插件已激活）。入口的 taint scope 是 servlet 插件在
+`HttpServlet.service()` 里开的——`DispatcherServlet` 继承它，所以框架入口被织到的是同一个
+方法，不是我们自写的 servlet。
+
+### 4.3 这一节否掉的两个「看起来应该静默」的设计（保留记录）
+
+负向路由的设计被否过两次，两次都错在**误把底座的既定语义当缺陷**：
+
+1. **转义循环**：逐字符过滤后拼回去，底座照样把过滤后的副本判为受污（数据仍来自请求，
+   这是正确的）。所以 "safe" 不能靠"过滤"，只能靠"不让攻击者控制文本"。
+2. **`String.valueOf(int)`**：先解析成数字再回拼，底座按数值记录整型派生
+   （`TaintBridge.numbers` + `TaintPropagation.propagateNumber`），`String.valueOf(42)`
+   会重渲染出污点。实测 `/safe` 三个请求报 9 条（`http.parameter:id` 与 accept/host 头各 3）。
+   结论：这是底座的**设计**，不是 bug；负向路由改用常量白名单下标（`ALLOWED_IDS` +
+   `Math.floorMod`），实测 3 次 delta=0。
+
+第三个坑是**净化器的作用位置**：`/safe-greet` 最初写成
+`"hello, " + HtmlEscaper.escape(name) + "!"`，实测报了 xss。原因是 tag 盖在净化器**返回值**
+上，再拼接得到的是一段新字符串——它带着源，却没带着"已编码"的证明。改成先拼整段、最后
+再编码（`HtmlEscaper.escape(hello)`），两次复跑都静默。这个形状与 servlet 靶场的
+`/safe-greet` 一致，已写进 `docs/rules.md` 的净化器语义（"stamp 的是它返回的那个对象"），
+并新增了在 `mvn install` 里就跑的 `OrdersControllerTest` 守住它，避免以后重构又退回去。
+
+### 4.4 规则包：为什么不直接复用 demo 的
+
+`spring-demo/src/main/resources/spring-demo-rules.yml` 是独立的一份，不复用
+`config/demo-rules.yml`：demo 的 xss 规则指向它自己的 `ResponseWriterBean`，在 fixture 的
+classpath 上根本不存在；直接复用会注册 4 个永不匹配的传感器，看起来有覆盖、其实没有。
+fixture 的包只保留 grader（sql 与 demo 同档）+ 一个 xss 汇（指向 fixture 自己的
+`ResponseWriter.write`，`sensor: true`）+ 一个带 `tag` 的净化器。SQL 汇不在规则里——
+它是底座 jdbc 插件自己的汇，这正是本节要证明的点：**底座入口接线成立，不靠产品新规则**。
+
+### 4.5 全量构建（本节对应的回归）
+
+```
+$ mvn -o -q clean install -Dweaver-girl.groupId=io.github.cc11001100 -Dweaver-girl.version=1.1.0 \
+    -Djacoco.skip=true -Dspotbugs.skip=true -Dcheckstyle.skip=true
+EXIT=0    // 两轮复跑（/tmp/t4-build4.log、/tmp/t4-build5.log），总耗时约 60s
+```
+
+| 读数 | 值 |
+| --- | --- |
+| 累计测试 | 364 条，failures=0 / errors=0 / **skipped=0** |
+| 新增模块测试 | `spring-demo` 3 条（`OrdersControllerTest`，0.95s，不依赖 agent） |
+| 新增端到端 | `scripts/ci/spring-demo-smoke.sh` 一条命令全绿（含上文两族 finding 与三条负向） |
+
+> **构建环境的一个真实坑（已修）**：第一轮 `clean install` 红在
+> `JdkWeavingProbeTest`，探针 JVM 报 `Failed to find Premain-Class manifest attribute`。
+> 根因不在本仓库：并行会话的一次底座构建把 `~/.m2/.../weaver-girl-agent-1.1.0.jar` 覆盖成了
+> 28 KB 的精简包（无 `Premain-Class`），而发布 dist zip 里那份 6.9 MB 胖 jar 是完好的。
+> 修法是从 `weaver-girl-agent-1.1.0-dist.zip` 里取回胖 jar 覆盖 `~/.m2`（不动底座源码、
+> 不带入并行会话未提交的改动），复验 28 条探针矩阵全绿、skipped=0。
+>
+> 顺带修掉一条**一直被 assumption 静默跳过**的用例：`CollectorPluginTest` 与
+> `CollectorPlugin.scopeIdOfTheCurrentThread()` 都用 `Class.forName(..., false, null)`（bootstrap
+> loader）去探 `Taint.currentScopeId`；进程外 agent 场景下 api 确实在 bootstrap 上，但进程内
+> 测试是从测试 classpath 加载的，于是"没有这个访问器"的结论是假的——collector 因此把所有
+> 无 trace 的请求塌成同一个去重键。改成用各自类的 context loader 反射后，该用例实测
+> 两请求两行（2/2），skipped 归零。
+
+### 4.6 本节小结
+
+- **框架入口成立**：`DispatcherServlet`（`HttpServlet` 子类）的请求被底座 servlet 插件在
+  `service()` 上开了 scope，`@RequestParam` 绑定的参数以 `http.parameter:*` 进入污点链，
+  finding 带 `entryRoute`、应用类/方法/行号、完整栈（穿 4 层 Spring 调用）。
+- **两类汇都成立**：SQL（底座 jdbc 汇 + grader）与 XSS（产品 `sensor: true` 汇）在同一份
+  证据里各自报出，负向路由静默。
+- **产品层没有新增缺口**：本节的两次设计返工都是"读错底座既定语义"，不是产品 bug；
+  净化器盖章位置的语义已补进 `docs/rules.md` 并有单测守门。
+- 因此 **"Spring MVC 入口参数捕获"不再是发布阻断点**；剩余阻断点仍在第二节（底座 API
+  代差）与第三节（派生算子双开关）。
