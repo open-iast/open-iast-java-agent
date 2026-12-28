@@ -130,7 +130,7 @@
 
 | 命中项 | 位置 | 判定 | 理由 | 归属 |
 |--------|------|------|------|------|
-| `https://github.com/open-iast/open-iast-console` | `README.md:196` | **已清理（T5）** | 公开后读者点进去得到 404，且暴露一个私有仓库名；现改为“a separate repository, not yet public” | **T5** |
+| `open-iast-console` 的 GitHub URL（原样见 `git show 98c9d7e:README.md`） | `README.md:196` | **已清理（T5）** | 公开后读者点进去得到 404，且暴露一个私有仓库名；现改为“a separate repository, not yet public” | **T5** |
 | 同上 | `README.zh-CN.md:184` | **已清理（T5）** | 同上，改为“独立仓库，尚未公开” | **T5** |
 | `open-iast-console`（仅名字，无 URL） | `README.md:83`、`README.zh-CN.md:76`、`CHANGELOG.md:143`、`docs/plugin-hooks.md:26`、`collector/.../CollectorRemote.java:25` | **已清理（T5）** | 名字本身是私有仓库代号；改为中性表述（“the console”“配套控制台”） | **T5** |
 | `open-iast-taint-bench` | `README.md:56,242`、`README.zh-CN.md:50,226`、`docs/taint-engine.md:59,170`、`docs/taint-weaving-gaps.md:69,133`、`docs/weaver-girl-requirements.md:293`、`docs/release-readiness.md:342`、`docs/taint-problems/11-jdk-construct-boundary.md:3`、`docs/taint-problems/10-derived-values.md:10,94`、`docs/taint-problems/baseline-2026-12-13.json:3,65,112,155` | **已清理（T5）** | 仓库在 GitHub 上不存在，读者无法复核这些数字；英文文档改为 the taint-propagation bench，中文改为“独立污点传播靶场”，baseline JSON 保持可解析 | **T5** |
