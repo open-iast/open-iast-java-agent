@@ -56,6 +56,46 @@ class IdentityTableTest {
     assertEquals(keys.length / 2, table.size());
   }
 
+  /**
+   * A weak sweep must not lose a live entry: with a cleared reference sitting in a probe run, a
+   * survivor's reinsert lands on the first empty slot only by coincidence — on CI it did not,
+   * and 1171 entries vanished ("weak sweep lost entries: 53508 -> 52337").
+   */
+  @Test
+  void aWeakSweepKeepsEveryLiveEntry() {
+    IdentityTable<Object> table = new IdentityTable<Object>(true);
+    Object[] keys = new Object[5_000];
+    for (int i = 0; i < keys.length; i++) {
+      keys[i] = new Object();
+      table.put(keys[i], "v" + i);
+    }
+    // Leave the references to the first quarter to be collected.
+    for (int i = 0; i < keys.length; i += 4) {
+      keys[i] = null;
+    }
+    for (int i = 0; i < 3; i++) {
+      System.gc();
+      Thread.yield();
+    }
+    int live = table.sweepClearedWeakKeys();
+    assertEquals(true, live > 0, "the dropped keys are cleared: " + live);
+    // Every key whose reference still stands must still resolve: a reinsert that writes the home
+    // slot without probing overwrites a colliding neighbour, and size alone does not notice.
+    int kept = 0;
+    int[] survived = {0};
+    for (int i = 0; i < keys.length; i++) {
+      if (keys[i] == null) {
+        continue;
+      }
+      kept++;
+      if (table.get(keys[i]) != null) {
+        survived[0]++;
+      }
+    }
+    assertEquals(kept, table.size(), "every live entry survives the sweep");
+    assertEquals(kept, survived[0], "every live entry is still reachable by key");
+  }
+
   @Test
   void forEachVisitsEveryPairOnce() {
     IdentityTable<Object> table = new IdentityTable<Object>();
