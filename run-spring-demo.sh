@@ -95,6 +95,12 @@ CONFIG="spring-demo/target/iast-spring.yml"
 mkdir -p "$(dirname "$CONFIG")"
 sed -e "s#DEMO_ROOT#$PWD#g" spring-demo/src/main/resources/weaver-spring-demo.yml > "$CONFIG"
 
+if [ "${DEPLOY_CHECK:-1}" != "0" ]; then
+  ./scripts/ci/deploy-check.sh "$PLUGIN_DIR" --version "$WEAVER_NUMBER" \
+    --agent-jar "$AGENT_JAR" --product-version "$PRODUCT_VERSION" \
+    || { echo "ERROR: the staged plugins/ directory is not deployable (see FAIL lines above)" >&2; exit 1; }
+fi
+
 echo "Running the Spring demo with the agent on port $PORT"
 exec java \
   -javaagent:"$AGENT_JAR"=plugins="$PLUGIN_DIR",config="$CONFIG",taint=true \

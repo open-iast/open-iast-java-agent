@@ -114,7 +114,20 @@ mvn $MVN_FLAGS "${WEAVER_ARGS[@]}" -pl modules dependency:copy-dependencies \
 CONFIG="modules/target/iast-demo.yml"
 mkdir -p "$(dirname "$CONFIG")"
 # The template names DEMO_ROOT so the file works wherever it is copied; write the resolved one.
-sed "s#DEMO_ROOT#$PWD#g" modules/src/main/resources/weaver-demo.yml > "$CONFIG"
+# CONSOLE_URL / CONSOLE_AGENT_KEY, when exported, point the demo at a console for cut-point sync.
+sed -e "s#DEMO_ROOT#$PWD#g" \
+    -e "s#consoleUrl: \"\"#consoleUrl: \"${CONSOLE_URL:-}\"#g" \
+    -e "s#consoleAgentKey: \"\"#consoleAgentKey: \"${CONSOLE_AGENT_KEY:-}\"#g" \
+    modules/src/main/resources/weaver-demo.yml > "$CONFIG"
+
+# A missing or duplicated plugin jar, or a stray base jar on the plugin classpath, fails minutes
+# later inside the JVM (a hook that never fires, duplicated findings). Check the staged directory
+# while it is still just files. Read-only; DEPLOY_CHECK=0 skips it for a deliberately odd setup.
+if [ "${DEPLOY_CHECK:-1}" != "0" ]; then
+  ./scripts/ci/deploy-check.sh "$PLUGIN_DIR" --version "$WEAVER_NUMBER" \
+    --agent-jar "$AGENT_JAR" --product-version "$PRODUCT_VERSION" \
+    || { echo "ERROR: the staged plugins/ directory is not deployable (see FAIL lines above)" >&2; exit 1; }
+fi
 
 echo "Running demo with agent on port $PORT"
 exec java \

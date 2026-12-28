@@ -5,6 +5,7 @@ __pycache__/
 
 # The demo stages/launches produce these under target/, but guard the root too.
 open-iast-findings.jsonl
+open-iast-triage.jsonl
 *.log
 
 # IDE

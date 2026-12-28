@@ -15,7 +15,7 @@
 | 3 | 靶场缺口归因：224 条 GAP 拆到产品层 / 底座 / 平台 | ✅ 已完成 |
 | 4 | 真实框架入口验证：Spring MVC 控制器端到端 | ✅ 已完成 |
 | 5 | 生产可用性测量：请求开销、内存与长跑稳定性 | ✅ 已完成 |
-| 6 | 可部署性：发布产物与部署契约自检 | ⏳ |
+| 6 | 可部署性：发布产物与部署契约自检 | ✅ 已完成 |
 | 7 | 发布就绪判定（结论） | ⏳ |
 
 ---
@@ -1106,3 +1106,257 @@ OOM、没有降级 WARN、没有 scope 熔断日志；**注意本节量的是"�
   加 **0.98 ms / 49%**（其中 store 0.06 ms、导出 0.22 ms、常开层 1.02 ms），2 万请求小堆长跑
   一条不丢、保留堆稳定。**性能维度不存在发布阻断**；对外该引用 5.3 的 1.33 ms 总计，并把
   平台自身的份额（5.2 `off→base`）单独注明，不要混算。
+
+---
+
+## 六、可部署性：发布产物与部署契约自检
+
+### 6.1 部署契约只有一条，但它失败得很晚
+
+本产品对外只有一种部署方式：**把三个产品 jar 放进底座 agent 的 `plugins/` 目录，用
+`-javaagent:weaver-girl-agent.jar=plugins=<dir>,taint=true` 启动**。没有安装器、没有配置文件
+合并、没有 Spring Boot starter（`docs/getting-started.md` 的「Deploy into an application」是
+唯一权威描述）。
+
+这条契约的失败模式很难看：插件目录错了**不会在启动时抛异常**，而是在被织入的 JVM 里以别的
+样子出现——
+
+| 目录的实际问题 | 启动时的表现 | 真正的原因 |
+| --- | --- | --- |
+| 少一个能力 jar（例如 `runtime-taint`） | 照常启动，`/search` 静默不报 | 字符串传播规则没人加载 |
+| 同一个能力放了两个版本（`-1.1.0` 与 `-v1.1.0`） | 照常启动，同一请求出现两条重复 finding | 插件加载器把它注册了两次 |
+| 插件目录里夹带 `weaver-girl-core` | 启动后第一次织入就 `LinkageError`/类冲突 | 插件自己的类加载器是孤岛，core 只能在 agent 侧 |
+| 产品 jar 的 SPI 描述符缺失 | 照常启动，该插件**根本不上报**，日志一行都没有 | `ServiceLoader` 找不到实现，`weaver-girl` 静默跳过 |
+
+四类问题都能用同一条手段消灭：**在暂存目录还只是文件的时候，用只读脚本逐项校验**。这就是
+`scripts/ci/deploy-check.sh`。
+
+### 6.2 产品 jar 的内容实测（criterion ②）
+
+命令（可逐字重跑；`$j` 是 build 产出的 jar）：
+
+```bash
+for m in agent collector triage; do
+  j=$m/target/open-iast-$m-0.0.1.jar
+  printf '%s classes=%s base=%s bytebuddy=%s\n' "$m" \
+    "$(unzip -Z1 $j | grep -c '\.class$')" \
+    "$(unzip -Z1 $j | grep -cE 'com/github/cc11001100/weavergirl/(core|api)/')" \
+    "$(unzip -Z1 $j | grep -c 'net/bytebuddy/')"
+done
+```
+
+输出（本轮实测）：
+
+```
+agent classes=377 base=0 bytebuddy=0
+collector classes=57 base=0 bytebuddy=0
+triage classes=74 base=0 bytebuddy=0
+```
+
+逐项解读：
+
+1. **不含底座内部类**：三个 jar 里 `com/github/cc11001100/weavergirl/core/**` 与
+   `.../api/**` 的类数都是 **0**。这正面验证了 CLAUDE.md 的「不依赖 core、api 走
+   `provided`」——`api` 由 agent 侧提供，插件随身拷一份会随版本漂移。
+2. **不带 ByteBuddy**：`net/bytebuddy/**` 计数全为 0，织入能力全部来自底座。
+3. **agent jar 的 377 个类里有 3 个不在产品包内**：`META-INF/versions/9/module-info.class`
+   与两个 `org/yaml/snakeyaml/internal/Logger*.class` 是 Maven 多版本 jar 的
+   `META-INF/versions/9` 条目——snakeyaml（规则 YAML 解析器）被 shade 进产品包，它的一部分
+   随多版本 jar 放在 `META-INF/versions/9` 下。它们不是底座类，也不影响插件隔离；其余 374 个
+   类全在 `com/github/java/sec/openiast` 下，按包为 `common` 37、`core` 41（含 `core.hooks` 7）、
+   `store` 42、`idor` 11、`persistence` 6、`api` 2、shade 后的 snakeyaml 235（合计 374）。
+   collector 的 57 个类里 **38 个是重定位的 ASM**（`com/github/java/sec/openiast/collector/asm/`），
+   其余 19 个是插件本体；triage 的 74 个里 `common` 37、`triage` 16（含 `cli` 2）、`ai` 19
+   （判定引擎与 LLM 客户端）——都是产品侧自己的代码，不是底座。
+4. **跨插件类引用为 0**：把三个 jar 解到临时目录，逐个类文件扫对方包的字符串常量池
+   （`grep -ral 'com/github/java/sec/openiast/<other>/'`），三个方向全部 0 命中；
+   `collector`/`triage` 对 `core/OpenIAST` 的引用也是 0。这条对应 CLAUDE.md 的
+   「每个插件 jar 必须自包含」，也是它能被放进各自 `PluginClassLoader` 的前提。
+5. **SPI 描述符三件齐全**（这是 `weaver-girl` 认插件的凭据，缺一件就静默不加载）：
+
+   ```bash
+   for m in agent collector triage; do
+     j=$m/target/open-iast-$m-0.0.1.jar
+     unzip -p $j META-INF/services/com.github.cc11001100.weavergirl.api.plugin.WeaverPlugin
+     unzip -p $j META-INF/weaver-girl-plugin.properties
+     unzip -p $j META-INF/weavergirl-capabilities
+   done
+   ```
+
+   | jar | services 文件里的实现类 | `plugin.name` | capabilities |
+   | --- | --- | --- | --- |
+   | `open-iast-agent-0.0.1.jar` | `com.github.java.sec.openiast.core.OpenIastPlugin` | `open-iast` | `open-iast` |
+   | `open-iast-collector-0.0.1.jar` | `com.github.java.sec.openiast.collector.CollectorPlugin` | `open-iast-collector` | `open-iast-collector` |
+   | `open-iast-triage-0.0.1.jar` | `com.github.java.sec.openiast.triage.TriagePlugin` | `open-iast-triage` | `open-iast-triage` |
+
+   三个 `plugin.properties` 的内容一致（`plugin.version=1.0.0`、`plugin.apiVersion=1.0.0`、
+   `plugin.minimumAgentVersion=1.0.0`）——这是**插件模型自己的版本**，与 jar 文件名上的
+   `0.0.1` 是两套编号，不要混读。
+6. **产物尺寸**（同一轮 `du -h`）：`agent` 632K、`collector` 168K、`triage` 120K，五个能力
+   jar 各 80–84K，合计约 1.2 MB。部署面很小，可以直接内嵌进镜像层。
+
+### 6.3 部署自检脚本：正例 + 反例矩阵（criterion ①）
+
+脚本 `scripts/ci/deploy-check.sh`（198 行，只读，不写任何文件）接收一个插件目录，做四类断言：
+
+- 五个能力 jar（`plugin-servlet`、`plugin-jdbc`、`runtime-taint`、`runtime-json-events`、
+  `runtime-management-api`）**各恰好一份**；文件名上的版本、jar 里 `pom.properties` 的版本、
+  以及 `--version` 三者必须一致（防「改了名装旧货」）；
+- 三个产品 jar 各恰好一份，文件名必须是 `open-iast-<name>-<product-version>.jar`；
+- 产品 jar 不含底座内部类、不带 ByteBuddy，三件 SPI 齐全且非空；
+- 目录里**不允许出现任何别的 jar**（夹带的 core/api/能力副本会与 agent 自己那份冲突）；
+- 给了 `--agent-jar` 时：manifest 必须有 `Premain-Class`（否则那是产品 jar，不是 agent），
+  `Implementation-Version` 必须等于 `--version`。
+
+**正例**（本轮实测，逐字）：
+
+```
+$ ./scripts/ci/deploy-check.sh target/iast-spring-plugins --version 1.1.0 \
+    --agent-jar <weaver-girl-agent-1.1.0.jar> --product-version 0.0.1
+== required capability jars (version 1.1.0)
+  ok   capability plugin-servlet -> weaver-girl-plugin-servlet-1.1.0.jar (1.1.0)
+  ok   capability plugin-jdbc -> weaver-girl-plugin-jdbc-1.1.0.jar (1.1.0)
+  ok   capability runtime-taint -> weaver-girl-runtime-taint-1.1.0.jar (1.1.0)
+  ok   capability runtime-json-events -> weaver-girl-runtime-json-events-1.1.0.jar (1.1.0)
+  ok   capability runtime-management-api -> weaver-girl-runtime-management-api-1.1.0.jar (1.1.0)
+== required product jars (version 0.0.1)
+  ok   product plugin agent carries no weaver-girl-core/api classes and no ByteBuddy
+  ok   product plugin agent -> open-iast-agent-0.0.1.jar (SPI complete)
+  ok   product plugin collector carries no weaver-girl-core/api classes and no ByteBuddy
+  ok   product plugin collector -> open-iast-collector-0.0.1.jar (SPI complete)
+  ok   product plugin triage carries no weaver-girl-core/api classes and no ByteBuddy
+  ok   product plugin triage -> open-iast-triage-0.0.1.jar (SPI complete)
+== unknown jars (anything not required is a collision risk)
+  ok   only the required jars are present
+== agent jar version alignment
+  ok   agent 1.1.0 with Premain-Class com.github.cc11001100.weavergirl.agent.WeaverGirlAgent
+PASS: target/iast-spring-plugins is a deployable plugin directory (8 jars, version 1.1.0)
+EXIT=0
+```
+
+`target/iast-plugins`（`run-demo.sh` 的暂存目录）也是同一行结论：`PASS: ... (8 jars, version 1.1.0)`。
+另有一组全部用 JitPack 拼写（`weaver-girl-plugin-jdbc-v1.1.0.jar` 等）的目录同样 `PASS`——
+两种拼写都接受，只是不能并存（见反例 `mixver`）。
+
+**CI 真正走的那条路也验过**：从 `~/.m2` 里取 Maven 实际解析的 JitPack 构件——五个能力
+（`weaver-girl-plugin-servlet` / `plugin-jdbc` / `runtime-taint` / `runtime-json-events` /
+`runtime-management-api` 的 `-v1.1.0.jar`，各带 `pom.properties version=1.1.0`）+ 三个产品 jar +
+`weaver-girl-agent-v1.1.0.jar`（manifest `Implementation-Version: 1.1.0`、
+`Premain-Class: …WeaverGirlAgent`）——拼成一个目录：
+
+```
+PASS: /tmp/dc-realjitpack is a deployable plugin directory (8 jars, version 1.1.0)   EXIT=0
+```
+
+这条比「把源码构建的 jar 改个名字成 `-v1.1.0`」强：它验的是 JitPack 真实二进制的文件名与
+`pom.properties` 拼写，即 CI（`demo-smoke.sh` → `run-demo.sh` 无本地底座时走 JitPack 解析）
+实际吃到的那份东西。
+
+**反例矩阵**（每个案例都是一个真实目录：在正例目录上做一处破坏；全部跑过，逐字摘 `FAIL` 行）：
+
+| 案例 | 破坏方式 | 脚本输出（首条 FAIL） | 退出码 |
+| --- | --- | --- | --- |
+| `missing` | 删掉 `weaver-girl-runtime-taint-1.1.0.jar` | `FAIL capability runtime-taint is absent (looked for weaver-girl-runtime-taint-<version>.jar)` | 1 |
+| `noproduct` | 删掉 `open-iast-triage-0.0.1.jar` | `FAIL product plugin triage is absent (looked for open-iast-triage-<version>.jar)` | 1 |
+| `twover` | 同时放 `plugin-servlet-0.9.0` 与 `-1.1.0` | `FAIL capability plugin-servlet has 2 copies: weaver-girl-plugin-servlet-0.9.0.jar weaver-girl-plugin-servlet-1.1.0.jar (the loader would register it twice)` | 1 |
+| `mixver` | 同时放 `-1.1.0` 与 JitPack 的 `-v1.1.0` | `FAIL capability plugin-jdbc has 2 copies: weaver-girl-plugin-jdbc-1.1.0.jar weaver-girl-plugin-jdbc-v1.1.0.jar (the loader would register it twice)` | 1 |
+| `dupjar` | 产品 jar 放 `0.0.1` + `0.0.2` | `FAIL product plugin collector has 2 copies: open-iast-collector-0.0.1.jar open-iast-collector-0.0.2.jar` | 1 |
+| `stray` | 多放一个 `weaver-girl-core-1.1.0.jar` | `FAIL unexpected jar in the plugin dir: weaver-girl-core-1.1.0.jar (a stray core/api/capability copy collides with the agent's own)` | 1 |
+| `coreinside` | 把 core 类塞进 `open-iast-triage` jar | `FAIL product plugin triage bundles base internals: com/github/cc11001100/weavergirl/core/Evil.class` | 1 |
+| `rename` | 把 `plugin-jdbc-1.1.0.jar` 改名成 `-1.2.0.jar` | `FAIL capability plugin-jdbc: staged as 1.2.0 but its contents say 1.1.0 (renamed jar)` | 1 |
+| `nopom` | 删掉能力 jar 的 `META-INF/maven/**` | `FAIL capability plugin-jdbc: ... has no pom.properties version; cannot prove version alignment` | 1 |
+| `badspi` | 删掉 collector 的 `META-INF/weavergirl-capabilities` | `FAIL product plugin collector has no META-INF/weavergirl-capabilities` | 1 |
+| `nosvc` | 删掉 collector 的 services 文件 | `FAIL product plugin collector has no META-INF/services/...WeaverPlugin; the loader will skip it` | 1 |
+| `emptysvc` | services 文件留空 | `FAIL product plugin collector: the services file names no class` | 1 |
+| `noprops` | 删掉 triage 的 `weaver-girl-plugin.properties` | `FAIL product plugin triage has no META-INF/weaver-girl-plugin.properties` | 1 |
+| `emptyname` | properties 里去掉 `plugin.name` | `FAIL product plugin triage: plugin.name is empty in the properties` | 1 |
+| `wrongpv` | 产品 jar 改名成 `0.0.2` 但传 `--product-version 0.0.1` | `FAIL product plugin collector is staged as open-iast-collector-0.0.2.jar, expected open-iast-collector-0.0.1.jar` | 1 |
+| `trunc` | 把 agent jar 截断成非 zip | `FAIL product plugin agent: open-iast-agent-0.0.1.jar is not a readable jar` | 1 |
+| `empty` | 空目录 | `FAIL directory '/tmp/dc-empty' is missing or empty` | 2 |
+| 版本错配 | 传 `--version 1.2.0` | 5 条 `capability ... is version 1.1.0, expected 1.2.0` + `FAIL agent jar is version '1.1.0', but the staged plugins are for 1.2.0` | 1 |
+| agent 传错 jar | `--agent-jar` 指到产品 agent jar | `FAIL agent jar is the product plugin jar, not the base agent: no Premain-Class (the -javaagent launch would abort)` | 1 |
+| agent 无版本 | 抹掉 agent manifest 的 `Implementation-Version` | `FAIL agent jar has a Premain-Class but no Implementation-Version; cannot prove version alignment` | 1 |
+| agent 不存在 | `--agent-jar` 指到不存在的文件 | `FAIL agent jar /tmp/nope.jar does not exist` | 1 |
+
+每个反例都以 `FAILED: N problem(s) in <dir> — do not launch the agent with this directory` 收尾，
+退出码非 0，所以「拿这个目录起 agent」在 shell 里会被 `set -e` / `|| exit` 直接挡住。
+
+**接线验证（反例在真实启动路径上真的会拦住）**：用一个复刻 launcher 参数的 shim
+（`deploy-check.sh "$PLUGIN_DIR" --version 1.1.0 --agent-jar "$AGENT_JAR" --product-version 0.0.1 || exit 1`）
+对准缺 `runtime-taint` 的目录：`shim_exit=1`，`WOULD-LAUNCH` 出现次数 **0**，
+末行 `ERROR: not deployable`——即 `exec java` 那一行根本没被执行。
+
+**正例接线在真实路径上也是绿的**：`scripts/ci/demo-smoke.sh`（内部就是 `run-demo.sh`）本轮
+`EXIT=0`、`findings: 19`、`all assertions passed`，且 `target/run-demo.log` 里逐条留下
+`ok   capability plugin-servlet -> ...` 等 5 条能力行与
+`PASS: target/iast-plugins is a deployable plugin directory (8 jars, version 1.1.0)`；
+`scripts/ci/spring-demo-smoke.sh` 同样 `EXIT=0`、`findings: 5`、`all assertions passed`
+（Spring MVC 入口），说明接线对两个 launcher 都生效、且不改变原有 finding 数量。
+
+**脚本的两个实现缺陷（本轮修掉，记在这里免得下次踩）**：
+
+1. `printf ... | grep -qx ...` 在 `pipefail` 下会**间歇性**把匹配成功报成 FAIL：`grep -q`
+   命中即退出，`printf` 收到 SIGPIPE，管道整体被判定失败。改成 here-string
+   （`grep -qx "$x" <<<"$entries"`）后连续 12 次运行全 PASS。
+2. GNU sed 不允许 `s/^a-$cap-(.*).jar/\1/p` 这种「没有更早捕获组」的反辍引用，会直接报
+   「RHS 非法引用 \1」并让整个脚本失败；改用 bash 参数展开
+   （`${matches#weaver-girl-$cap-}` → `${x%.jar}` → `${x#v}`）。
+3. 重复检测最初只匹配 `-<数字>` 拼写，导致 `-1.1.0` 与 `-v1.1.0` 并存时漏报；改成按能力名前缀
+   宽匹配后 `mixver` 正确报 `2 copies`。
+
+### 6.4 部署必需项与版本对齐要求（criterion ③）
+
+**必需项（缺一个就不是可发布形态）**：
+
+| 类别 | 文件（名字以实际版本为准） | 作用 | 缺失后果 |
+| --- | --- | --- | --- |
+| 底座 agent | `weaver-girl-agent-1.1.0.jar` | `-javaagent` 入口（`Premain-Class`），提供 `TaintBridge`/类加载器/事件总线 | 无法启动 |
+| 底座能力 | `weaver-girl-plugin-servlet`<br>`weaver-girl-plugin-jdbc`<br>`weaver-girl-runtime-taint`<br>`weaver-girl-runtime-json-events`<br>`weaver-girl-runtime-management-api` | 请求 scope/参数捕获、SQL sink、JDK 字符串传播、JSON 事件、管理 API | 对应检测能力静默失效 |
+| 产品 | `open-iast-agent-0.0.1.jar` | 规则包加载、finding 分级、源汇覆盖 | 只剩底座原始 sink 判定，无产品规则 |
+| 产品 | `open-iast-collector-0.0.1.jar` | JSONL/远端上报 | finding 不落盘 |
+| 产品（可选） | `open-iast-triage-0.0.1.jar` | AI 研判层（可关） | 研判不出结果，检测不受影响 |
+
+**版本对齐要求（这是唯一真正的硬约束）**：
+
+1. **底座内部必须同源**：agent jar 的 `Implementation-Version`、五个能力 jar 的
+   `pom.properties` 版本，必须**完全相等**（本轮为 `1.1.0`）。产品插件编译时看到的是
+   agent 提供的 `weaver-girl-api`，能力 jar 与 agent 若不是同一版，第一次织入就是
+   `NoSuchMethodError`/`NoClassDefFoundError`——脚本把这条做成 `--version` 的单值校验，
+   一条命令覆盖 agent + 五个能力。
+2. **产品 jar 与产品版本一致**：三个产品 jar 必须同为 `0.0.1`（`--product-version`），
+   混入别的版本会被当作重复副本或 staging 错误直接 FAIL。
+3. **两种文件名拼写都可，但不得并存**：本地 `./mvnw install` 产出 `weaver-girl-*-1.1.0.jar`，
+   JitPack 按 tag 产出 `weaver-girl-*-v1.1.0.jar`；launcher 两种都认（`run-demo.sh` 会把
+   `1.1.0` 归一化成 tag），但同一能力两份同时进目录就会注册两次。
+4. **`plugin.properties` 里的 `plugin.apiVersion`/`minimumAgentVersion`（现为 `1.0.0`）不是 jar
+   版本**：它是插件模型的契约版本，和上表的三套数字都不是一回事，报告与运维文档里不要混用。
+
+> **这一节与第二、七节的关系（必须一起读）**：以上校验保证的是「**目录内部自洽、且与它旁边
+> 那个 agent 同源**」。它**不能**证明「旁边那个 agent 与产品编译时用的 api 是同一版」——
+> 这一条由 §2 的 `BaseApiGateTest` / `scripts/ci/base-api.sh` 负责，结论是当前工作区的产品
+> 依赖了**晚于已发布 `v1.1.0` 的底座 API**（9 个符号），因此「用哪个底座构建」是发布阻断项，
+> 「插件目录怎么摆」不是。两者分工不要混为一谈：deploy-check 绿 ≠ 可发布。
+
+### 6.5 逃生口与调用位置
+
+- `run-demo.sh:126` 与 `run-spring-demo.sh:98` 在 `exec java` 之前调用自检，
+  失败即 `ERROR: the staged plugins/ directory is not deployable` 并 `exit 1`。
+- 有意做「不标准但可跑」的实验（例如临时塞一个自建能力 jar）时用 `DEPLOY_CHECK=0`
+  跳过；默认开启。
+- 脚本本身只读：不开端口、不写文件、不联网，可以放进任何 CI 的 staging 步骤，
+  也可以单独对着运维手里的目录跑（`./scripts/ci/deploy-check.sh <dir> --version ... --agent-jar ...`）。
+
+### 6.6 本节小结（对应四条验收标准）
+
+| criterion | 证据 |
+| --- | --- |
+| ① 自检脚本对 run-demo 产出目录 PASS，对缺 jar/重复版本/夹带 core 给出具体 FAIL | 6.3 正例（`target/iast-plugins` 与 `target/iast-spring-plugins` 均 `PASS ... 8 jars`）+ 21 个反例的逐字 `FAIL` 行与退出码 + shim 接线证明反例在启动前被拦（`WOULD-LAUNCH` 出现 0 次） |
+| ② 产品各 jar 无 core 类、无 ByteBuddy、SPI 齐全，命令与输出写进报告 | 6.2：`classes=377/57/74 base=0 bytebuddy=0`；跨插件引用扫描 0 命中；三件 SPI 的名称与内容表 |
+| ③ 写明部署必需项与版本对齐要求 | 6.4 两张表：必需 jar 清单（agent + 5 能力 + 3 产品，含可选 triage），以及「底座内部同源、产品同版、两种拼写不得并存、plugin.properties 版本另算」四条 |
+| ④ `mvn -o clean install` 全绿 | 本轮 `mvn -o -q clean install -Dweaver-girl.groupId=io.github.cc11001100 -Dweaver-girl.version=1.1.0 ...` `EXIT=0`，聚合 81 份 surefire 报告 `tests=366 failures=0 errors=0 skipped=0` |
+
+- **结论**：部署契约本身是**可交付**的——三个产品 jar 自包含、无底座内部类、无 ByteBuddy、
+  SPI 三件齐全、跨插件零引用，暂存目录正确时 `run-demo.sh`/`run-spring-demo.sh` 端到端
+  全绿（19 与 5 条 finding，断言全过）；目录错了会在启动前被一条可读的 `FAIL` 拦住，
+  而不是在 JVM 里变成「钩子不响」。**这一维度不存在发布阻断**，但按 6.4 的提示，它不覆盖
+  §2 的底座代差问题。
