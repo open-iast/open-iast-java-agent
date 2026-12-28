@@ -7,7 +7,7 @@
 identity 消失了——`int`/`long`/`float`/`char`/`boolean` 是寄存器里的**值**，赋值、传参、
 存数组全是复制一份比特，任何 identity 方案都无从挂起。
 
-典型链路（`open-iast-taint-bench` 的 `Shapes.intRoundTrip`）：
+典型链路（独立污点传播靶场的 `Shapes.intRoundTrip`）：
 
 ```java
 int n = raw.length() + 10086;   // raw 是请求参数；length() 返回 int；+ 又是 int
@@ -91,7 +91,7 @@ java -Dweavergirl.taint.derivedArithmetic=true \
 `Derived` 里 `static String go(String raw) { float n = raw.length() + 10086.5F; return "v" + n; }`
 在打完这一轮补丁的 agent 上得到 `out=v10092.5 tainted=true`。
 
-靶场（`open-iast-taint-bench`）对应用例由 NO_REPORT 变 REPORT：
+靶场（独立污点传播靶场）对应用例由 NO_REPORT 变 REPORT：
 
 ```
 al-int-round-trip        REPORT

@@ -140,7 +140,7 @@ and the README's scope notes.
   request-supplied id with no ownership check" signal, with an authorizer acting as the
   suppressing sanitiser.
 - **Two report paths** (`collector/`): a JSONL file for offline use, or batches POSTed to the
-  open-iast-console ingest API with the agent key (fingerprint de-duplicated server-side).
+  the console ingest API with the agent key (fingerprint de-duplicated server-side).
   Every line carries the entry route, client IP and the application call stack.
 - **Triage layer** (`triage/`, optional plugin): heuristic judgement offline, or an LLM
   judgement through the generic `ai/` foundation; writes its verdicts alongside the findings.

@@ -22,7 +22,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * class loader: the plugin feeds it JSON lines, it turns them into batches, and the flusher
  * thread posts them. Everything that can block on the network happens off the request thread.
  *
- * <p>The channel's contract with the console (see {@code open-iast-console}'s ingest API):
+ * <p>The channel's contract with the console (see the console's ingest API):
  *
  * <ul>
  *   <li>One POST carries {@code batchId}, the agent's self-description ({@code agent} block),

@@ -56,7 +56,7 @@ IAST 的痛点，也是 DongTai 用巨大字节码引擎硬扛的原因。我们
 > 的 `final_2026_12_15_r2` 与 [`taint-problems/12-native-asm-jdk-hooks.md`](taint-problems/12-native-asm-jdk-hooks.md)
 > 为准。
 
-（2026-12-06 时点）`open-iast-taint-bench` 2812 条用例逐条回放。
+（2026-12-06 时点）独立污点传播靶场 2812 条用例逐条回放。
 
 > **运行说明（重要）**：底座当前把自研织入引擎（`SelfTransformer`）设为默认，它在"定义路径"
 > 上对本仓库的 Jetty 靶场主类会造成重复定义（`LinkageError: attempted duplicate class
@@ -167,7 +167,7 @@ advice**，污点到此处即断——这正是最典型的"传着传着就没�
 
 ## 三·一、2026-12-13 一轮：原始值（数字/字符/数组槽）的派生传播
 
-上一轮之后，`open-iast-taint-bench` 的实测评（全部 3351 条逐条回放 + 该靶场新加的
+上一轮之后，独立污点传播靶场的实测评（全部 3351 条逐条回放 + 该靶场新加的
 StateSpace 家族）把剩下的漏报收窄到一处：**数据被压成"比特"后再渲染回文本**。
 
 `int n = raw.length() + 10086; return "v" + n;` —— `n` 是 `int`，没有 identity；`raw.length()`

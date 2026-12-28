@@ -339,7 +339,7 @@ request identity 回退到 `Taint.currentScopeId()`（现在 `criterion` 记录�
 
 ### 3.1 先说结论：`/cases.json` 的 `status` 是一个**静态标签**，不是当前读数
 
-`open-iast-taint-bench` 里每条的 `status` 由源码里的 `addGap()` / `.gap()` 声明（
+独立污点传播靶场 里每条的 `status` 由源码里的 `addGap()` / `.gap()` 声明（
 `MatrixCases.java:189` 的 `GAPS` 表与各 `cases/*.java` 里的 `.gap()`），表示**写用例那一刻**
 引擎实测的结果。`config/case-golden.json` 才是驱动脚本用来断言「引擎今天做什么」的记录。
 

@@ -66,7 +66,7 @@ SIGSEGV，底座在 `TaintInstrumentation` 挂 `GZIPInputStream` 处的注释有
 - **症状**：`String.codePoints().toArray()` 与 `String.chars().toArray()` 返回的数组 `Taint.isTainted=false`，
   继 `new String(int[],int,int)` 也 false；`Stream` 本身是 TAINTED（`String.codePoints()` 的 advice 生效），
   断在终端 `toArray()`。
-- **靶场对应**：`open-iast-taint-bench` 20 条 DIFF 全部同根因 —— `str-ctor-codepoint` 与
+- **靶场对应**：独立污点传播靶场 20 条 DIFF 全部同根因 —— `str-ctor-codepoint` 与
   19 条 `mx-ctorCodepoint-*`（sql/command-execution/xss/ssrf/template/ldap/deserialization/
   path-traversal/redirect/hql/xpath/xxe/jndi/nosql/smtp/el/reflection/file-write/redos），
   `recorded=REPORT / actual=NO_REPORT`（`git show HEAD:config/case-golden.json` 里同为 `REPORT`，
@@ -130,7 +130,7 @@ SIGSEGV，底座在 `TaintInstrumentation` 挂 `GZIPInputStream` 处的注释有
 
 ## 与靶场 20 条 DIFF 的对应（已归零）
 
-`open-iast-taint-bench` 的 `drive-cases.py` 在 2026-12-27 修复前跑 `3527 cases; 3507 match; 20 differ`，
+独立污点传播靶场的 `drive-cases.py` 在 2026-12-27 修复前跑 `3527 cases; 3507 match; 20 differ`，
 20 条全部是 `str-ctor-codepoint` + `mx-ctorCodepoint-*` 族，也就是缺口 1 的级联
 （`codePoints().toArray()` 无标记 → `new String(int[])` 无源 → 19 个 sink 全部 NO_REPORT）。
 

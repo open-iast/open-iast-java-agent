@@ -23,7 +23,7 @@ bootstrap 清单）。
 
 ## 2. 切点在 console 上可视化编辑
 
-console（open-iast-console）新增 `hook_rule` 表（Flyway `V4__hook_rule.sql`）与两组 API：
+console新增 `hook_rule` 表（Flyway `V4__hook_rule.sql`）与两组 API：
 
 | 角色 | 接口 |
 |---|---|

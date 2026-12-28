@@ -1,6 +1,6 @@
 {
  "date": "2026-12-13",
- "bench": "open-iast-taint-bench @ 3351 cases",
+ "bench": "taint-propagation bench @ 3351 cases",
  "adaptiveSampling": false,
  "engine": {
   "agent": "weaver-girl-agent 1.1.0 (snapshot with derived-value + array-store)",
@@ -62,7 +62,7 @@
   "CORRECTION": "EARLIER ATTRIBUTION WAS WRONG. The cfx/st2 gaps were not a bench rule/class mismatch nor a WIP class-loading interaction: the private bench copy I measured was stale and still carried a duplicated \"sanitizers: branch\" entry (the current bench repo deliberately does NOT rule those carriers and says so in its config). A same-id entry in sanitizers overrides the propagators entry in RuleSet.byId, turning a [P0]->[R] carrier into a tag stripper. Against a fresh copy of the current bench repo, cf-branch-tainted, cfx-branch/ternary/switch/catch/finally, st2-threadLocal and id2-clone all report, and cf-branch-clean stays silent. Product-side hardening added: RulePackLoader now warns on a rule id reused across sections."
  },
  "final_2026_12_14": {
-  "bench": "open-iast-taint-bench @ 3349 cases (10 gzipDecompressed skipped: reproducible native crash on this host)",
+  "bench": "taint-propagation bench @ 3349 cases (10 gzipDecompressed skipped: reproducible native crash on this host)",
   "engine": "weaver-girl-agent 1.1.0 + open-iast plugins; -Dweavergirl.taint.derivedArithmetic=true, -Dweavergirl.taint.arrayStore=true -Dweavergirl.taint.arrayStorePackages=com.example.taintbench, adaptiveSampling=false",
   "handwritten": {
    "cases": 2899,
@@ -109,7 +109,7 @@
   }
  },
  "final_2026_12_15": {
-  "bench": "open-iast-taint-bench @ 3527 cases (10 df-gzipDecompressed skipped: reproducible native Deflater SIGSEGV)",
+  "bench": "taint-propagation bench @ 3527 cases (10 df-gzipDecompressed skipped: reproducible native Deflater SIGSEGV)",
   "engine": "weaver-girl-agent 1.1.0 + open-iast plugins, -Dweavergirl.taint.derivedArithmetic=true -Dweavergirl.taint.arrayStore=true -Dweavergirl.taint.arrayStorePackages=com.example.taintbench, adaptiveSampling=false",
   "measured": {
    "cases": 3517,
@@ -152,7 +152,7 @@
   "engine_patch": "docs/taint-problems/patches/2026-12-15-taint-chain-fixes.patch"
  },
  "final_2026_12_15_r2": {
-  "bench": "open-iast-taint-bench @ 3527 cases; 11 skipped (10 df-gzipDecompressed: native Deflater SIGSEGV; 1 ck-reflect-arraySetGetReflect: JIT intrinsic flakiness under arrayStore)",
+  "bench": "taint-propagation bench @ 3527 cases; 11 skipped (10 df-gzipDecompressed: native Deflater SIGSEGV; 1 ck-reflect-arraySetGetReflect: JIT intrinsic flakiness under arrayStore)",
   "engine": "weaver-girl-agent 1.1.0 + open-iast plugins; -Dweavergirl.taint.derivedArithmetic=true -Dweavergirl.taint.arrayStore=true -Dweavergirl.taint.arrayStorePackages=com.example.taintbench; adaptiveSampling=false",
   "measured": {
    "cases_run": 3516,

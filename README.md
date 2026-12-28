@@ -53,7 +53,7 @@ through the base's registry, `registerSinkSensor` / `registerCallSiteSensor`
 ### Taint propagation (the base's engine, reused)
 
 The base's `taint=true` handles JDK-internal String, container, thread and process propagation.
-On the 3516 measured cases of `open-iast-taint-bench` (of 3527, 11 skipped: a platform boundary and
+On the 3516 measured cases of the taint-propagation bench (of 3527, 11 skipped: a platform boundary and
 an intrinsic that cannot be woven safely) there are **zero real propagation gaps** and 7 known
 false positives, all recorded trade-offs (re-verified 2026-12-15). The product only fills what the
 base cannot see: application-level **propagator** rules (mappers, DTO copies, `Map.put`,
@@ -80,7 +80,7 @@ Rule syntax is in [docs/rules.md](docs/rules.md).
 ### Reporting and the console
 
 - **Offline JSONL**: one line per finding, `target/open-iast-findings.jsonl`.
-- **Console**: batched POSTs to `open-iast-console`'s agent ingest API, deduped by fingerprint.
+- **Console**: batched POSTs to the console's agent ingest API, deduped by fingerprint.
   Each finding carries `entryRoute` (e.g. `GET /orders/42`), `clientIp` and the application
   stack, so it can be filed against a specific API.
 - **The reporting channel**: the collector's request path only appends; a daemon thread posts
@@ -193,7 +193,7 @@ rule pack, the product still grades the base's built-in SQL, command and other s
 | CI jobs, demo assertions and the Feishu card (secrets stay in Actions) | [docs/ci.md](docs/ci.md) |
 | Release history | [CHANGELOG.md](CHANGELOG.md) |
 | What is known broken in this version, and why | [KNOWN-ISSUES.md](KNOWN-ISSUES.md) |
-| The web console: ingest API and the UI findings land in | [open-iast-console](https://github.com/open-iast/open-iast-console) |
+| The companion web console (ingest API + UI findings) | a separate repository, not yet public |
 
 ## Modules
 
@@ -239,10 +239,10 @@ Both steps run automatically on every push and pull request:
 The engine itself is verified continuously by two separate benches (same organisation,
 separate repositories, not in this repo):
 
-- `open-iast-taint-bench` — 3527 cases where coverage itself is the test; re-verified 2026-12-15
+- the taint-propagation bench — 3527 cases where coverage itself is the test; re-verified 2026-12-15
   at 3516 run / 11 skipped (a native boundary and a JIT flake, both documented), **zero real
   propagation gaps**, 7 known false positives (recorded trade-offs).
-- `open-iast-idor-bench` — the IDOR value-tracking and cross-request bench.
+- the IDOR bench — the IDOR value-tracking and cross-request bench.
 
 ## Requirements
 

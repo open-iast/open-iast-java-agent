@@ -47,7 +47,7 @@ sink 的"调用前 / 调用点"检查都通过底座注册表 `registerSinkSenso
 ### 污点传播（复用底座引擎）
 
 底座的 `taint=true` 负责 JDK 内部的字符串、容器、线程与进程传播。在
-`open-iast-taint-bench` 的 3516 条实测用例（共 3527 条，11 条跳过：一条平台边界、
+独立污点传播靶场的 3516 条实测用例（共 3527 条，11 条跳过：一条平台边界、
 一条无法安全织入的 intrinsic）上，**真实传播漏报为 0**，已知误报 7 条（全部是有记录的
 取舍，见 [docs/taint-problems/12-native-asm-jdk-hooks.md](docs/taint-problems/12-native-asm-jdk-hooks.md)）；
 2026-12-15 复核。产品层只补底座看不见的部分：应用方法级的 **propagator** 规则（mapper、
@@ -73,7 +73,7 @@ DTO 拷贝、`Map.put`、序列化边界…）。
 ### 上报与控制台
 
 - **离线 JSONL**：每条 finding 一行，`target/open-iast-findings.jsonl`。
-- **控制台**：批量 POST 到 `open-iast-console` 的 agent 上报接口，控制台按指纹去重。
+- **控制台**：批量 POST 到配套控制台的 agent 上报接口，控制台按指纹去重。
   同一条 finding 同时携带 `entryRoute`（如 `GET /orders/42`）、`clientIp` 与应用调用栈，
   便于把 finding 归到具体 API。
 - **上报信道**：请求线程只做入队，独立守护线程按控制台的批次上限发送，缓冲区同时受条数与
@@ -181,7 +181,7 @@ cat target/open-iast-findings.jsonl
 | 版本变更记录 | [CHANGELOG.md](CHANGELOG.md) |
 | 本版已知问题与原因 | [KNOWN-ISSUES.md](KNOWN-ISSUES.md) |
 
-| 配套 Web 控制台：上报接口与 UI | [open-iast-console](https://github.com/open-iast/open-iast-console) |
+| 配套 Web 控制台（上报接口 + UI） | 独立仓库，尚未公开 |
 
 ## 模块
 
@@ -223,10 +223,10 @@ cat target/open-iast-findings.jsonl
 
 引擎本身由两个独立靶场持续验证（同组织下的单独仓库，不在本仓库内）：
 
-- `open-iast-taint-bench` —— 3527 条用例，覆盖度本身即测试；2026-12-15 复核为
+- 独立污点传播靶场 —— 3527 条用例，覆盖度本身即测试；2026-12-15 复核为
   3516 实跑 / 11 跳过（一条原生边界、一条 JIT 偶发，均有文档记录），**真实传播漏报 0**，
   已知误报 7 条（有记录的取舍）。
-- `open-iast-idor-bench` —— IDOR 的值追踪与跨请求比对靶场。
+- 独立 IDOR 靶场 —— IDOR 的值追踪与跨请求比对靶场。
 
 ## 环境要求
 

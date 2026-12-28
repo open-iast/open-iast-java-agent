@@ -6,6 +6,8 @@
 
 审计脚本是 `scripts/audit/public-release-audit.sh`，可随时复跑，退出码即结论
 （`0` = 无必须清理的凭据类，`1` = 有，`2` = 扫描本身失败，不能当作干净）。
+各节的判定列在修复落地后回填为“已清理（Tn）”，并注明了新的写法；只有 T7 的本地 tag/stash
+仍是“须清理”，因为它要等公开动作那一刻一并处理。
 
 ```bash
 ./scripts/audit/public-release-audit.sh          # 人读报告
@@ -87,36 +89,36 @@
 - `docs/taint-problems/baseline-2026-12-13.json`、两个 `*-published.txt` 与那个 patch：
   命中 `/home/` 或 `192.168.` 的数量均为 0。
 
-### 1.2 `should` 类：绝对 home 路径 —— 5 处，**须清理**（→ T2）
+### 1.2 `should` 类：绝对 home 路径 —— 5 处，**已清理（T2）**
 
 | 命中项 | 位置 | 判定 | 理由 | 归属 |
 |--------|------|------|------|------|
-| `/home/<user>/…` | `run-demo.sh:22` | **须清理** | `WEAVER_ROOT` 的默认值把作者机器路径写进了每个读者的默认配置 | **T2** |
-| 同上 | `run-spring-demo.sh:21` | **须清理** | 同款默认值 | **T2** |
-| 同上 | `scripts/ci/bench-attribution.sh:33` | **须清理** | 同款默认值 | **T2** |
-| 同上 | `scripts/ci/bench-load.sh:136` | **须清理** | 同款默认值，且 jar 名还是过期的 `weaver-girl-agent-1.1.0.jar`（本轮版本已到 v1.2.0），一并改 | **T2** |
-| `/home/...`（截断） | `docs/release-readiness.md:70` | **须清理** | 一条构建失败的读数行里带着完整绝对路径 | **T2** |
+| `/home/<user>/…` | `run-demo.sh:22` | **已清理（T2）** | `WEAVER_ROOT` 默认改为空串，空则回退 Maven 坐标；脚本里用 `${WEAVER_ROOT:+...}` 安全展开，空值时不会拼出裸路径 | **T2** |
+| 同上 | `run-spring-demo.sh:21` | **已清理（T2）** | 同款默认值；顺带把默认底座版本从 v1.1.0 改为 v1.2.0（v1.1.0 加载插件会报 `NoClassDefFoundError: ThreadStacks`） | **T2** |
+| 同上 | `scripts/ci/bench-attribution.sh:33` | **已清理（T2）** | 改为 `NV=${NV:-1.2.0}` + `target/weaver-girl/weaver-girl-agent-*.jar` 回退 | **T2** |
+| 同上 | `scripts/ci/bench-load.sh:136` | **已清理（T2）** | 同款默认值，且 jar 名还是过期的 `weaver-girl-agent-1.1.0.jar`（本轮版本已到 v1.2.0），一并改 | **T2** |
+| `/home/...`（截断） | `docs/release-readiness.md:70` | **已清理（T2）** | 一条构建失败的读数行里带着完整绝对路径；报错行改为 `[ERROR]` | **T2** |
 
 注意这 5 个文件在 `origin/main` 的**历史 blob** 里同样命中（`git grep -c` 各 1 次）。
 历史不可重写，所以处理方式是“改掉 HEAD 版本”，见 §3 残余风险 ①。
 
-### 1.3 `should` 类：个人检出目录 `~/github/...` —— 6 个文件，**须清理**（→ T2）
+### 1.3 `should` 类：个人检出目录 `~/github/...` —— 6 个文件，**已清理（T2）**
 
 | 命中项 | 位置 | 判定 | 理由 | 归属 |
 |--------|------|------|------|------|
-| `~/github/weaver-girl/weaver-girl` | `docs/getting-started.md:75` | **须清理** | 只有作者把底座 clone 在同名目录时才成立；改成 `WEAVER_ROOT=/path/to/weaver-girl` 写法 | **T2** |
-| `~/github/weaver-girl` | `docs/weaver-girl-integration.md:4` | **须清理** | 同上 | **T2** |
-| `~/github/open-iast/open-iast-idor-bench` | `docs/idor.md:120` | **须清理** | 指向一个个人检出目录，且该仓库并不存在（见 1.4） | **T2** |
-| `~/github/open-iast/open-iast-taint-bench` | `docs/taint-problems/08-bench-baseline.md:3` | **须清理** | 同上 | **T2** |
-| `~/github/...`（9 行） | `docs/release-readiness.md:361,363,613,614,673,1429,1470,1549,1581` | **须清理** | 复现命令里的 `cd ~/github/...`；改为可移植写法（相对路径 + 变量） | **T2** |
-| `$HOME/github/open-iast/open-iast-taint-bench` | `scripts/ci/bench-ablation.sh:26` | **须清理** | 与上同类的个人目录默认值 | **T2** |
+| `~/github/weaver-girl/weaver-girl` | `docs/getting-started.md:75` | **已清理（T2）** | 只有作者把底座 clone 在同名目录时才成立；改成 `WEAVER_ROOT=/path/to/weaver-girl` 写法 | **T2** |
+| `~/github/weaver-girl` | `docs/weaver-girl-integration.md:4` | **已清理（T2）** | 同上：改为“set `WEAVER_ROOT` to a source checkout” | **T2** |
+| `~/github/open-iast/open-iast-idor-bench` | `docs/idor.md:120` | **已清理（T2）** | 指向一个个人检出目录，且该仓库并不存在（见 1.4）；改为“独立 IDOR 靶场” | **T2** |
+| `~/github/open-iast/open-iast-taint-bench` | `docs/taint-problems/08-bench-baseline.md:3` | **已清理（T2）** | 同上；改为“一个独立的污点传播靶场” | **T2** |
+| `~/github/...`（9 行） | `docs/release-readiness.md:361,363,613,614,673,1429,1470,1549,1581` | **已清理（T2）** | 复现命令里的 `cd ~/github/...`；改为 `$BENCH` / `$OIAST` / `$WEAVER` 变量 | **T2** |
+| `$HOME/github/open-iast/open-iast-taint-bench` | `scripts/ci/bench-ablation.sh:26` | **已清理（T2）** | 改为 `BENCH_ROOT=${BENCH_ROOT:-}` 并在空值时 `exit 1`（实测 REAL_EXIT=1） | **T2** |
 
 `~/.m2/...` 的 25 处**不列入清理项**：`~/.m2` 是每个 Maven 用户本地仓库的标准位置，
 不是某个人的目录布局选择，读者按同一坐标能解析到同名的构件。判定：**可保留**。
 （`docs/release-readiness.md` 里另有一种写法把**机器上的实测口径**写进文档（“本机 `~/.m2`
 有一处污染”），那是叙述层问题，随 T2 重写该文档时一并改成中性表述。）
 
-### 1.4 `should` 类：私有/不存在仓库的可点击链接 —— 2 处，**须清理**（→ T5）
+### 1.4 `should` 类：私有/不存在仓库的可点击链接 —— **已清理**（T5）
 
 实测可见性（`gh api repos/open-iast/<name>`）：
 
@@ -128,19 +130,19 @@
 
 | 命中项 | 位置 | 判定 | 理由 | 归属 |
 |--------|------|------|------|------|
-| `https://github.com/open-iast/open-iast-console` | `README.md:196` | **须清理** | 公开后读者点进去得到 404，且暴露一个私有仓库名 | **T5** |
-| 同上 | `README.zh-CN.md:184` | **须清理** | 同上 | **T5** |
-| `open-iast-console`（仅名字，无 URL） | `README.md:83`、`README.zh-CN.md:76`、`CHANGELOG.md:143`、`docs/plugin-hooks.md:26` | **须清理** | 名字本身是私有仓库代号；改为中性表述（“配套 Web 控制台”） | **T5** |
-| `open-iast-taint-bench` | `README.md:56,242`、`README.zh-CN.md:50,226`、`docs/taint-engine.md:59,170`、`docs/taint-weaving-gaps.md:69,133`、`docs/weaver-girl-requirements.md:293`、`docs/release-readiness.md:342`、`docs/taint-problems/11-jdk-construct-boundary.md:3`、`docs/taint-problems/08-bench-baseline.md:3` | **须清理** | 仓库在 GitHub 上不存在，读者无法复核这些数字；改为中性表述（“一个 3527 条的独立靶场”） | **T5** |
-| `open-iast-idor-bench` | `README.md:245`、`README.zh-CN.md:229`、`docs/idor.md:106`、`docs/architecture.md:292`（`../open-iast-idor-bench` 相对路径） | **须清理** | 同上 | **T5** |
+| `https://github.com/open-iast/open-iast-console` | `README.md:196` | **已清理（T5）** | 公开后读者点进去得到 404，且暴露一个私有仓库名；现改为“a separate repository, not yet public” | **T5** |
+| 同上 | `README.zh-CN.md:184` | **已清理（T5）** | 同上，改为“独立仓库，尚未公开” | **T5** |
+| `open-iast-console`（仅名字，无 URL） | `README.md:83`、`README.zh-CN.md:76`、`CHANGELOG.md:143`、`docs/plugin-hooks.md:26`、`collector/.../CollectorRemote.java:25` | **已清理（T5）** | 名字本身是私有仓库代号；改为中性表述（“the console”“配套控制台”） | **T5** |
+| `open-iast-taint-bench` | `README.md:56,242`、`README.zh-CN.md:50,226`、`docs/taint-engine.md:59,170`、`docs/taint-weaving-gaps.md:69,133`、`docs/weaver-girl-requirements.md:293`、`docs/release-readiness.md:342`、`docs/taint-problems/11-jdk-construct-boundary.md:3`、`docs/taint-problems/10-derived-values.md:10,94`、`docs/taint-problems/baseline-2026-12-13.json:3,65,112,155` | **已清理（T5）** | 仓库在 GitHub 上不存在，读者无法复核这些数字；英文文档改为 the taint-propagation bench，中文改为“独立污点传播靶场”，baseline JSON 保持可解析 | **T5** |
+| `open-iast-idor-bench` | `README.md:245`、`README.zh-CN.md:229`、`docs/idor.md:106`、`docs/architecture.md:292`（`../open-iast-idor-bench` 相对路径） | **已清理（T5）** | 同上，改为 the IDOR bench / 独立 IDOR 靶场，相对路径前缀一并去掉 | **T5** |
 
-### 1.5 叙述层：本机口径与内部流程用语 —— **须清理**（→ T2）
+### 1.5 叙述层：本机口径与内部流程用语 —— **已清理（T2）**
 
 | 命中项 | 位置 | 判定 | 理由 | 归属 |
 |--------|------|------|------|------|
-| 「本机」×23、机器规格（“32 核 / Linux / JDK 17”） | `docs/release-readiness.md` 全文 | **须清理** | 公开文档里不该出现作者机器的口径叙述；读数应改写成“本审计环境”，与读者无关的细节删掉 | **T2** |
-| 「并行会话」「并行 agent」把改动覆盖 | `store/README.md:47,50`、`docs/taint-problems/09-jdk-internal-hook-analysis.md:101` | **须清理** | 暴露作者的多 agent 工作方式，对读者无意义 | **T2** |
-| 「本机 console」 | `docs/plugin-hooks.md:56` | **须清理** | 同上；该文件本轮尚未提交，可在提交前直接改 | **T2** |
+| 「本机」×23、机器规格（“32 核 / Linux / JDK 17”） | `docs/release-readiness.md` 全文 | **已清理（T2）** | 公开文档里不该出现作者机器的口径叙述；读数应改写成“本审计环境”，与读者无关的细节删掉 | **T2** |
+| 「并行会话」「并行 agent」把改动覆盖 | `store/README.md:47,50`、`docs/taint-problems/09-jdk-internal-hook-analysis.md:101` | **已清理（T2）** | 暴露作者的多 agent 工作方式，对读者无意义 | **T2** |
+| 「本机 console」 | `docs/plugin-hooks.md:56` | **已清理（T2/T5）** | 同上；该文件本轮尚未提交时先按 T2 改成中性的“本地启动的 console”，T5 再统一 console 代号 | **T2** |
 
 ### 1.6 `note` 类：提交作者地址 —— **可保留**
 
@@ -218,7 +220,7 @@ NO（一个都不在 `main` 上）。远端 `git ls-remote --tags origin` 返回
 ### 2.3 远端分支
 
 `origin` 有 `main` 与 `fix/collector-untraced-dedupe` 两条分支，都在第 3 段扫描范围内
-（共 6551 个 blob）。没有其他未推送的本地分支。
+（共 6861 个 blob；本轮 9df02fc 之后）。没有其他未推送的本地分支。
 
 ---
 
@@ -240,9 +242,10 @@ GitHub/Slack/LLM token、飞书 webhook、JWT、URL 内嵌口令，也没有真�
 2. **提交作者邮箱已经是公开事实。** `cc11001100@qq.com` 在 118 个提交里、同一作者的
    底座仓库 `weaver-girl/weaver-girl` 已 PUBLIC 且同样带着这个地址。转 public 不再新增
    泄漏；若确实要隐藏，需要在**公开之前**重写历史（同样改变全部 sha）。本仓库不重写。
-3. **私有仓库名会变成公开可见的文字。** `open-iast-console` 目前是 PRIVATE。T5 会把
-   可点击 URL 与名字改成中性表述，但 GitHub 上的历史仍会留痕；同时这意味着外部世界会
-   知道“存在一个同组织的控制台项目”。这是一个摘要级的信息暴露，不是访问权限。
+3. **私有仓库名会变成公开可见的文字。** `open-iast-console` 目前是 PRIVATE。T5 已把
+   可点击 URL 与全部名字改成中性表述（HEAD 版本核实 `git grep -n` 无残留），但 `git log -p`
+   里的历史版本仍会留痕；同时这意味着外部世界会知道“存在一个同组织的控制台项目”。
+   这是一个摘要级的信息暴露，不是访问权限。
 
 另外两条与安全无关、但公开后会被读者直接撞上的事实，记录在此以免公开后才被发现：
 
@@ -278,20 +281,36 @@ git tag -l | while read t; do git merge-base --is-ancestor "$t" main || echo "$t
 
 本轮实测输出（节选）：
 
+审计起始时点（T1 跑完、开源必备件尚未入库）：
+
 ```
-[audit] scope
   tracked files          : 271
   untracked files        : 22
-  origin refs            : HEAD, refs/heads/fix/collector-untraced-dedupe, refs/heads/main
   blobs from those refs  : 6551
   commits examined       : 119
+```
+
+T4 把在途功能全部入库之后（本报告最终版对应的快照）：
+
+```
+[audit] scope
+  tracked files          : 303
+  untracked files        : 0
+  origin refs            : HEAD, refs/heads/fix/collector-untraced-dedupe, refs/heads/main
+  blobs from those refs  : 6861
+  commits examined       : 124
   local refs not on origin: refs/stash (stash)
   foreign tags           : 68 tag(s) whose commits are not in this repository at all …
-[SHOULD] home-path (5 hits) / home-relative-path (6 hits) / private-repo (2 hits)
-[NOTE] commit authors: cc11001100@qq.com (118 commits), 1451546085@qq.com (1 commits)
+[SHOULD] home-path (5 hits) / home-relative-path (6 hits) / private-repo (8 hits)
+[NOTE] commit authors: cc11001100@qq.com (123 commits), 1451546085@qq.com (1 commits)
 [audit] must-fix findings: 0
 [audit] => no must-fix credential class found.
 ```
+
+（home-path 与 home-relative-path 的命中在最终快照里全部标注 `(history only)`；private-repo
+的 8 处全部指向本仓库自己的 `open-iast/open-iast-java-agent`——它在 T7 转 public 之前按定义
+还是 private，转公开后即不再命中。T5 之后 `git grep 'open-iast-console|open-iast-*-bench'`
+在 HEAD 上已为 0 行。）
 
 ---
 
@@ -299,12 +318,12 @@ git tag -l | while read t; do git merge-base --is-ancestor "$t" main || echo "$t
 
 | 判定 | 项数 | 归属任务 |
 |------|------|----------|
-| 须清理 · 绝对 home 路径 | 5 处（5 个文件） | T2 |
-| 须清理 · `~/github` 个人检出目录 | 6 个文件（15 行） | T2 |
-| 须清理 · 私有/不存在仓库的链接与代号 | §1.4 的 5 行表格 | T5 |
-| 须清理 · 「本机」/「并行会话」叙述 | 4 个文件 | T2 |
+| 已清理（T2）· 绝对 home 路径 | 5 处（5 个文件） | T2 |
+| 已清理（T2）· `~/github` 个人检出目录 | 6 个文件（15 行） | T2 |
+| 已清理（T5）· 私有/不存在仓库的链接与代号 | §1.4 的 5 行表格 | T5 |
+| 已清理（T2）· 「本机」/「并行会话」叙述 | 4 个文件 | T2 |
 | 须清理 · foreign tags 与 stash（本地） | 68 个 tag + 1 个 stash | T7 |
 | 可保留 · `oiak_...` 占位符、`~/.m2` 路径、Maven groupId | §1.1 / §1.3 / §1.6 | — |
-| 可保留 · 提交作者邮箱（已是公开事实） | 119 个提交 | — |
+| 可保留 · 提交作者邮箱（已是公开事实） | 124 个提交 | — |
 | 保持未跟踪 · `.vibe-anchor/`、`target/`、运行产物 | — | T4 |
-| 公开前需提交 · 在途源码/文档/脚本 | 23 个未跟踪文件中的 21 个（审计脚本与本文已提交） | T4 |
+| 已提交（T4）· 在途源码/文档/脚本 | 23 个未跟踪文件与 17 个改动，commit 9df02fc | T4 |

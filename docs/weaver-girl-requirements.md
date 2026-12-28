@@ -290,7 +290,7 @@ self 引擎在 `MethodWeaver.weave` 产出新字节时记入 `wovenClasses`（�
 
 ### 现象
 `String.charAt(i) → StringBuilder.append(char)` 的逐字符重建，污点在 `append(char)` 处断掉。
-靶场 `open-iast-taint-bench` 的 `x-sink` 空间里，`sql` 汇（整值判定、与载荷内容无关）在全部
+靶场独立污点传播靶场的 `x-sink` 空间里，`sql` 汇（整值判定、与载荷内容无关）在全部
 59 个 transport 中**只有 #40 `charAtRebuild` 和 #45 `codePointRebuild` 两条持续断流**，其余 57 条全通；
 `x-jdk` 的 `text.codePointToString` 同因整列漏报。这不是内容检查误判，是纯传播断链。
 

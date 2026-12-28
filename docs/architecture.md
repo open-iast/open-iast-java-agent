@@ -289,7 +289,7 @@ chain does not pin its intermediate texts; the repeat loop collapses and still e
 
 ## Verification benches (outside this repo, under the open-iast org dir)
 
-- `../open-iast-idor-bench` — IDOR shapes, asserting the identity/resource correlation.
-- `../open-iast-taint-bench` — taint-propagation shapes (12 endpoints: direct/method/bean/
+- the IDOR bench — IDOR shapes, asserting the identity/resource correlation.
+- the taint-propagation bench — taint-propagation shapes (12 endpoints: direct/method/bean/
   container/format/split/trim/thread/amplify/encode + two controls), with `verify.sh` asserting
   hit/miss per shape. Use it to catch propagation regressions the demo's seven sinks would miss.

@@ -103,7 +103,7 @@ authorization"。自动化检测的抽象模型普遍是三种之一：
 被 taint 的参数值，对象访问处按值比对。这样 `Integer.parseInt(rawId)` 到 DAO 也能被识别。
 净化器同时清掉值表，所以"解析后的 id"也会因鉴权而干净。
 
-这正是靶场 `open-iast-idor-bench` 的 `/order-parsed` 用例验证的：String 重载和 int 重载都报，
+这正是靶场 独立 IDOR 靶场 的 `/order-parsed` 用例验证的：String 重载和 int 重载都报，
 `/order-owned`（先鉴权）都不报。
 
 模块组成：
