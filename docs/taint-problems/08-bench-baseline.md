@@ -1,6 +1,6 @@
 # 污点传播引擎评测：taint bench 基线
 
-> 靶场：`~/github/open-iast/open-iast-taint-bench`（1850 个 case，`drive-cases.py` 逐 case 回放，
+> 靶场：一个独立的污点传播靶场（1850 个 case，`drive-cases.py` 逐 case 回放，
 > 对比 `expect`（正确引擎应报）与实测 `actual`）。评测指标：COVERED / GAP（漏报）/ INACCURACY（误报）。
 
 ## 〇、本轮权威评测结果（1850 case，官方 drive-cases 串行回放）

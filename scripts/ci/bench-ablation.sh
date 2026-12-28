@@ -23,7 +23,12 @@ PORT_AL=${2:-19297}
 PORT_NOSERDE=${3:-19298}
 PORT_EMPTY_AL=${4:-19299}   # propagators emptied + only the three al-* rules
 OUT=${OUT:-/tmp/ablation}
-BENCH_ROOT=${BENCH_ROOT:-$HOME/github/open-iast/open-iast-taint-bench}
+# No default: the bench repository is not part of this repo, so its path must be given.
+BENCH_ROOT=${BENCH_ROOT:-}
+if [ -z "$BENCH_ROOT" ]; then
+  echo "ERROR: BENCH_ROOT must point at the bench repository (it is not part of this repo)" >&2
+  exit 1
+fi
 OIAST_ROOT=${OIAST_ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
 WEAVER_VERSION=${WEAVER_VERSION:-1.2.0}
 M2=${M2:-$HOME/.m2/repository/io/github/cc11001100}

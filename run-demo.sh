@@ -8,18 +8,18 @@
 #
 # The base agent jar and the capability plugins this product relies on are looked up in this order:
 #
-#   1. a base checkout built from source — $WEAVER_ROOT/weaver-girl-agent/target (default
-#      ../weaver-girl/weaver-girl);
+#   1. a base checkout built from source — set WEAVER_ROOT to the weaver-girl checkout;
 #   2. Maven resolution from JitPack, using the coordinates in the root pom.
 #
-# The second path is what makes the demo runnable from a fresh clone: nothing has to sit next to
-# this repository.
+# There is no default for WEAVER_ROOT: a source build is opt-in, so the second path is what
+# makes the demo runnable from a fresh clone with nothing else set up.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 PORT=${PORT:-18080}
 MVN_FLAGS=${MVN_FLAGS:--q}
-WEAVER_ROOT=${WEAVER_ROOT:-/home/cc11001100/github/weaver-girl/weaver-girl}
+# Empty means "no source checkout": the `-f` test below then falls through to Maven.
+WEAVER_ROOT=${WEAVER_ROOT:-}
 # Must match the root pom's weaver-girl.groupId / weaver-girl.version (the default is JitPack's
 # coordinates; a local install overrides the group id). The version is the release tag JitPack
 # publishes. A user may pass either the tag (`v1.2.0`) or the plain number (`1.2.0`): the number is
@@ -47,8 +47,8 @@ esac
 WEAVER_ARGS=(-Dweaver-girl.groupId="$WEAVER_GROUP_ID" -Dweaver-girl.version="$WEAVER_COORD")
 JITPACK_ARGS=(-Dweaver-girl.groupId="$WEAVER_GROUP_ID" -Dweaver-girl.version="$WEAVER_TAG")
 
-AGENT_JAR="$WEAVER_ROOT/weaver-girl-agent/target/weaver-girl-agent-$WEAVER_NUMBER.jar"
-if [ -f "$AGENT_JAR" ] && [ -d "$WEAVER_ROOT/weaver-girl-agent/target/plugins" ]; then
+AGENT_JAR="${WEAVER_ROOT:+$WEAVER_ROOT/weaver-girl-agent/target/weaver-girl-agent-$WEAVER_NUMBER.jar}"
+if [ -n "$WEAVER_ROOT" ] && [ -f "$AGENT_JAR" ] && [ -d "$WEAVER_ROOT/weaver-girl-agent/target/plugins" ]; then
   echo "Using weaver-girl from $WEAVER_ROOT (built from source)"
   BASE_PLUGINS="$WEAVER_ROOT/weaver-girl-agent/target/plugins"
 else

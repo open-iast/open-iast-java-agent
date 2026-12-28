@@ -72,9 +72,10 @@ and the product jars into `target/iast-plugins/`, and launches the demo under th
 PORT=18099 ./run-demo.sh      # different port
 ```
 
-`run-demo.sh` prefers a base built from source at `~/github/weaver-girl/weaver-girl`; set
-`WEAVER_ROOT` to point elsewhere. With no base checkout, it resolves the agent and the
-capability jars from Maven at the coordinates in the root pom, so a fresh clone still runs.
+`run-demo.sh` can use a base built from source: set `WEAVER_ROOT` to a weaver-girl checkout
+and it uses that checkout's `weaver-girl-agent/target`. There is no default path — without
+`WEAVER_ROOT` it resolves the agent and the capability jars from Maven at the coordinates in
+the root pom, so a fresh clone runs with nothing else set up.
 
 Then:
 

@@ -6,8 +6,9 @@
 #   MVN_FLAGS="-q -o" ./run-spring-demo.sh  # offline build (base must then be installed in ~/.m2)
 #
 # The base agent jar and the capability plugins are looked up the same way run-demo.sh does:
-# a base checkout built from source first, Maven resolution (JitPack by default) second. The
-# product jars are the ones run-demo.sh stages, so this script cannot drift from it.
+# a base checkout built from source (`WEAVER_ROOT`, no default) first, Maven resolution
+# (JitPack by default) second. The product jars are the ones run-demo.sh stages, so this
+# script cannot drift from it.
 #
 # What is different from run-demo.sh is only the application: a real Spring MVC dispatch
 # (DispatcherServlet, an HttpServlet subclass) instead of the demo's own servlet. A finding
@@ -18,9 +19,10 @@ cd "$(dirname "$0")"
 
 PORT=${PORT:-18081}
 MVN_FLAGS=${MVN_FLAGS:--q}
-WEAVER_ROOT=${WEAVER_ROOT:-/home/cc11001100/github/weaver-girl/weaver-girl}
+# Empty means "no source checkout": the `-f` test below then falls through to Maven.
+WEAVER_ROOT=${WEAVER_ROOT:-}
 WEAVER_GROUP_ID=${WEAVER_GROUP_ID:-com.github.weaver-girl.weaver-girl}
-VERSION_INPUT=${WEAVER_VERSION:-v1.1.0}
+VERSION_INPUT=${WEAVER_VERSION:-v1.2.0}
 case "$VERSION_INPUT" in
   v*) WEAVER_TAG="$VERSION_INPUT" ;;
   *)  WEAVER_TAG="v$VERSION_INPUT" ;;
@@ -35,8 +37,8 @@ WEAVER_ARGS=(-Dweaver-girl.groupId="$WEAVER_GROUP_ID" -Dweaver-girl.version="$WE
 BASE_VENDOR="target/weaver-girl"
 PLUGIN_DIR="target/iast-spring-plugins"
 CAPABILITIES="plugin-servlet plugin-jdbc runtime-taint runtime-json-events runtime-management-api"
-AGENT_JAR="$WEAVER_ROOT/weaver-girl-agent/target/weaver-girl-agent-$WEAVER_NUMBER.jar"
-if [ -f "$AGENT_JAR" ] && [ -d "$WEAVER_ROOT/weaver-girl-agent/target/plugins" ]; then
+AGENT_JAR="${WEAVER_ROOT:+$WEAVER_ROOT/weaver-girl-agent/target/weaver-girl-agent-$WEAVER_NUMBER.jar}"
+if [ -n "$WEAVER_ROOT" ] && [ -f "$AGENT_JAR" ] && [ -d "$WEAVER_ROOT/weaver-girl-agent/target/plugins" ]; then
   echo "Using weaver-girl from $WEAVER_ROOT (built from source)"
   BASE_PLUGINS="$WEAVER_ROOT/weaver-girl-agent/target/plugins"
 else

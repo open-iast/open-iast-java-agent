@@ -98,7 +98,7 @@ JVM**"——比"hook 不上"更糟。
 在 §六 的突破基础上继续攻剩余 GAP：
 
 - **trim 精确化**（`propagateTrim`，按实际裁掉的空白量平移切片）：可消除"污点只在被裁空白里"的误报。
-  但当前分支的改动被并行会话覆盖，需重做（见下）。
+  但该改动在后续一次改写中被覆盖，需重做（见下）。
 - **`StringBuilder(String)` 构造**：`ByteBuddy` 构造 advice 与自研 fold hook 对 JDK 内建
   `StringBuilder` 都**不生效**（它的字节码不被重定义，与 `Arrays` 同类），所以 `"clean"+value`
   拼进 builder 后仍是整值标记，`substring(0,5)` 会误报（`ex-acc-sb-substr-clean`）。

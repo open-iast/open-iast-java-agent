@@ -44,10 +44,10 @@ NPE 触发——**不是单元测试抓到的**。
 `StackOverflowError` 吸收同一条原则：sink 自己的记账不能弄挂请求。测试 `ExpanderNullTest` 钉住。
 
 > 期间还遇到 `NameTable` 被并行重写为「共享数组 + 活前缀读取」，`sameStructure` 已自动适配为
-> 直接数组读（不再需要一次快照）；`CellPool.intern` 的 `childrenOf` 列表分配也已被并行会话
-> 内联消除（JFR 显示它是字段写路径的热帧）。这两处我核对后**不重复改**。
+> 直接数组读（不再需要一次快照）；`CellPool.intern` 的 `childrenOf` 列表分配也已被
+> 内联消除（JFR 显示它是字段写路径的热帧）。这两处核对后**不重复改**。
 
-## 三、实测（本机 Corretto 21，JMH forked，`avgt` ns/op）
+## 三、实测（Corretto 21，JMH forked，`avgt` ns/op）
 
 | 路径 | ns/op ± |
 |---|---:|

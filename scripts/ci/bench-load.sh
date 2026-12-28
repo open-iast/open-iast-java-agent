@@ -133,7 +133,11 @@ CP="spring-demo/target/classes:spring-demo/target/dependency/*"
 # --- base-only mode: the same agent and config, product jars removed from the plugin dir --------
 # The product layer's cost is base→on, so `base` must be the identical agent build with the
 # identical config; only the three open-iast jars are absent from the staged plugins.
-AGENT_JAR=${WEAVER_ROOT:-/home/cc11001100/github/weaver-girl/weaver-girl}/weaver-girl-agent/target/weaver-girl-agent-1.1.0.jar
+# No default source checkout: WEAVER_ROOT is opt-in, and the jar run-spring-demo.sh staged into
+# target/weaver-girl is the fallback. The old hard-coded 1.1.0 file name would have kept picking
+# a stale jar after the base moved to v1.2.0.
+NV=${NV:-1.2.0}
+AGENT_JAR="${WEAVER_ROOT:+$WEAVER_ROOT/weaver-girl-agent/target/weaver-girl-agent-$NV.jar}"
 [ -f "$AGENT_JAR" ] || AGENT_JAR=$(ls target/weaver-girl/weaver-girl-agent-*.jar 2>/dev/null | head -1)
 if [ -z "${AGENT_JAR:-}" ] || [ ! -f "$AGENT_JAR" ]; then
   log "ERROR: could not locate the base agent jar used by run-spring-demo.sh"; exit 1

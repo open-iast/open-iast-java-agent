@@ -117,7 +117,7 @@ authorization"。自动化检测的抽象模型普遍是三种之一：
 - `AuthorizerInterceptor`（净化器：清 id 污点 + 清值表）。
 - `RequestEntryInterceptor`、`IdorEngine`、`IdorReporter` 接缝。
 
-实测（独立靶场 `~/github/open-iast/open-iast-idor-bench`）：`/order?id=1` 报、`/order-parsed?id=1`（int
+实测（独立 IDOR 靶场）：`/order?id=1` 报、`/order-parsed?id=1`（int
 转换）**也报**、`/order-owned`（鉴权通过合法访问或越权 403）**都不报**。这就是"看 taint 输入
 有没有被净化就到了 sink"。
 

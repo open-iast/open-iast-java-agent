@@ -91,7 +91,7 @@
 
 | 命中项 | 位置 | 判定 | 理由 | 归属 |
 |--------|------|------|------|------|
-| `/home/cc11001100/...` | `run-demo.sh:22` | **须清理** | `WEAVER_ROOT` 的默认值把作者机器路径写进了每个读者的默认配置 | **T2** |
+| `/home/<user>/…` | `run-demo.sh:22` | **须清理** | `WEAVER_ROOT` 的默认值把作者机器路径写进了每个读者的默认配置 | **T2** |
 | 同上 | `run-spring-demo.sh:21` | **须清理** | 同款默认值 | **T2** |
 | 同上 | `scripts/ci/bench-attribution.sh:33` | **须清理** | 同款默认值 | **T2** |
 | 同上 | `scripts/ci/bench-load.sh:136` | **须清理** | 同款默认值，且 jar 名还是过期的 `weaver-girl-agent-1.1.0.jar`（本轮版本已到 v1.2.0），一并改 | **T2** |
@@ -182,7 +182,7 @@
 ### 2.1 stash（1 个）
 
 `refs/stash` 是 2026-12-03 04:27 的 `WIP on main: ce0adcd`，含旧版 `run-demo.sh`
-（第 14 行是 `/home/cc11001100/...` 默认值）。它今天对 GitHub 完全不可见，但
+（第 14 行是 `/home/<user>/…` 默认值）。它今天对 GitHub 完全不可见，但
 `git stash pop` 或推它都会把旧路径带回来。
 
 独立复核（按对象集合比对，不是只比 commit）：
@@ -194,7 +194,7 @@ comm -23 /tmp/st.txt /tmp/om.txt      # 只多 3 个对象
 ```
 
 多出来的 3 个对象是 **2 个 commit + 1 个 tree**，**唯一 blob 数 = 0**——stash 里每个 blob
-都已经在已发布的 `origin/main` 历史里，包括那个带 `/home/cc11001100` 的旧 `run-demo.sh`
+都已经在已发布的 `origin/main` 历史里，包括那个带 `/home/<user>` 默认值的旧 `run-demo.sh`
 （`0e7d9a77…`，已在已发布历史中）。所以 stash **不带来新的泄漏**；它的 must 类命中同样为 0。
 
 判定：**可保留**，但建议公开前 `git stash drop` 清掉这个“一旦弹出就复活旧路径”的载体。
@@ -230,7 +230,7 @@ GitHub/Slack/LLM token、飞书 webhook、JWT、URL 内嵌口令，也没有真�
 同时必须承认：**有几件事在“转 public”之后不再可逆**，它们的处理方式是“改掉公开版本 +
 如实记录”，而不是假装能抹掉：
 
-1. **历史 blob 里的个人路径。** `/home/cc11001100`、`~/github/...` 出现在
+1. **历史 blob 里的个人路径。** `/home/<user>/…`、`~/github/…` 出现在
    `origin/main` 的历史版本里。改提交（T2）只改 HEAD 之后的新版本，`git log -p` 仍能读到
    旧版本。唯一能“抹掉”的手段是重写全部历史（改变全部 sha、让已引用这些 sha 的构建与
    文档失效），代价远大于收益（暴露的只是路径字符串，不是凭据）。本仓库选择不重写。

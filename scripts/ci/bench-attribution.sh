@@ -30,8 +30,13 @@ C=${C:-32}
 REP=${REP:-5}
 OUT=${OUT:-target/bench-attr}
 ROUTE_PATH=${ROUTE_PATH:-/orders/search?id=1%27%20OR%20%271%27%3D%271}
-WEAVER_ROOT=${WEAVER_ROOT:-/home/cc11001100/github/weaver-girl/weaver-girl}
-AGENT_JAR="$WEAVER_ROOT/weaver-girl-agent/target/weaver-girl-agent-1.1.0.jar"
+# No default: a source checkout is opt-in. The staged jar (written by run-spring-demo.sh,
+# which this script requires to have run once) is the fallback, so this script never needs a
+# second path configured.
+WEAVER_ROOT=${WEAVER_ROOT:-}
+NV=${NV:-1.2.0}
+AGENT_JAR="${WEAVER_ROOT:+$WEAVER_ROOT/weaver-girl-agent/target/weaver-girl-agent-$NV.jar}"
+[ -f "$AGENT_JAR" ] || AGENT_JAR=$(ls target/weaver-girl/weaver-girl-agent-*.jar 2>/dev/null | head -1)
 STOCK_CONFIG=spring-demo/target/iast-spring.yml
 PRODUCT_PLUGINS=target/iast-spring-plugins
 

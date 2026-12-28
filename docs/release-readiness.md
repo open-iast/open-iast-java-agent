@@ -3,7 +3,7 @@
 > 本文用**可复现实测**回答一个问题：这个仓库当前的污点链路追踪能力，到什么程度了，
 > 能不能作为一个成熟产品发布。
 >
-> 所有读数都在 2026-12-27 于本机（32 核 / Linux / JDK 17 编译、`<release>8</release>` 产物、
+> 所有读数都在 2026-12-27 于本次审计环境（32 核 / Linux / JDK 17 编译、`<release>8</release>` 产物、
 > 离线 `mvn -o`）实跑获得；每条都给出可重跑的命令。凡是没跑过的数字都不写。
 
 章节结构（后续任务逐节补齐）：
@@ -34,14 +34,14 @@
 根 pom 默认走坐标 A；离线要覆盖成 B 时加
 `-Dweaver-girl.groupId=io.github.cc11001100 -Dweaver-girl.version=1.1.0`。
 
-**本机 `~/.m2` 有一处污染**：坐标 A 的路径
-（`~/.m2/repository/com/github/weaver-girl/weaver-girl/weaver-girl-api/v1.1.0/weaver-girl-api-v1.1.0.jar`）
+**审计环境 `~/.m2` 有一处污染**：坐标 A 的路径
+（`$HOME/.m2/repository/com/github/weaver-girl/weaver-girl/weaver-girl-api/v1.1.0/weaver-girl-api-v1.1.0.jar`）
 被一次本地源码构建覆盖过——`_remote.repositories` 里写 `>jitpack` 骗过了 Maven，
 但文件 sha1 是 `1721984a2d54ddb62e198884d09e0a7c3a41aa16`、大小 486478 B、修改时间 12-24 05:45，
 既不是 A 也不是 B。所以**要测真实的已发布底座，必须用干净的本地仓库**：
 
 ```bash
-cp -al ~/.m2/repository /tmp/m2jit                                   # reflink 拷贝满库，离线可用
+cp -al "$HOME/.m2/repository" /tmp/m2jit                              # reflink 拷贝满库，离线可用
 rm -rf /tmp/m2jit/com/github/weaver-girl/weaver-girl/weaver-girl-api  # 删掉被污染的那份，让 Maven 回源 JitPack
 sha1sum /tmp/m2jit/com/github/weaver-girl/weaver-girl/weaver-girl-api/v1.1.0/weaver-girl-api-v1.1.0.jar
 # 524d6d50c85be1fd00340534509a750ef9eb968e  ← 真·JitPack 构件
@@ -67,7 +67,7 @@ mvn -o clean install \
 口径澄清：②③ 的 292 = 产品各模块 281 + `collector` 11。`collector` 是独立插件、不含在
 「产品核心」里，所以「HEAD 281 tests 全绿」与「HEAD 292 tests 全绿」是同一份读数的两种
 数法，不是两个不同的结论。
-| ④ | 工作区 | A 已发布底座 | `-Dmaven.repo.local=/tmp/m2jit -DskipTests`（只编译） | **BUILD FAILURE**：`core` 编译失败，18 类错误 / 40 行 `[ERROR] /home/...` |
+| ④ | 工作区 | A 已发布底座 | `-Dmaven.repo.local=/tmp/m2jit -DskipTests`（只编译） | **BUILD FAILURE**：`core` 编译失败，18 类错误 / 40 行 `[ERROR]`（编译器把绝对路径打进了报错行） |
 
 逐模块 surefire 读数（解析 `*/target/surefire-reports/*.xml` 的 `tests/failures/errors/skipped`）：
 
@@ -108,7 +108,7 @@ mvn -o clean install \
 即：
 
 - **已提交 HEAD 只用了已发布 API 的子集**，所以在真实 JitPack 底座上编译 + 292 测试全绿；
-- **工作区（并行会话的未提交改动）硬依赖底座源码版未发布的 API**：`api/util/ThreadStacks`
+- **工作区（当时尚未提交的改动）硬依赖底座源码版未发布的 API**：`api/util/ThreadStacks`
   （JitPack jar 的 `api/util/` 里只有 `ReflectionSupport`）、`TaintBridge$PropagationObserver`、
   `TaintBridge$OpKind`、`TaintBridge.setMaxMarksPerScope(int)`、`MethodInvocation.setCallerResolver`
   （其参数类型 `CallerResolver` 也未发布）、`Taint.currentScope` 的 `inheritedScopeId()`。
@@ -199,7 +199,7 @@ jq -c 'select(.ruleId and .severity and .sink and .source)' target/open-iast-fin
 ```bash
 cd /tmp && rm -rf apidiff && mkdir -p apidiff/pub apidiff/src
 (cd apidiff/pub && unzip -q /tmp/m2jit/com/github/weaver-girl/weaver-girl/weaver-girl-api/v1.1.0/weaver-girl-api-v1.1.0.jar)
-(cd apidiff/src && unzip -q ~/.m2/repository/io/github/cc11001100/weaver-girl-api/1.1.0/weaver-girl-api-1.1.0.jar)
+(cd apidiff/src && unzip -q "$HOME"/.m2/repository/io/github/cc11001100/weaver-girl-api/1.1.0/weaver-girl-api-1.1.0.jar)
 javap -public -classpath apidiff/pub com.github.cc11001100.weavergirl.api.taint.TaintBridge   # A
 javap -public -classpath apidiff/src com.github.cc11001100.weavergirl.api.taint.TaintBridge   # B
 ```
@@ -279,10 +279,10 @@ mvn -o clean install -Djacoco.skip=true -Dspotbugs.skip=true -Dcheckstyle.skip=t
 | 对象 | 命令 | 结果 |
 | --- | --- | --- |
 | 脚本 × 真 JitPack tag | `./scripts/ci/base-api.sh check /tmp/m2jit/.../weaver-girl-api-v1.1.0.jar` | `EXIT=1`，`9 of 70 symbols are absent`，9 条全部标注 `source-only` + 结论「需要源码版底座」 |
-| 脚本 × 源码底座 | 同上换 `~/.m2/repository/io/github/cc11001100/weaver-girl-api/1.1.0/...jar` | `EXIT=0`，`all 70 symbols … present` |
+| 脚本 × 源码底座 | 同上换 `$HOME/.m2/repository/io/github/cc11001100/weaver-girl-api/1.1.0/…jar` | `EXIT=0`，`all 70 symbols … present` |
 | 测试 × 源码底座（默认） | `mvn -o test -pl core -Dtest=BaseApiGateTest -Dweaver-girl.groupId=io.github.cc11001100 -Dweaver-girl.version=1.1.0` | 2 tests 全绿，`EXIT=0` |
 | 测试 × 真 JitPack tag | 同上加 `-Dopeniast.base.jar=/tmp/m2jit/.../weaver-girl-api-v1.1.0.jar` | 1 失败（`theBaseInUseProvidesEverySymbolTheSourcesName`），信息点名 9 个符号 + 判定「published JitPack v1.1.0 tag (2026-12-10) [sha1 524d6d50…]」；另一条 `thePublishedSnapshotStillDescribesTheTag` 仍绿 |
-| 测试 × 本机被覆盖的中间版 jar | `-Dopeniast.base.jar=~/.m2/repository/com/github/weaver-girl/.../weaver-girl-api-v1.1.0.jar` | 1 失败，只缺 `TaintBridge#inheritedScopeId` —— 证明守门能分辨「哪一版底座」而不只是「好/坏」 |
+| 测试 × 被覆盖的中间版 jar | `-Dopeniast.base.jar=$HOME/.m2/repository/com/github/weaver-girl/.../weaver-girl-api-v1.1.0.jar` | 1 失败，只缺 `TaintBridge#inheritedScopeId` —— 证明守门能分辨「哪一版底座」而不只是「好/坏」 |
 
 红态原文（测试输出，`/tmp/t2-gate-red3.log`）：
 
@@ -306,7 +306,7 @@ mvn -o clean install -Djacoco.skip=true -Dspotbugs.skip=true -Dcheckstyle.skip=t
 
 后果分三种情形：
 
-- 用**当前本机这份源码底座 jar**（`44b1cae4…`，工作区构建出来的）→ 编译通过，因为那个 jar
+- 用**该环境里这份源码底座 jar**（`44b1cae4…`，工作区构建出来的）→ 编译通过，因为那个 jar
   里恰好带着这段未提交代码；
 - 用**任何干净的源码底座**（`git clone` 后 `./mvnw install`）→ `inheritedScopeId` 不存在，
   `StoreEngine` 编译失败；
@@ -358,9 +358,10 @@ request identity 回退到 `Taint.currentScopeId()`（现在 `criterion` 记录�
 
 ```bash
 # 19292 = 一套隔离实例（run-bench-new.sh，未开任何派生开关）
-cd ~/github/open-iast/open-iast-taint-bench
+# BENCH 与 OIAST 分别指靶场仓库与本仓库（靶场不在本仓库内，路径由环境给出）
+cd "$BENCH"
 JAVA_TOOL_OPTIONS= PORT=19292 ./run-bench-new.sh &
-~/github/open-iast/open-iast-java-agent/scripts/ci/bench-replay.py 19292 \
+"$OIAST"/scripts/ci/bench-replay.py 19292 \
     --status GAP --no-s --wait 0.25 --out /tmp/r-gap.jsonl --result /tmp/r-gap.json
 ```
 
@@ -610,8 +611,8 @@ long 运算也套用了「弹出两个 long」的模板（`LSTORE; LSTORE; LLOAD
 `/cases.json` + `config/case-golden.json` 现算 id 列表（脚本只认 id，不认「golden 静默」这种概念）：
 
 ```bash
-cd ~/github/open-iast/open-iast-taint-bench
-S=~/github/open-iast/open-iast-java-agent/scripts/ci/bench-replay.py
+cd "$BENCH"
+S="$OIAST"/scripts/ci/bench-replay.py
 # 224 条标 GAP 的（3.2）
 $S 19292 --status GAP --no-s --wait 0.25 --out /tmp/r-gap.jsonl --result /tmp/r-gap.json
 # 121 条 expect=NO_REPORT 的（3.1.2 / 3.5 的误报口径）
@@ -670,8 +671,8 @@ PY
 起三个实例、重放、打印读数）：
 
 ```bash
-cd ~/github/open-iast/open-iast-java-agent
-./scripts/ci/bench-ablation.sh          # 端口 19296 19297 19298，产物在 /tmp/ablation
+cd "$OIAST"
+BENCH_ROOT="$BENCH" ./scripts/ci/bench-ablation.sh   # 端口 19296 19297 19298，产物在 /tmp/ablation
 ```
 
 三份规则包（脚本每份都核对 `propagators` 条数与 `registered N interceptor definition(s)`）：
@@ -816,7 +817,7 @@ asserted vs expect）。本节所有数字都有 `--result` 文件与实例日�
 
 | 组件 | 版本 | 为什么是这一版 |
 | --- | --- | --- |
-| Spring MVC / Context | 5.3.28 | 5.3.x 是最后一条 `javax.servlet` + Java 8 兼容线；本机 `~/.m2` 里 5.3.20/5.3.28 全套齐全 |
+| Spring MVC / Context | 5.3.28 | 5.3.x 是最后一条 `javax.servlet` + Java 8 兼容线；审计环境 `~/.m2` 里 5.3.20/5.3.28 全套齐全 |
 | 嵌入式 Tomcat | 9.0.76 | 同一套 `javax.servlet` 命名空间，与产品 servlet 插件的切点一致 |
 | H2 | 父 pom 版本 | SQL 汇走真实 JDBC，不用假 DAO |
 | 入口装配 | `SpringAppInitializer` + 反射注册 `SpringServletContainerInitializer` | 走容器回调，与 WAR 部署同一条路；不是在自己代码里 `new DispatcherServlet(...)` 拼一个假入口 |
@@ -920,10 +921,10 @@ EXIT=0    // 两轮复跑（/tmp/t4-build4.log、/tmp/t4-build5.log），总耗�
 
 > **构建环境的一个真实坑（已修）**：第一轮 `clean install` 红在
 > `JdkWeavingProbeTest`，探针 JVM 报 `Failed to find Premain-Class manifest attribute`。
-> 根因不在本仓库：并行会话的一次底座构建把 `~/.m2/.../weaver-girl-agent-1.1.0.jar` 覆盖成了
+> 根因不在本仓库：一次本地底座构建把 `~/.m2/.../weaver-girl-agent-1.1.0.jar` 覆盖成了
 > 28 KB 的精简包（无 `Premain-Class`），而发布 dist zip 里那份 6.9 MB 胖 jar 是完好的。
 > 修法是从 `weaver-girl-agent-1.1.0-dist.zip` 里取回胖 jar 覆盖 `~/.m2`（不动底座源码、
-> 不带入并行会话未提交的改动），复验 28 条探针矩阵全绿、skipped=0。
+> 不带入当时尚未提交的改动），复验 28 条探针矩阵全绿、skipped=0。
 >
 > 顺带修掉一条**一直被 assumption 静默跳过**的用例：`CollectorPluginTest` 与
 > `CollectorPlugin.scopeIdOfTheCurrentThread()` 都用 `Class.forName(..., false, null)`（bootstrap
@@ -953,12 +954,12 @@ EXIT=0    // 两轮复跑（/tmp/t4-build4.log、/tmp/t4-build5.log），总耗�
 > 字，每条都给可复现命令。两次运行都在 2026-12-28 同一台机器上完成：32 核，`ab -k`，
 > `N=20000` / `C=32`，五/三个 JVM 实例**同时存活**、每轮按顺序轮转，取中位数。
 
-### 5.1 测量口径（先说清楚哪些是本机噪声，免得读数被过度解读）
+### 5.1 测量口径（先说清楚哪些是环境噪声，免得读数被过度解读）
 
 | 项 | 值/做法 | 为什么写出来 |
 | --- | --- | --- |
 | 驱动 | `ab -k -q -n 20000 -c 32`（保活连接） | `-k` 去掉 TCP 建连成本，量的是应用侧增量 |
-| 实例 | 三个（off / base / on）或五个（归因）**同时存活**，每 rep 轮换启动顺序 | 本机有数十个并行 agent 会话，串行跑会让"谁碰巧被调度得好"冒充性能差 |
+| 实例 | 三个（off / base / on）或五个（归因）**同时存活**，每 rep 轮换启动顺序 | 审计机上同时有多个构建会话，串行跑会让"谁碰巧被调度得好"冒充性能差 |
 | 统计 | 每组合 `REP` 次，取**中位数** | 均值会被个别离群 rep 拉偏 |
 | 主机 | 32 核；`bench-load` 前后 loadavg `16.84 → 23.45`；`bench-attribution` 前后 `18.28 → 33.16` | 这不是空载机，读数应理解为"共享负载下的相对差"，而不是绝对吞吐 |
 | JVM | `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=25` 全局存在 | 它**覆盖**了长跑要的 `-Xmx512m`：长跑日志实测 `maxHeap=512MB`（G1 `total 116736K`），即小堆约束确实生效，没有变成 5 GB |
@@ -1027,13 +1028,13 @@ N=20000 C=32 REP=9 MVN_FLAGS="-o -q" WEAVER_GROUP_ID=io.github.cc11001100 ./scri
 
 **这里必须如实写清的三点**：
 
-1. 三个分项**不必**加和等于总计，本机也不等：五个实例共享 32 核与数十个并行会话，某个
+1. 三个分项**不必**加和等于总计，这里也不等：五个实例共享 32 核与其它并发负载，某个
    mode 碰巧调度得好，就会"比活干得更少的模式还快"；**负的边际成本是噪声，不是加速**。
    唯一可信的是 9 次配对轮转的中位数 **1.33 ms（−67.4% 吞吐）**。
 2. 归因表里 `neither − base = 1.02 ms` 占了大头，说明成本主要在**"常开"的那层**（路由采集 +
    研判/分级），而不是 store（0.06 ms）或导出（0.22 ms）。要压开销，先看这一项，不是先关 store。
 3. 同一份 `full` 在两种脚本里分别是 2.02 ms / 1.97 ms 的 mean（3 实例 vs 5 实例、5 vs 9 reps），
-   差 0.05 ms，属于本机噪声量级——**两个脚本的读数互相自洽**。
+   差 0.05 ms，属于环境噪声量级——**两个脚本的读数互相自洽**。
 
 ### 5.4 长跑：2 万条攻击请求、`-Xmx512m`、findings 不丢（criterion ③）
 
@@ -1105,7 +1106,7 @@ OOM、没有降级 WARN、没有 scope 熔断日志；**注意本节量的是"�
 > **2026-12-28 补测（对应 ④，按发布形态而非工作区）：** 干净 runner 上 GitHub Actions CI
 > run `52256100179`（head `e2f10e6`）的「构建与测试」job 用的是 `ci.yml` 显式钉的
 > `v1.2.0` 坐标，`mvn clean install` 通过并先跑了「底座 api 契约守门」（`base-api.sh check`
-> 对 `v1.2.0` api jar 72/72）；同 run 的「靶场端到端」job 也是 success。本机按默认 JitPack
+> 对 `v1.2.0` api jar 72/72）；同 run 的「靶场端到端」job 也是 success。审计机按默认 JitPack
 > 坐标 `mvn -o clean install`：13 模块 `BUILD SUCCESS`、367 tests / 0 失败；`demo-smoke.sh`
 > 19 条 finding / 8 类 / 3 条负向沉默。7.4 表的七行是修复前的读数，保留作对照。
 
@@ -1373,7 +1374,7 @@ PASS: /tmp/dc-realjitpack is a deployable plugin directory (8 jars, version 1.1.
 ## 七、发布就绪判定（结论）
 
 前六节各自回答了一个子问题；这一节把它们合成**一个判定**，并给出「不能发」时到底缺什么、
-各要多少工作量。所有数字都来自前六节在本轮（2026-12-27/28，本机）的实跑，本节不引入新数字，
+各要多少工作量。所有数字都来自前六节在本轮（2026-12-27/28，本次审计环境）的实跑，本节不引入新数字，
 只补三条此前没有单独测过的「判定必需」读数（7.1 的⑤、7.3 的 CI 现状、7.4 的从零克隆矩阵）。
 
 ### 7.1 五维判定总表
@@ -1384,7 +1385,7 @@ PASS: /tmp/dc-realjitpack is a deployable plugin directory (8 jars, version 1.1.
 | **② 检测覆盖（产品层）** | 26 条产品 propagator 对 224 条 GAP 贡献 **0**；能补的只有 `al-*` 3 条；唯一规则错是 `serde-part`（整对象位置，删掉即静默） | 规则模型/消融工具/分级都可用；**靶场层面产品层不是瓶颈** | 否（但见 ③「只发 demo 规则包」） | §3.7–3.11 |
 | **③ 可部署性** | 两个暂存目录各 `PASS (8 jars, 1.1.0)`；21 个反例全部启动前被拦；产品 jar `base=0 bytebuddy=0`、SPI 三件齐、跨插件引用 0；`demo-smoke` 19 条 finding 全断言过、`spring-demo-smoke` 5 条 | 目录契约可用；**但「目录内部自洽」不等于「与产品编译时的 api 同版」** | 部分（底座代差属 ①，规则包属 advisory） | §6.3–6.6 |
 | **④ 性能开销** | 无 finding 路线产品层 **+0.22 ms / +21%**，每请求一条 finding **+0.98 ms / +49%**（store 0.06、导出 0.22、常开层 1.02）；2 万请求 `-Xmx512m` 长跑 20000/20000、retained 33.7→44.1 MB、0 exception | 开销可接受，长跑不丢；**引用时要单列平台自身份额（off→base）** | 否 | §5.2–5.6 |
-| **⑤ 版本/坐标一致性（从零构建）** | **干净克隆 + 默认 JitPack 坐标：`BUILD FAILURE`**（`common/ai/idor/store` 绿，`core` 的 `BaseApiGateTest` 红：`1 of 55 symbols … ThreadStacks`；`agent/collector/triage/modules` 因 `needs` 全部 SKIPPED）；**干净克隆 + 干净源码底座（`e30b810`，`./mvnw install`）：303 tests / 0 失败**；**干净克隆 + 本机源码底座（含未提交的 `inheritedScopeId`）：core 编译 `找不到符号 inheritedScopeId()`** | 与 ①/③ 同根：**发一个带这些符号的底座新版本**是唯一一次性能解掉 ⑤ 的路径 | **是** | 7.2、§2.1–2.5 |
+| **⑤ 版本/坐标一致性（从零构建）** | **干净克隆 + 默认 JitPack 坐标：`BUILD FAILURE`**（`common/ai/idor/store` 绿，`core` 的 `BaseApiGateTest` 红：`1 of 55 symbols … ThreadStacks`；`agent/collector/triage/modules` 因 `needs` 全部 SKIPPED）；**干净克隆 + 干净源码底座（`e30b810`，`./mvnw install`）：303 tests / 0 失败**；**干净克隆 + 环境内的源码底座（含未提交的 `inheritedScopeId`）：core 编译 `找不到符号 inheritedScopeId()`** | 与 ①/③ 同根：**发一个带这些符号的底座新版本**是唯一一次性能解掉 ⑤ 的路径 | **是** | 7.2、§2.1–2.5 |
 
 一句话读法：**① 是引擎的账，②/④ 是产品的账（都已到线），③ 是打包的账（到线），⑤ 是把前三个
 焊在一起的那颗螺丝——它现在是松的**。松的原因是同一个：产品工作区依赖的 9 个底座符号
@@ -1408,8 +1409,8 @@ mvn -o clean install -pl '!spring-demo' -Dmaven.repo.local=/tmp/m2jit \
 # 模块：[INFO] common/ai/idor/store SUCCESS；agent/collector/triage/modules SKIPPED（needs 未满足）
 ```
 
-注意 `-pl '!spring-demo'`：本机 `/tmp/m2jit` 里没有 `tomcat-annotations-api:9.0.76`，而
-`spring-demo` 声明了 `tomcat-embed-core`，离线构建会在它身上先挂（这是**本机离线仓库的缺口，
+注意 `-pl '!spring-demo'`：审计机的 `/tmp/m2jit` 里没有 `tomcat-annotations-api:9.0.76`，而
+`spring-demo` 声明了 `tomcat-embed-core`，离线构建会在它身上先挂（这是**该环境离线仓库的缺口，
 不是产品缺陷**；用 `~/.m2` 或联网即可，见 7.4 矩阵的「全 12 模块」行）。
 
 ### 7.2 阻断项清单（每条可复现，分级）
@@ -1426,11 +1427,11 @@ mvn -o clean install -pl '!spring-demo' -Dmaven.repo.local=/tmp/m2jit \
 > 「构建与测试」「靶场端到端」两个 job 均 success。下面保留发布前的复现记录。
 
 ```bash
-cd ~/github/open-iast/open-iast-java-agent
+cd "$OIAST"
 ./scripts/ci/base-api.sh check /tmp/m2jit/com/github/weaver-girl/weaver-girl/weaver-girl-api/v1.1.0/weaver-girl-api-v1.1.0.jar
 ```
 
-（`/tmp/m2jit` 是 §1.1 的干净离线库，里面是 sha1 `524d6d50…` 的**真 tag 构件**；本机 `~/.m2`
+（`/tmp/m2jit` 是 §1.1 的干净离线库，里面是 sha1 `524d6d50…` 的**真 tag 构件**；审计机的 `~/.m2`
 下同坐标那份已被覆盖成中间版，见 7.4 表后的口径说明。）实际输出（本轮）：
 
 ```
@@ -1467,7 +1468,7 @@ marks 上限、请求身份四块功能退化，不建议。
 > 有 `TaintBridge#inheritedScopeId` 与 `Taint#inheritedScopeId` 两条。下面保留发布前的复现记录。
 
 ```bash
-cd ~/github/weaver-girl/weaver-girl && git grep -n inheritedScopeId HEAD -- weaver-girl-api | wc -l
+cd "$WEAVER" && git grep -n inheritedScopeId HEAD -- weaver-girl-api | wc -l
 # 0
 git status --short weaver-girl-api/src/main/java/com/github/cc11001100/weavergirl/api/taint/TaintBridge.java
 #  M weaver-girl-api/.../TaintBridge.java   （未提交；66 行新增：Scope.parentId / SnapshotData.sourceIds / inheritedScopeId()）
@@ -1546,7 +1547,7 @@ B2 未解，故 B3 的**默认坐标**分支仍红——但红的位置已经从
 > 下面保留发布前的复现记录。
 
 ```bash
-cd ~/github/open-iast/open-iast-taint-bench
+cd "$BENCH"
 # A：只开数字派生 / B：只开数组存储 / A+B：同开
 # 最小复现：ArithShlOnly.shl(I)J  → ((long) length) << 32
 # java.lang.VerifyError: Bad type on operand stack … lstore_1 / lstore_3
@@ -1573,13 +1574,13 @@ GitHub runner 上没有底座 checkout，于是走坐标解析，用的是 runne
 
 `ad0b286`、`0601ca7` 两次的成功（run `52132701162` / `52103344503`，两个 job 都绿）**只可能**
 来自 runner `~/.m2` 里一个「介于已发布 tag 与源码版之间、含 `ThreadStacks` 但不含
-`inheritedScopeId`」的 api + agent 副本。本机就有这样一份确凿的副本：`~/.m2` 下 JitPack 坐标
+`inheritedScopeId`」的 api + agent 副本。该环境里就有这样一份确凿的副本：`~/.m2` 下 JitPack 坐标
 那份 api jar 的 sha1 是 `1721984a2d54ddb62e198884d09e0a7c3a41aa16`（486478 B，12-24 05:45），
 既不是 tag 的 `524d6d50…`，也不是源码版；对它跑守门只剩一条缺项：
 
 ```bash
-cd ~/github/open-iast/open-iast-java-agent
-./scripts/ci/base-api.sh check ~/.m2/repository/com/github/weaver-girl/weaver-girl/weaver-girl-api/v1.1.0/weaver-girl-api-v1.1.0.jar
+cd "$OIAST"
+./scripts/ci/base-api.sh check "$HOME"/.m2/repository/com/github/weaver-girl/weaver-girl/weaver-girl-api/v1.1.0/weaver-girl-api-v1.1.0.jar
 # [base-api] FAIL: 1 of 72 symbols are absent
 #   missing member …TaintBridge#inheritedScopeId
 # EXIT=1
@@ -1652,14 +1653,14 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
   - **B2**：其中 `inheritedScopeId` 连底座源码 HEAD（`e30b810`）都没有，只在底座工作区那 66 行
     未提交改动里 → 底座必须先提交再发版；
   - **B5**：CI 端到端 job 的两次绿（`ad0b286`/`0601ca7`）依赖 runner `~/.m2` 里恰好缓存过一个
-    「含 `ThreadStacks`、不含 `inheritedScopeId`」的中间版底座（本机同款副本 sha1 `1721984a…`，
+    「含 `ThreadStacks`、不含 `inheritedScopeId`」的中间版底座（该环境同款副本 sha1 `1721984a…`，
     对它守门只缺 `inheritedScopeId` 一条）；干净 runner 上它会在 B1 上红。CI 没有钉坐标、
     也没有验证缓存是哪一版。
 - **同一个解**：底座把这 10 个符号（9 个 + `inheritedScopeId`）提交、修完 LSHL 模板后发
   `v1.2.0`；产品合入这批工作区改动、默认坐标切 `v1.2.0`、CI `demo` job 钉同坐标；
   然后 B3 的「默认坐标红」自然转绿，B5 只需要改一处坐标。
 - **B3 已修一半**：`taint-persistence` + `CollectorRemote` 已提交（`fc7da22`），从零构建 12 模块
-  `BUILD SUCCESS`、**306 tests / 0 失败**（本机底座）；干净源码底座下 **303 tests / 0 失败**
+  `BUILD SUCCESS`、**306 tests / 0 失败**（该环境的底座）；干净源码底座下 **303 tests / 0 失败**
   （7.4 第 2/3 行）。剩下的是 B1/B2 的代差。
 
 **本轮结论（2026-12-28）：B1–B5 五个阻断项全部闭环，发布形态成立。**
@@ -1691,17 +1692,17 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
 | # | 代码 | 底座 | 仓库 | 模块范围 | 结果 |
 | --- | --- | --- | --- | --- | --- |
 | 1 | 修前 HEAD `e778b5b` | — | `/tmp/m2jit` | 12 模块 | **`BUILD FAILURE`**：`Child module …/taint-persistence of …/pom.xml does not exist`（`git ls-files taint-persistence` = 0 行） |
-| 2 | `fc7da22` | 源码底座（本机 `~/.m2`，含 `inheritedScopeId`） | `~/.m2`（含 tomcat 依赖） | 12 模块（含 `spring-demo`） | **`BUILD SUCCESS`**，**306** tests / 0 fail / 0 err / 0 skip / 66 份报告 |
-| 3 | `fc7da22` | 干净源码底座（`e30b810` 全新克隆 `./mvnw install -DskipTests` → `/tmp/m2jit`） | `/tmp/m2jit` | 11 模块（`!spring-demo`：本机 `/tmp/m2jit` 缺 `tomcat-annotations-api:9.0.76`，属离线仓库缺口，非产品缺陷） | **`BUILD SUCCESS`**，**303** tests / 0 fail（`StoreEngine#inheritedScopeId` 只在**工作区**里，HEAD 不用，故不红） |
+| 2 | `fc7da22` | 源码底座（该环境 `~/.m2`，含 `inheritedScopeId`） | `~/.m2`（含 tomcat 依赖） | 12 模块（含 `spring-demo`） | **`BUILD SUCCESS`**，**306** tests / 0 fail / 0 err / 0 skip / 66 份报告 |
+| 3 | `fc7da22` | 干净源码底座（`e30b810` 全新克隆 `./mvnw install -DskipTests` → `/tmp/m2jit`） | `/tmp/m2jit` | 11 模块（`!spring-demo`：该环境 `/tmp/m2jit` 缺 `tomcat-annotations-api:9.0.76`，属离线仓库缺口，非产品缺陷） | **`BUILD SUCCESS`**，**303** tests / 0 fail（`StoreEngine#inheritedScopeId` 只在**工作区**里，HEAD 不用，故不红） |
 | 4 | `fc7da22` | **已发布 JitPack `v1.1.0`**（默认坐标） | `/tmp/m2jit` | 11 模块 | **`BUILD FAILURE`**：`core.BaseApiGateTest` 1 条红（`1 of 55 symbols … ThreadStacks`），`agent/collector/triage/modules` SKIPPED |
-| 5 | 工作区（未提交） | 本机源码底座（`~/.m2`） | `~/.m2` | 12 模块 | **`BUILD SUCCESS`**，**732** tests / 0 fail / 0 err / 0 skip（91 份 surefire 报告） |
+| 5 | 工作区（未提交） | 环境内的源码底座（`~/.m2`） | `~/.m2` | 12 模块 | **`BUILD SUCCESS`**，**732** tests / 0 fail / 0 err / 0 skip（91 份 surefire 报告） |
 | 6 | 工作区 | **干净源码底座** | `/tmp/m2jit` | 编译 | **失败**：`StoreEngine.java:[218,77] 找不到符号 方法 inheritedScopeId()`（B2 ②） |
 | 7 | 工作区 | **已发布 JitPack**（`/tmp/m2jit` 的真 tag jar） | `/tmp/m2jit` | 编译 | **FAILURE**：core 40 行 `[ERROR]` / 32 处「找不到符号」（§1.3） |
 
 > 口径说明：#2/#3 的 306/303 与 §1.2 的 292 是不同代码版本（`fc7da22` 比 `5400218` 多了
 > `taint-persistence` 6 条、`spring-demo` 3 条、collector 从 11 到 14 条、core 从 53 到 55 条等）；
-> #2 与 #3 差 3 条正是 `spring-demo` 的 3 条（它只在 #2 里）。§1.2 保留当时读数，两者不矛盾。#5 的 732 是工作区又并入了并行会话的 hooks/StorePropagation/… 用例后的读数。
-> #7 用的是 `/tmp/m2jit` 那份 sha1 `524d6d50…` 的**真 tag jar**；本机 `~/.m2` 下同坐标那份
+> #2 与 #3 差 3 条正是 `spring-demo` 的 3 条（它只在 #2 里）。§1.2 保留当时读数，两者不矛盾。#5 的 732 是工作区又并入了 hooks/StorePropagation/… 这批当时未提交的用例后的读数。
+> #7 用的是 `/tmp/m2jit` 那份 sha1 `524d6d50…` 的**真 tag jar**；审计机的 `~/.m2` 下同坐标那份
 > 是被覆盖过的中间版（`1721984a…`，486478 B），对它跑 `base-api.sh check` 只缺
 > `inheritedScopeId` 一条（§2.3 第 5 行）——**B5 的绿就是这么来的**。
 
@@ -1775,4 +1776,4 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
 | ① 五维判定齐全、每维有本轮实测数字并链接章节 | 7.1 表（5 行 × 读数 / 结论 / 阻断 / 依据）+ 7.4 七行构建矩阵 | 每维「依据」列指回章节；7.1⑤ 的命令原文与退出码在本节；7.4 给全矩阵 |
 | ② 阻断项每条可复现、与 `KNOWN-ISSUES` 去重/交叉引用 | 7.2：B1–B5 + A1–A4 + K1/K2，每条给命令与实际输出；末尾一段做 #1–#15 去重 | `base-api.sh check` / `git grep HEAD` / `mvn -o clean compile` / `git clone` 的原文都在各条里；B5 的「污染 jar sha1」可复核 |
 | ③ 明确结论 + 发布 checklist（版本、tag、坐标、规则包、插件清单） | 7.3「现在不能发」+ 7.5 四段 checklist | 7.5 给出 `v1.2.0`、`com.github.weaver-girl.weaver-girl:*:v1.2.0`、产品 `0.1.0`、8 件插件表、`deploy-check --version 1.2.0` |
-| ④ `mvn -o clean install` 全绿 | 7.4 第 5 行（工作区 + 本机底座 732/0/0/0）与第 2 行（`fc7da22` 干净克隆 + 本机底座 306/0/0/0） | 同一命令的两种代码范围；红线在 7.4 第 1/4/6/7 行，按 B1–B3、B5 解释 |
+| ④ `mvn -o clean install` 全绿 | 7.4 第 5 行（工作区 + 环境内底座 732/0/0/0）与第 2 行（`fc7da22` 干净克隆 + 环境内底座 306/0/0/0） | 同一命令的两种代码范围；红线在 7.4 第 1/4/6/7 行，按 B1–B3、B5 解释 |
