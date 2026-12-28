@@ -257,6 +257,13 @@ separate repositories, not in this repo):
   them; `run-demo.sh` uses a base built from source (`WEAVER_ROOT`) when one is present, and
   otherwise resolves the same version from Maven.
 
+## Contributing, security and community
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) — build, test, branch policy and what a change must include.
+- [SECURITY.md](SECURITY.md) — how to report a vulnerability privately; the CI secrets model.
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — Contributor Covenant 2.1.
+- [docs/open-source-audit.md](docs/open-source-audit.md) — the pre-public audit of this repository.
+
 ## License
 
 [MIT](LICENSE)

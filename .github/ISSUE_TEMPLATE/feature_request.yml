@@ -1,0 +1,66 @@
+name: Feature request
+description: Propose a rule, a source/sink, a detection capability or a product behaviour
+title: "[feature] "
+labels: ["enhancement", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This repository is the IAST **product**; the interception and taint engines belong to
+        the Weaver-Girl base. Please keep that boundary in mind:
+        - a new source/sink/rule → belongs here (start with `config/*.yml` if a rule can express it);
+        - a new interception point, export pipeline or isolation behaviour → belongs to the base.
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Scope
+      multiple: true
+      options:
+        - Rule pack entry (source, sink, sanitiser, propagation)
+        - New sink kind or sink catalogue coverage
+        - Triage / decision layer (heuristic or LLM)
+        - Store / trace / retention behaviour
+        - Collector, export or console ingest
+        - Demo, scripts, CI
+        - Documentation
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to detect, and what does the product do today instead?
+      placeholder: |
+        e.g. an application uses Log4j2 lookup substitution; today no rule reports it and
+        the tainted value is not tracked through the lookup API.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: |
+        If a rule can express it, say which of `docs/rules.md`'s fields you would use.
+        If code is needed, say why the rule model cannot express it (e.g. "before the call"
+        sink semantics → `sensor: true`).
+    validations:
+      required: true
+
+  - type: textarea
+    id: boundary
+    attributes:
+      label: Does this require a base change?
+      description: Would this need a new interception point or taint-engine capability from Weaver-Girl? If so, which?
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and the capability audit (docs/capability-audit.md).
+          required: true

@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation
+    url: https://github.com/open-iast/open-iast-java-agent/tree/main/docs
+    about: Getting started, architecture, rules, triage and the base integration.
+  - name: Base repository (Weaver-Girl)
+    url: https://github.com/weaver-girl/weaver-girl
+    about: Interception, plugin lifecycle, class-loader isolation and the taint engine.
+  - name: Report a security vulnerability
+    url: https://github.com/open-iast/open-iast-java-agent/security/advisories/new
+    about: Report privately. Do not open a public issue for a vulnerability.

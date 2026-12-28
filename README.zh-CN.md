@@ -239,6 +239,13 @@ cat target/open-iast-findings.jsonl
 - 运行时需要 Weaver-Girl agent 及其能力 jar——本仓库不发布它们；`run-demo.sh` 优先使用
   本地源码构建的底座（`WEAVER_ROOT`），没有时从 Maven 解析同一版本。
 
+## 参与、安全与社区
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) —— 构建、测试、分支约定，以及一次改动必须包含什么。
+- [SECURITY.md](SECURITY.md) —— 漏洞的私下报告渠道，以及 CI secrets 模型。
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) —— Contributor Covenant 2.1。
+- [docs/open-source-audit.md](docs/open-source-audit.md) —— 本仓库公开前的敏感信息审计。
+
 ## 许可证
 
 [MIT](LICENSE)

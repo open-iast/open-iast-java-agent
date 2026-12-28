@@ -12,6 +12,23 @@
     <name>open-iast-java-agent</name>
     <description>An IAST product on the Weaver-Girl hook base: rules, sources, sinks and findings;
         the bytecode interception engine is Weaver-Girl and is never reimplemented here.</description>
+    <url>https://github.com/open-iast/open-iast-java-agent</url>
+
+    <!-- Must stay in step with the LICENSE file (MIT, "Copyright (c) 2023 Open IAST"). -->
+    <licenses>
+        <license>
+            <name>MIT License</name>
+            <url>https://opensource.org/license/mit</url>
+            <distribution>repo</distribution>
+        </license>
+    </licenses>
+
+    <scm>
+        <url>https://github.com/open-iast/open-iast-java-agent</url>
+        <connection>scm:git:https://github.com/open-iast/open-iast-java-agent.git</connection>
+        <developerConnection>scm:git:ssh://git@github.com/open-iast/open-iast-java-agent.git</developerConnection>
+        <tag>HEAD</tag>
+    </scm>
 
     <!--
       Design boundary — read docs/architecture.md before adding a module.
