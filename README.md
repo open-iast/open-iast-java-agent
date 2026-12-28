@@ -83,6 +83,13 @@ Rule syntax is in [docs/rules.md](docs/rules.md).
 - **Console**: batched POSTs to `open-iast-console`'s agent ingest API, deduped by fingerprint.
   Each finding carries `entryRoute` (e.g. `GET /orders/42`), `clientIp` and the application
   stack, so it can be filed against a specific API.
+- **The reporting channel**: the collector's request path only appends; a daemon thread posts
+  batches under the console's batch limit from a buffer bounded in findings and bytes. Every
+  POST carries the agent's self-description (host, app, versions, project), the console writes
+  it onto the agent row, and a heartbeat keeps a traffic-free agent ONLINE. A 2xx is the
+  console's promise — anything else is re-queued — and whatever a console outage refuses is
+  spilled to disk at shutdown and delivered after the restart, with the drop count reported to
+  the console's `dropped_total` when the buffer had to shed.
 - **API mapping collection**: a passive reader of Spring MVC's `@RequestMapping` /
   `@GetMapping` annotations (ASM shaded under a private package) that feeds the console's
   "project → application → service → API" model.
@@ -173,6 +180,7 @@ rule pack, the product still grades the base's built-in SQL, command and other s
 | --- | --- |
 | Why the base is Weaver-Girl and how the split works | [docs/weaver-girl-integration.md](docs/weaver-girl-integration.md) |
 | Module graph, finding path, the sensor registry and request routes | [docs/architecture.md](docs/architecture.md) |
+| Plugin-open taint store, console-edited cut-points, agent pull + hot reload | [docs/plugin-hooks.md](docs/plugin-hooks.md) |
 | Deploy, run, switches, how to read a finding | [docs/getting-started.md](docs/getting-started.md) |
 | Rule pack format (sources, sinks, sanitisers, propagators, tags, grading) | [docs/rules.md](docs/rules.md) |
 | Per-cut capability audit (every hook on Weaver-Girl) + DongTai gap analysis | [docs/capability-audit.md](docs/capability-audit.md) |
@@ -238,9 +246,9 @@ separate repositories, not in this repo):
 - JDK 8+ (the shipped bytecode targets Java 8; the base and this product run on the same JVMs).
 - Maven 3.6+.
 - The Weaver-Girl artifacts, resolved from JitPack under
-  `com.github.weaver-girl.weaver-girl:*:v1.1.0` (the default in the root pom). A machine that
+  `com.github.weaver-girl.weaver-girl:*:v1.2.0` (the default in the root pom). A machine that
   installed the base from source overrides the coordinates with
-  `-Dweaver-girl.groupId=io.github.cc11001100 -Dweaver-girl.version=1.1.0` and may then build
+  `-Dweaver-girl.groupId=io.github.cc11001100 -Dweaver-girl.version=1.2.0` and may then build
   offline with `mvn -o`.
 - The Weaver-Girl agent and its capability jars at run time — this repository does not ship
   them; `run-demo.sh` uses a base built from source (`WEAVER_ROOT`) when one is present, and

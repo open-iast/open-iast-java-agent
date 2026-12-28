@@ -49,8 +49,28 @@ jobs:
       # `install` (not `package`): the reactor's modules resolve each other from the local
       # repository, and the shade step in `agent` only regenerates the plugin jar on a clean
       # build. Tests run here on purpose — a card that says "green" must mean the suite ran.
+      #
+      # The base coordinates are passed explicitly instead of inheriting the root pom. Both
+      # spellings name the same release, but an inherited default changes silently when someone
+      # edits pom.xml, and a green run would then no longer say which base it proved. This is
+      # the tag whose api jar the next step checks and whose agent the demo job launches.
       - name: mvn clean install
-        run: mvn -B -ntp clean install
+        run: |
+          mvn -B -ntp clean install \
+            -Dweaver-girl.groupId=com.github.weaver-girl.weaver-girl \
+            -Dweaver-girl.version=v1.2.0
+
+      # The base api jar is the one dependency this product does not control, and "compiles
+      # against a base built from some other checkout" is a real, repeated failure: the symbols
+      # the product uses were only in a source build, so the suite went green on a polluted
+      # machine and a clean clone could not compile. Resolve the pinned tag's jar and prove it
+      # carries every symbol the sources name before any test result is trusted.
+      - name: 底座 api 契约守门
+        run: |
+          mvn -B -ntp -q dependency:copy \
+            -Dartifact=com.github.weaver-girl.weaver-girl:weaver-girl-api:v1.2.0 \
+            -DoutputDirectory=target/base-api
+          ./scripts/ci/base-api.sh check target/base-api/weaver-girl-api-v1.2.0.jar
 
       - name: 汇总测试结果
         if: always()

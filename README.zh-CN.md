@@ -76,6 +76,10 @@ DTO 拷贝、`Map.put`、序列化边界…）。
 - **控制台**：批量 POST 到 `open-iast-console` 的 agent 上报接口，控制台按指纹去重。
   同一条 finding 同时携带 `entryRoute`（如 `GET /orders/42`）、`clientIp` 与应用调用栈，
   便于把 finding 归到具体 API。
+- **上报信道**：请求线程只做入队，独立守护线程按控制台的批次上限发送，缓冲区同时受条数与
+  字节上限约束。每次 POST 都携带 agent 自描述（主机、应用、版本、项目），控制台落在 agent
+  行上；心跳让无流量的 agent 保持 ONLINE。2xx 才视为送达，其余整批回队；控制台不可达期间被
+  拒收的 finding 在关停时落盘、下次启动续传，缓冲区满时丢弃的条数上报到 `dropped_total`。
 - **API 映射采集**：被动读取 Spring MVC 的 `@RequestMapping` / `@GetMapping` 等注解
   （ASM 私有 shade，不污染宿主），为控制台的 "项目 → 应用 → 服务 → API" 模型提供路由。
 
@@ -225,9 +229,9 @@ cat target/open-iast-findings.jsonl
 
 - JDK 8+（发布字节码目标 Java 8；底座与本产品在同一批 JVM 上运行）。
 - Maven 3.6+。
-- Weaver-Girl 构件：默认从 JitPack 解析 `com.github.weaver-girl.weaver-girl:*:v1.1.0`（根 pom 的
+- Weaver-Girl 构件：默认从 JitPack 解析 `com.github.weaver-girl.weaver-girl:*:v1.2.0`（根 pom 的
   默认坐标）。若底座是本地源码 `./mvnw install` 装的，用
-  `-Dweaver-girl.groupId=io.github.cc11001100 -Dweaver-girl.version=1.1.0` 覆盖坐标，
+  `-Dweaver-girl.groupId=io.github.cc11001100 -Dweaver-girl.version=1.2.0` 覆盖坐标，
   之后即可 `mvn -o` 离线构建。
 - 运行时需要 Weaver-Girl agent 及其能力 jar——本仓库不发布它们；`run-demo.sh` 优先使用
   本地源码构建的底座（`WEAVER_ROOT`），没有时从 Maven 解析同一版本。

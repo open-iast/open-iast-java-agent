@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Check a staged plugins/ directory before an agent is launched with it.
 #
-#   ./scripts/ci/deploy-check.sh target/iast-spring-plugins --version 1.1.0 \
-#       --agent-jar <weaver-girl-agent-1.1.0.jar>
+#   ./scripts/ci/deploy-check.sh target/iast-spring-plugins --version 1.2.0 \
+#       --agent-jar <weaver-girl-agent-1.2.0.jar>
 #
 # Why this exists: a bad plugin directory does not fail at staging time, it fails minutes later
 # inside the instrumented JVM — a missing capability jar looks like "the hook never fired", two
@@ -38,7 +38,7 @@ if [ -z "$DIR" ] || [ ! -d "$DIR" ] || [ "$(ls -A "$DIR" 2>/dev/null)" = "" ]; t
   exit 2
 fi
 shift
-VERSION=1.1.0
+VERSION=1.2.0
 AGENT_JAR=""
 PRODUCT_VERSION=0.0.1
 while [ $# -gt 0 ]; do
@@ -62,8 +62,8 @@ present=$(ls -1 "$DIR" 2>/dev/null | sed -n 's/\.jar$/&/p')
 
 echo "== required capability jars (version $VERSION)"
 for cap in $CAPABILITIES; do
-  # Any spelling of the capability counts, including JitPack's `-v1.1.0`: the launcher accepts
-  # both, so a directory can hold `-1.1.0.jar` and `-v1.1.0.jar` at once and the loader would
+  # Any spelling of the capability counts, including JitPack's `-v1.2.0`: the launcher accepts
+  # both, so a directory can hold `-1.2.0.jar` and `-v1.2.0.jar` at once and the loader would
   # register the same plugin twice. Matching only the `-<digit>` spelling hid exactly that.
   matches=$(grep -E "^weaver-girl-$cap-" <<<"$present" || true)
   count=$(printf '%s' "$matches" | grep -c . || true)

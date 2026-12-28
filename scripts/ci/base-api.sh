@@ -10,8 +10,9 @@
 # run time (as `check` does here), so it cannot go stale against the code it guards.
 #
 # Why this exists: the product compiles against weaver-girl-api as `provided`, and the two
-# coordinates of that artifact are not the same API surface — the JitPack `v1.1.0` tag
-# (2026-12-10) predates ThreadStacks, the propagation-observer seam and the caller resolver.
+# coordinates of that artifact are not the same API surface — every base release is a different
+# jar. The v1.1.0 tag (2026-12-10) predates ThreadStacks, the propagation-observer seam, the
+# caller resolver and inheritedScopeId; v1.2.0 (2026-12-28) carries all four.
 # A base that lacks a symbol fails the build with a dozen raw "找不到符号" lines that never say
 # which flavor of the base is missing what. This script names it, and the gate test
 # `BaseApiGateTest` turns the same answer into a red test instead of a compile error.
@@ -110,6 +111,28 @@ def read(path):
     return classes, members
 
 
+def published_ledgers():
+    """Every base release the product may legitimately be pointed at, oldest first.
+
+    The product is built against the current release but a machine may still be pointing at an
+    older one; both are real alternatives that `check` has to classify correctly ("this symbol
+    exists in the newer base, so upgrade" is a different fix from "this symbol exists in no
+    published base at all"). Adding a release adds a ledger here.
+    """
+    wanted = sorted((name for name in os.listdir(RES) if name.endswith("-published.txt")),
+                    key=lambda name: [int(p) for p in re.findall(r"[0-9]+", name)])
+    return [os.path.join(RES, name) for name in wanted]
+
+
+def read_any_published():
+    classes, members = set(), set()
+    for path in published_ledgers():
+        c, m = read(path)
+        classes |= c
+        members |= m
+    return classes, members
+
+
 def derive():
     """The class/member pairs the product's own sources name, as (classes, members).
 
@@ -118,7 +141,7 @@ def derive():
     class, and a class no ledger knows (a genuinely new base API) is recorded whole so the
     check names it instead of silently skipping it.
     """
-    pub_classes, _ = read(os.path.join(RES, "v1.1.0-published.txt"))
+    pub_classes, _ = read_any_published()
     imports, code = {}, []
     for module in sorted(os.listdir(ROOT)):
         src = os.path.join(ROOT, module, "src", "main", "java")
@@ -171,7 +194,7 @@ def derive():
 
 def check(jar):
     need_classes, need_members = derive()
-    pub_classes, pub_members = read(os.path.join(RES, "v1.1.0-published.txt"))
+    pub_classes, pub_members = read_any_published()
     have = jar_classes(jar)
     by_jar = {}
 
@@ -209,12 +232,12 @@ def check(jar):
         if not in_tag:
             foreign.append(sym)
     if foreign:
-        print("[base-api] %d of these never existed in the published v1.1.0 artifact:" % len(foreign))
+        print("[base-api] %d of these never existed in any published base release:" % len(foreign))
         for sym in foreign:
             print("  source-only: %s" % sym)
-        print("[base-api] => this product needs a weaver-girl built from source, not the published tag.")
+        print("[base-api] => this product needs a newer weaver-girl than any ledger here records.")
     else:
-        print("[base-api] => every missing symbol is in the published tag; check the jar is the tag's.")
+        print("[base-api] => every missing symbol is in a published base; the jar in use is an older one.")
     return 1
 
 

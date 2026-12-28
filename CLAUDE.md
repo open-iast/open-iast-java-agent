@@ -60,10 +60,12 @@ ValidatorNode`、`TaintPosition`（`O`/`R`/`P<n>`）、`VulnType`（22 种，17 
 - 改 `core`/`common` 后要 `mvn -o clean package`：增量 `install` 时 shade 插件有时不重新
   生成 agent jar，会拿旧字节码去跑，产生误导性的"没生效/找不到类"。
 - 交付前必须**实际跑通**：`mvn -o clean install` 全绿 + `./run-demo.sh` 起靶场，用
-  `/search?q=1' OR '1'='1`、`/greet?name=<script>`、`/exec?cmd=id` 验证三种 finding
+  `/search?q=1' OR '1'='1`、`/greet?name=%3Cscript%3E`、`/exec?cmd=id` 验证三种 finding
   都写进 `target/open-iast-findings.jsonl`。
-- 离线环境用 `mvn -o`；底座构件在 `~/.m2`（`io.github.cc11001100:*:1.0.0-SNAPSHOT`），
-  改动底座后要在底座仓库重新 `install`。
+- 离线环境用 `mvn -o`；但**必须同时覆盖底座坐标**
+  `-Dweaver-girl.groupId=io.github.cc11001100 -Dweaver-girl.version=1.2.0`
+  （根 pom 默认走 JitPack 坐标 `com.github.weaver-girl.weaver-girl:*:v1.2.0`，不覆盖就
+  在离线模式下解析不到本地 `~/.m2` 里那份构件）。改动底座后要在底座仓库重新 `install`。
 
 ## 五、代码风格
 

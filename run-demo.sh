@@ -22,11 +22,11 @@ MVN_FLAGS=${MVN_FLAGS:--q}
 WEAVER_ROOT=${WEAVER_ROOT:-/home/cc11001100/github/weaver-girl/weaver-girl}
 # Must match the root pom's weaver-girl.groupId / weaver-girl.version (the default is JitPack's
 # coordinates; a local install overrides the group id). The version is the release tag JitPack
-# publishes. A user may pass either the tag (`v1.1.0`) or the plain number (`1.1.0`): the number is
+# publishes. A user may pass either the tag (`v1.2.0`) or the plain number (`1.2.0`): the number is
 # normalised into the tag, because JitPack resolves by tag while a local ~/.m2 install has the
 # bare version.
 WEAVER_GROUP_ID=${WEAVER_GROUP_ID:-com.github.weaver-girl.weaver-girl}
-VERSION_INPUT=${WEAVER_VERSION:-v1.1.0}
+VERSION_INPUT=${WEAVER_VERSION:-v1.2.0}
 case "$VERSION_INPUT" in
   v*) WEAVER_TAG="$VERSION_INPUT" ;;
   *)  WEAVER_TAG="v$VERSION_INPUT" ;;
@@ -37,8 +37,8 @@ BASE_VENDOR="target/weaver-girl"
 PLUGIN_DIR="target/iast-plugins"
 CAPABILITIES="plugin-servlet plugin-jdbc runtime-taint runtime-json-events runtime-management-api"
 # The Maven coordinate for the base depends on where it comes from: JitPack resolves by release
-# tag (`v1.1.0`) and names its jars after the tag; a local `./mvnw install` registers the bare
-# version (`1.1.0`) and names its jars that way. One flag picks both, since the group id decides
+# tag (`v1.2.0`) and names its jars after the tag; a local `./mvnw install` registers the bare
+# version (`1.2.0`) and names its jars that way. One flag picks both, since the group id decides
 # which repository is being addressed.
 case "$WEAVER_GROUP_ID" in
   com.github.weaver-girl.*) WEAVER_COORD="$WEAVER_TAG" ;;
@@ -81,8 +81,8 @@ rm -rf "$PLUGIN_DIR"
 mkdir -p "$PLUGIN_DIR"
 # Each capability is pinned to the resolved version: a glob over the base's plugins/ would stage
 # every published version of the same capability and whichever the loader picked first would win.
-# JitPack names the file after the tag (`-v1.1.0.jar`); a source build names it after the version
-# (`-1.1.0.jar`), so both spellings are tried.
+# JitPack names the file after the tag (`-v1.2.0.jar`); a source build names it after the version
+# (`-1.2.0.jar`), so both spellings are tried.
 for capability in $CAPABILITIES; do
   jar="$BASE_PLUGINS/weaver-girl-$capability-$WEAVER_NUMBER.jar"
   if [ ! -f "$jar" ]; then

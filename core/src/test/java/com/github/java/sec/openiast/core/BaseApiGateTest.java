@@ -33,11 +33,11 @@ import org.junit.jupiter.api.Test;
  * The gate on the one piece of the stack this product does not control: the weaver-girl-api jar
  * the build compiles against.
  *
- * <p>The product depends on {@code weaver-girl-api} at {@code provided} scope, and that artifact
- * has two flavours that are not the same API surface — the published JitPack tag {@code v1.1.0}
- * (2026-12-10) and a base built from source. Product code that needs symbols the tag never had
- * ({@code ThreadStacks}, the propagation-observer seam, the caller resolver) can only ship
- * against a base release that carries them. Without this test the only symptom of a wrong
+ * <p>The product depends on {@code weaver-girl-api} at {@code provided} scope, and every base
+ * release is a different API surface. The v1.1.0 tag (2026-12-10) predates {@code ThreadStacks},
+ * the propagation-observer seam, the caller resolver and {@code inheritedScopeId}; v1.2.0
+ * (2026-12-28) carries them. Product code that needs symbols an older tag never had can only ship
+ * against the newer base, and the gate names which one is in use. Without this test the only symptom of a wrong
  * flavour is a wall of {@code 找不到符号} lines during {@code mvn compile}, which never says
  * which base to use; with it, the release checklist has one red test that names every symbol.
  *
@@ -53,11 +53,18 @@ import org.junit.jupiter.api.Test;
  */
 class BaseApiGateTest {
 
-  /** The published tag's artifact as JitPack serves it; named in failures so the flavour shows. */
-  private static final String PUBLISHED_SHA1 = "524d6d50c85be1fd00340534509a750ef9eb968e";
+  /** Every published release the product may be pointed at, oldest first: ledger, tag, sha1.
+
+   * A machine can still hold the older jar, and "that symbol exists in the newer base" is a
+   * different fix from "no published base has it at all". A new release adds a row here and its
+   * ledger under {@code core/src/test/resources/base-api/}.
+   */
+  private static final String[][] PUBLISHED = {
+    {"/base-api/v1.1.0-published.txt", "v1.1.0", "524d6d50c85be1fd00340534509a750ef9eb968e"},
+    {"/base-api/v1.2.0-published.txt", "v1.2.0", "b1f31a15f69535e0d5138c60af077422d3ffdef5"},
+  };
 
   private static final String BASE_API_PACKAGE = "com.github.cc11001100.weavergirl";
-  private static final String PUBLISHED_LEDGER = "/base-api/v1.1.0-published.txt";
 
   @Test
   void theBaseInUseProvidesEverySymbolTheSourcesName() throws Exception {
@@ -94,26 +101,24 @@ class BaseApiGateTest {
     if (!missing.isEmpty()) {
       String sha1 = sha1Of(jar);
       StringBuilder why = new StringBuilder();
-      String tagFlavour = PUBLISHED_SHA1.equals(sha1)
-          ? "the published JitPack v1.1.0 tag (2026-12-10)"
-          : "a base built at " + jar;
+      String tagFlavour = flavourOf(sha1, jar);
       why.append(missing.size()).append(" of ").append(req.classes.size() + req.members.size())
           .append(" symbols this product uses are absent from ").append(tagFlavour)
           .append(" [sha1 ").append(sha1).append("]:\n  ")
           .append(String.join("\n  ", missing));
       List<String> sourceOnly = new ArrayList<>();
       for (String line : missing) {
-        if (!publishedHas(req.published, req.publishedMembers, line)) {
+        if (publishedIn(line, req.classesByTag, req.membersByTag) == null) {
           sourceOnly.add(line.substring(line.indexOf(' ') + 1).trim());
         }
       }
       if (!sourceOnly.isEmpty()) {
         why.append("\n\n").append(sourceOnly.size())
-            .append(" of them never existed in the published tag at all:\n  ")
+            .append(" of them never existed in any published base release:\n  ")
             .append(String.join("\n  ", sourceOnly))
-            .append("\n=> this product needs a weaver-girl built from source"
-                + " (./mvnw install in the base repository), or a base tag that carries them."
-                + " See docs/release-readiness.md §2 and ./scripts/ci/base-api.sh.");
+            .append("\n=> this product needs a newer base release than any ledger here records"
+                + " (./scripts/ci/base-api.sh names it); the newest one this product builds against."
+                + " See docs/release-readiness.md §7 and ./scripts/ci/base-api.sh.");
       } else {
         why.append("\n=> every missing symbol is in the published tag; check that the jar in use"
             + " is really the tag's artifact.");
@@ -143,20 +148,46 @@ class BaseApiGateTest {
     }
   }
 
+  /**
+   * The newest ledger is the release the build actually depends on, so it must carry the symbols
+   * that forced that upgrade — otherwise a silently stale ledger lets a broken build blame the
+   * base instead of the ledger. The older ledger must *not* carry them: that is the fact the
+   * failure message turns on ("in v1.2.0, so upgrade").
+   */
+  @Test
+  void theNewestLedgerIsTheReleaseThatCarriesTheNewSymbols() throws IOException {
+    Set<String> newest = ledgerMembers().get(PUBLISHED[PUBLISHED.length - 1][1]);
+    for (String mustHave : new String[] {
+        BASE_API_PACKAGE + ".api.taint.TaintBridge#inheritedScopeId",
+        BASE_API_PACKAGE + ".api.taint.Taint#inheritedScopeId"}) {
+      assertTrue(newest.contains(mustHave), "the newest ledger lacks " + mustHave);
+    }
+    Set<String> oldest = ledgerMembers().get(PUBLISHED[0][1]);
+    for (String mustNotHave : new String[] {
+        BASE_API_PACKAGE + ".api.taint.TaintBridge#inheritedScopeId"}) {
+      assertTrue(!oldest.contains(mustNotHave), "the oldest ledger already carries " + mustNotHave
+          + ", so the upgrade it guards was not needed");
+    }
+    assertEquals(PUBLISHED.length, ledgerClasses().size(), "one parsed ledger per release");
+  }
+
   // --- helpers -----------------------------------------------------------------------------
 
   /** What the sources ask of the base: classes, `Owner#member` pairs, and the nested-name view. */
   private static final class Requirement {
     final Set<String> classes = new LinkedHashSet<>();
     final Set<String> members = new LinkedHashSet<>();
+    final Map<String, Set<String>> classesByTag = new LinkedHashMap<>();
+    final Map<String, Set<String>> membersByTag = new LinkedHashMap<>();
+    /** Union of every release, for the nested-type judgement only (it does not name a release). */
     final Set<String> published = new LinkedHashSet<>();
-    final Set<String> publishedMembers = new LinkedHashSet<>();
   }
 
   private static Requirement scanSources(Set<String> jarClasses, Set<String> published) throws IOException {
     Requirement req = new Requirement();
     req.published.addAll(published);
-    req.publishedMembers.addAll(publishedMembers());
+    req.classesByTag.putAll(ledgerClasses());
+    req.membersByTag.putAll(ledgerMembers());
     Map<String, String> imports = new LinkedHashMap<>();
     List<String> code = new ArrayList<>();
     for (File source : mainSources()) {
@@ -225,15 +256,43 @@ class BaseApiGateTest {
         + prefix.substring(lastDot + 1));
   }
 
-  /** Whether a reported gap was already a gap in the published tag (i.e. it is genuinely new API). */
-  private static boolean publishedHas(Set<String> classes, Set<String> members, String reported) {
+  /**
+   * The tag a symbol first appeared in, or {@code null} when no published base has it.
+   *
+   * <p>Read per symbol rather than against the union: the message has to say "in v1.2.0, so
+   * upgrade" rather than the vaguer "in some published base".
+   */
+  private static String publishedIn(String reported, Map<String, Set<String>> classes,
+      Map<String, Set<String>> members) {
     String sym = reported.substring(reported.indexOf(' ') + 1).trim();
-    if (reported.trim().startsWith("class")) {
-      return classes.contains(sym);
+    boolean isClass = reported.trim().startsWith("class");
+    for (int i = PUBLISHED.length - 1; i >= 0; i--) {
+      String tag = PUBLISHED[i][1];
+      Set<String> cls = classes.get(tag);
+      Set<String> mem = members.get(tag);
+      boolean has;
+      if (isClass) {
+        has = cls.contains(sym);
+      } else {
+        String owner = sym.substring(0, sym.indexOf('#'));
+        String name = sym.substring(sym.indexOf('#') + 1);
+        has = mem.contains(owner + "#" + name) || cls.contains(owner + "$" + name);
+      }
+      if (has) {
+        return tag;
+      }
     }
-    String owner = sym.substring(0, sym.indexOf('#'));
-    String name = sym.substring(sym.indexOf('#') + 1);
-    return members.contains(owner + "#" + name) || classes.contains(owner + "$" + name);
+    return null;
+  }
+
+  /** Names the jar in use in a failure message: which release, or an unknown build. */
+  private static String flavourOf(String sha1, File jar) {
+    for (String[] row : PUBLISHED) {
+      if (row[2].equals(sha1)) {
+        return "the published JitPack " + row[1] + " tag";
+      }
+    }
+    return "an unpublished base build (" + jar + ")";
   }
 
   private static File baseApiJar() throws IOException {
@@ -314,19 +373,44 @@ class BaseApiGateTest {
         && Pattern.compile("\\b" + Pattern.quote(name) + "[^\\w$]*[;(]").matcher(dump).find();
   }
 
+  /** The union over every published release, oldest last: what any base can legitimately name. */
   private static Set<String> publishedClasses() throws IOException {
-    return readLedger(true);
+    return union(ledgerClasses());
   }
 
   private static Set<String> publishedMembers() throws IOException {
-    return readLedger(false);
+    return union(ledgerMembers());
   }
 
-  private static Set<String> readLedger(boolean wantClasses) throws IOException {
+  private static Set<String> union(Map<String, Set<String>> perTag) {
     Set<String> out = new LinkedHashSet<>();
-    try (InputStream in = BaseApiGateTest.class.getResourceAsStream(PUBLISHED_LEDGER)) {
+    for (Set<String> set : perTag.values()) {
+      out.addAll(set);
+    }
+    return out;
+  }
+
+  private static Map<String, Set<String>> ledgerClasses() throws IOException {
+    Map<String, Set<String>> out = new LinkedHashMap<>();
+    for (String[] row : PUBLISHED) {
+      out.put(row[1], readLedger(row[0], true));
+    }
+    return out;
+  }
+
+  private static Map<String, Set<String>> ledgerMembers() throws IOException {
+    Map<String, Set<String>> out = new LinkedHashMap<>();
+    for (String[] row : PUBLISHED) {
+      out.put(row[1], readLedger(row[0], false));
+    }
+    return out;
+  }
+
+  private static Set<String> readLedger(String path, boolean wantClasses) throws IOException {
+    Set<String> out = new LinkedHashSet<>();
+    try (InputStream in = BaseApiGateTest.class.getResourceAsStream(path)) {
       if (in == null) {
-        throw new AssertionError("published ledger missing from test resources: " + PUBLISHED_LEDGER);
+        throw new AssertionError("published ledger missing from test resources: " + path);
       }
       BufferedReader reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
       String line;
