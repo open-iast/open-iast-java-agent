@@ -192,11 +192,13 @@ cat target/open-iast-findings.jsonl
 | `ai` | 通用 AI 底座：OpenAI 兼容 `LlmClient` + JEV 式判定引擎（信号规则、LLM 引擎、兜底流水线）。不含 IAST 知识 |
 | `idor` | IDOR 引擎：身份-资源关联（与污点正交） |
 | `store` | 污点图的引用式存储堆：检查点、引用计数、预算熔断、子图/合并/查询 |
+| `taint-persistence` | 按需把旧的图形编码到有界磁盘区并读回的持久化层（让大请求不占满堆） |
 | `core` | `open-iast` WeaverPlugin：规则 → 拦截器，finding 分级 |
 | `agent` | 打包出的产品插件 jar（SPI + shade 的 SnakeYAML） |
 | `collector` | 第二个插件：JSONL 导出 + 控制台上报 + 路由采集（自包含） |
 | `triage` | 建立在 `ai` 之上的决策层：启发式 / LLM 研判 |
 | `modules` | 故意有漏洞的演示靶场 |
+| `spring-demo` | 第二个演示靶场：同一 agent 下跑 Spring Boot 的 servlet/控制器路由 |
 
 ## 验证与基准
 
@@ -204,9 +206,10 @@ cat target/open-iast-findings.jsonl
 
 - `mvn clean install` 全绿（Java 8 字节码，JUnit 5）；`core` 的端到端测试用底座
   `weaver-girl-testkit` 在进程内真实织入，不是模拟。只有本地已安装底座时才用 `mvn -o`。
-- `./run-demo.sh` 起靶场后，一次请求复现 8 类 sink + IDOR + 跨服务传播，全部写入
-  `target/open-iast-findings.jsonl`；`/order-checked`、`/safe-greet` 与相对路径
-  `/redirect` 按设计沉默。
+- `./run-demo.sh` 起靶场后，按 `demo-smoke.sh` 的请求复现全部 8 类被断言的 sink
+  （`sql`、`xss`、`command-execution`、`path-traversal`、`ssrf`、`redirect`、`idor`、`template`）
+  与其规则 id，以及跨服务传播，全部写入 `target/open-iast-findings.jsonl`；
+  `/order-checked`、`/safe-greet` 与相对路径 `/redirect` 按设计沉默。
 
 以上两步在每个 push 和 PR 上由 GitHub Actions 自动执行：
 

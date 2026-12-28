@@ -204,11 +204,13 @@ rule pack, the product still grades the base's built-in SQL, command and other s
 | `ai` | Generic AI foundation: OpenAI-compatible `LlmClient` + JEV-style decision engine. No IAST knowledge |
 | `idor` | The IDOR engine: identity-resource correlation (orthogonal to taint) |
 | `store` | A reference-graph storage heap for taint: checkpoints, refcount, budget, sub-tree/merge/query |
+| `taint-persistence` | Opt-in tier that encodes old shapes to a bounded disk area and reads them back (keeps a large request off the heap) |
 | `core` | The `open-iast` WeaverPlugin: rules → interceptors, finding grading |
 | `agent` | The packaged plugin jar (SPI + shaded SnakeYAML) |
 | `collector` | Second plugin: JSONL exporter + console reporting + route collection (self-contained) |
 | `triage` | Decision layer over `ai`: heuristic / LLM judgement |
 | `modules` | The deliberately vulnerable demo application |
+| `spring-demo` | A second demo target: Spring Boot servlet/controller routes under the same agent |
 
 ## Verification and benchmarks
 
@@ -217,9 +219,10 @@ The repository's own rule is that delivery must **actually run**, not merely com
 - `mvn clean install` green (Java 8 bytecode, JUnit 5); `core`'s end-to-end tests weave real
   classes in-process through the base's `weaver-girl-testkit`, not a simulation. Use `mvn -o` only
   when the base is installed locally (see Requirements).
-- `./run-demo.sh` plus a set of requests reproduces 8 sink kinds + IDOR + cross-service flow,
-  all written to `target/open-iast-findings.jsonl`; `/order-checked`, `/safe-greet` and a
-  relative `/redirect` stay silent by design.
+- `./run-demo.sh` plus the requests in `demo-smoke.sh` reproduces all 8 asserted sink kinds
+  (`sql`, `xss`, `command-execution`, `path-traversal`, `ssrf`, `redirect`, `idor`, `template`)
+  plus their rule ids and the cross-service flow, all written to `target/open-iast-findings.jsonl`;
+  `/order-checked`, `/safe-greet` and a relative `/redirect` stay silent by design.
 
 Both steps run automatically on every push and pull request:
 
