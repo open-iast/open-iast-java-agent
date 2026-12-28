@@ -6,7 +6,19 @@ __pycache__/
 # The demo stages/launches produce these under target/, but guard the root too.
 open-iast-findings.jsonl
 open-iast-triage.jsonl
+# Store persistence writes flow records next to the findings; a triage or console-hook run
+# can drop any of these anywhere the config points.
+open-iast-flows.jsonl
+*findings*.jsonl
+*triage*.jsonl
+*flows*.jsonl
 *.log
+hs_err_pid*.log
+replay_pid*.log
+
+# Agent tooling state (goal/handoff/anchor writes). The directory carries its own `*`
+# ignore file, but a clone that lost it would otherwise publish session state.
+.vibe-anchor/
 
 # IDE
 .idea/

@@ -20,9 +20,9 @@
 
 | # | 集合 | 为什么必须扫 | 实测规模 |
 |---|------|--------------|----------|
-| 1 | 当前工作区**跟踪**文件 | 克隆下来立刻能看到的东西 | 271 个文件 |
-| 2 | 工作区**未跟踪**文件 | 下一个 commit 就会带进去的东西 | 23 项 = 5 个文件（3 个目录展开后）+ 19 个散文件 + 本文 |
-| 3 | **origin 所有 refs** 可达的全部 blob | 公开后任何人 `git log -p` 都读得到，含历史版本 | 3 个 ref，6551 个 blob |
+| 1 | 当前工作区**跟踪**文件 | 克隆下来立刻能看到的东西 | 280 个文件 |
+| 2 | 工作区**未跟踪**文件 | 下一个 commit 就会带进去的东西 | 23 个（porcelain 的 `??` 行把两个目录各折成 1 条） |
+| 3 | **origin 所有 refs** 可达的全部 blob | 公开后任何人 `git log -p` 都读得到，含历史版本 | 3 个 ref，6627 个 blob |
 | 4 | **本地未发布的 refs**（stash / tag / 未推分支） | 今天不可见，一旦推送或被 `stash pop` 就公开 | 1 个 stash（1347 blob）；68 个 foreign tag |
 
 外加一趟**提交作者**扫描（第 5 段）：作者地址存在 commit 对象里，任何 blob 扫描都看不到，
@@ -153,27 +153,31 @@
 `CLAUDE.md:66` 等）是**坐标命名空间**而不是个人信息：它是已发布的 Maven 构件坐标，改掉
 会让读者解析不到构件。判定：**可保留**。
 
-### 1.7 未跟踪文件（`git ls-files --others --exclude-standard` 共 25 个文件）逐条判定
+### 1.7 未跟踪文件（`git ls-files --others --exclude-standard` 共 23 个）逐条判定
 
-`git status --porcelain` 把它们折成 23 项（3 个目录 + 19 个散文件 + 本文），目录里实际
-有 5 个文件，展开后共 25 个：`core/src/main/.../core/hooks/` 三个类
-（`ConsoleHookClient` / `ConsoleHookSync` / `HookRule`）、`core/src/test/.../core/hooks/`
-一个测试、16 个本轮新增的测试与大件源码（`CallSiteTracker` / `ConsoleRuleFactory` /
-`MemoryBudget` / 若干 `*Test.java` / `store/src/test/.../TierBoundaryTest.java`）、
-`docs/plugin-hooks.md`、`scripts/ci/bench-replay.py`、`scripts/audit/public-release-audit.sh`
-（本脚本）与本文。逐个扫过，全部 **可保留**，且：
+本节所有计数都以 2026-12-28 复跑时的 `git status --porcelain` 为准，三个数要分开读，别混：
 
-| 项 | 判定 | 说明 |
-|----|------|------|
-| `scripts/ci/bench-replay.py` | **公开前需提交** | `docs/release-readiness.md:363,614` 把它当作复现命令引用，但不提交就是断链 |
-| `docs/plugin-hooks.md` | **公开前需提交** | README 若干处引用，且 §1.5 要求先改掉「本机 console」 |
-| `core/src/main/.../hooks/*.java`、`core/src/test/.../hooks/*.java` | **公开前需提交** | 属于本轮的功能改动（console 规则热更新），不是草稿 |
-| 本轮新增的测试与 `CallSiteTracker` / `ConsoleRuleFactory` / `MemoryBudget` | **公开前需提交** | 同上；它们与已跟踪的改动（`SinkInterceptor`、`StoreEngine`、`Flow` 等）是同一批在途改动 |
-| `scripts/audit/` + 本文 | **公开前需提交** | 审计脚本本身，本文的复现入口 |
+- **跟踪文件**：271 个（§0 的扫描范围）；
+- **已跟踪但工作区有改动**（在途功能的另一半）：17 个（`git status --porcelain` 的 ` M` 行，`VulnTagTable`/`core/pom.xml`/`SinkInterceptor`/`StoreEngine`/`Flow`/`Op`/`OpKind`/`Trace` 与非验证性文档等）；
+- **完全未跟踪**：23 个（`??` 行把两个目录各折成 1 条，展开后为 23 个文件）。
 
-`.vibe-anchor/`（agent 运行状态目录）**不在跟踪列表**（`git ls-files .vibe-anchor` 为 0），
-它自带 `.gitignore`（内容 `*`）；`target/`、`*.class`、`open-iast-findings.jsonl` 也都被
-`.gitignore` 覆盖（`git status --ignored` 可验）。判定：**保持未跟踪**。归属 **T4**。
+23 个未跟踪文件全部在本轮 `mvn` 构建里参与编译/测试（`mvn -o clean install`，
+`-Dweaver-girl.groupId=io.github.cc11001100 -Dweaver-girl.version=1.2.0`，EXIT=0，
+81 份 surefire 报告汇总 **366 tests / 0 failures / 0 errors / 0 skipped**），所以它们是
+在途功能而非草稿。分组判定：
+
+| 组 | 文件 | 判定 | 说明 |
+|----|------|------|------|
+| 切点热更新（功能） | `core/src/main/.../core/hooks/` 的 `ConsoleHookClient` / `ConsoleHookSync` / `HookRule`、`core/src/test/.../hooks/ConsoleHookSyncTest.java`、`docs/plugin-hooks.md` | **公开前需提交** | 与已跟踪的改动（`OpenIastPlugin`、`SinkInterceptor`、`StoreEngine`）是同一批；不提交则插件编译出的类在仓库里不存在 |
+| 内存预算与调用点（功能） | `core/src/main/.../core/` 的 `CallSiteTracker` / `ConsoleRuleFactory` / `MemoryBudget` | **公开前需提交** | 依赖底座 v1.2.0 已发布的 `MethodInvocation` 调用点 API |
+| 配套测试 | `CallSiteTrackingTest` / `MemoryBudgetTest` / `NestedDispatchTest` / `PersistenceWiringTest` / `SinkContentCheckTest` / `StorePropagationSeamTest` / `TaintStoreSpiTest` / `WorkerThreadFlowTest` / `FlowDeformationPathTest` / `VulnTagTableTest` / `TierBoundaryTest` / collector 的 `SpillUnderLoadTest` / `RemoteChannelTest` / `PluginSpillOnDestroyTest` | **公开前需提交** | 钉住已跟踪的源码改动（`Trace` / `Op` / `OpKind` / `Flow` 的变形链与存储接缝、collector 的落盘与远端通道） |
+| 复现脚本 | `scripts/ci/bench-replay.py` | **公开前需提交** | `docs/release-readiness.md` 把它当复现命令引用，不提交就是断链 |
+| 审计件 | `scripts/audit/public-release-audit.sh`、本文 | **已提交** | 审计的复现入口 |
+
+`.vibe-anchor/`（agent 的目标/证据/交接状态，属本地草稿）**不在跟踪列表**
+（`git ls-files .vibe-anchor` 为 0），根 `.gitignore` 已显式加 `.vibe-anchor/`，目录自带的
+`.gitignore`（内容 `*`）是第二道保险（`git check-ignore -v .vibe-anchor/goal` 命中）。
+`target/`、`*.class`、`*.jsonl` 运行产物同理被忽略。判定：**保持未跟踪**。归属 **T4**。
 
 ---
 
@@ -220,9 +224,8 @@ NO（一个都不在 `main` 上）。远端 `git ls-remote --tags origin` 返回
 
 ## 3. 结论与公开后不可逆的残余风险
 
-**结论：可以安全转为 public。** 四组对象（271 跟踪文件 / 25 个未跟踪文件（23 个 porcelain
-项）/ origin 全 refs 的
-6551 个 blob / stash 的 1347 个 blob）当中，`must` 类凭据命中 **0**——没有私钥、云 key、
+**结论：可以安全转为 public。** 四组对象（280 跟踪文件 / 23 个未跟踪文件 / origin 全 refs 的
+6627 个 blob / stash 的 1347 个 blob）当中，`must` 类凭据命中 **0**——没有私钥、云 key、
 GitHub/Slack/LLM token、飞书 webhook、JWT、URL 内嵌口令，也没有真实的 `oiak_` agent key。
 剩下的 `should` 类全部在 §1 里逐条列了位置、判定与归属任务（T2 / T5 / T7），都是文本清理，
 不涉及任何凭据轮换。
@@ -304,4 +307,4 @@ git tag -l | while read t; do git merge-base --is-ancestor "$t" main || echo "$t
 | 可保留 · `oiak_...` 占位符、`~/.m2` 路径、Maven groupId | §1.1 / §1.3 / §1.6 | — |
 | 可保留 · 提交作者邮箱（已是公开事实） | 119 个提交 | — |
 | 保持未跟踪 · `.vibe-anchor/`、`target/`、运行产物 | — | T4 |
-| 公开前需提交 · 在途源码/文档/脚本 | 25 个未跟踪文件全部 | T4 |
+| 公开前需提交 · 在途源码/文档/脚本 | 23 个未跟踪文件中的 21 个（审计脚本与本文已提交） | T4 |
