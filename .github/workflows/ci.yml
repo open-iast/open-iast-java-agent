@@ -13,6 +13,15 @@
 # Actions. Nothing in the repository changes.
 name: CI
 
+# The base release, written once. The build installs against it, the api gate checks its jar,
+# and the demo launches that release's agent and stages its plugin jars — the last two read
+# these through run-demo.sh, which takes the same two variable names. One place to change a
+# release, and the three steps cannot drift apart (they did before: the demo job inherited
+# the root pom's default while the build job had its own).
+env:
+  WEAVER_GROUP_ID: com.github.weaver-girl.weaver-girl
+  WEAVER_VERSION: v1.2.0
+
 on:
   push:
     branches: [main]
@@ -57,8 +66,8 @@ jobs:
       - name: mvn clean install
         run: |
           mvn -B -ntp clean install \
-            -Dweaver-girl.groupId=com.github.weaver-girl.weaver-girl \
-            -Dweaver-girl.version=v1.2.0
+            -Dweaver-girl.groupId="$WEAVER_GROUP_ID" \
+            -Dweaver-girl.version="$WEAVER_VERSION"
 
       # The base api jar is the one dependency this product does not control, and "compiles
       # against a base built from some other checkout" is a real, repeated failure: the symbols
@@ -68,9 +77,9 @@ jobs:
       - name: 底座 api 契约守门
         run: |
           mvn -B -ntp -q dependency:copy \
-            -Dartifact=com.github.weaver-girl.weaver-girl:weaver-girl-api:v1.2.0 \
+            -Dartifact="$WEAVER_GROUP_ID:weaver-girl-api:$WEAVER_VERSION" \
             -DoutputDirectory=target/base-api
-          ./scripts/ci/base-api.sh check target/base-api/weaver-girl-api-v1.2.0.jar
+          ./scripts/ci/base-api.sh check "target/base-api/weaver-girl-api-$WEAVER_VERSION.jar"
 
       - name: 汇总测试结果
         if: always()
@@ -154,6 +163,12 @@ jobs:
       # run-demo.sh builds the reactor and resolves the base from JitPack when there is no
       # local checkout; demo-smoke.sh then drives every sink route and asserts the finding
       # each one must (and must not) produce.
+      #
+      # The coordinates are exported explicitly rather than left to run-demo.sh's own default.
+      # On a developer machine that default prefers a base built from a source checkout, so a
+      # run could exercise a base this workflow never built or checked; here the demo proves
+      # exactly the release the build job installed and the gate approved. The names are
+      # run-demo.sh's own (WEAVER_GROUP_ID / WEAVER_VERSION), inherited from the workflow env.
       - name: 启动靶场并断言 findings
         run: bash scripts/ci/demo-smoke.sh
 

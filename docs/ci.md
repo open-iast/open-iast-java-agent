@@ -7,8 +7,42 @@ two jobs, and both of their conclusions are pushed to the same Feishu chat.
 
 | Job | What it does | On failure |
 |---|---|---|
-| `构建与测试` | `mvn -B clean install` (JUnit 5; `core` weaves real classes in-process through the base's testkit) and folds the surefire pass/fail/skip counts into the notification | Any compile or test failure fails the job; surefire reports are uploaded as an artifact |
-| `靶场端到端` | `scripts/ci/demo-smoke.sh` launches the demo through `run-demo.sh` (resolving the base from JitPack `v1.1.0` when there is no local checkout) and asserts per route | A failed assertion fails the job and prints the whole `target/open-iast-findings.jsonl` into the log |
+| `构建与测试` | `mvn -B clean install` against the base release the workflow pins, then the api gate (below), then folds the surefire pass/fail/skip counts into the notification | Any compile or test failure fails the job; surefire reports are uploaded as an artifact |
+| `靶场端到端` | `scripts/ci/demo-smoke.sh` launches the demo through `run-demo.sh` with the same pinned base and asserts per route | A failed assertion fails the job and prints the whole `target/open-iast-findings.jsonl` into the log |
+
+### The base release is pinned in one place
+
+The workflow's top-level `env:` names the release:
+
+```yaml
+env:
+  WEAVER_GROUP_ID: com.github.weaver-girl.weaver-girl
+  WEAVER_VERSION: v1.2.0
+```
+
+and three steps read it rather than carrying their own copy — `mvn clean install`
+(`-Dweaver-girl.groupId`/`-Dweaver-girl.version`), the api gate (`dependency:copy` of
+`weaver-girl-api:$WEAVER_VERSION`), and the demo job, which exports the pair to `run-demo.sh`
+(`WEAVER_GROUP_ID`/`WEAVER_VERSION`, the same names). Changing a release is one edit; a hardcoded
+tag in a step is exactly the drift this pin exists to prevent (the build and demo jobs once pinned
+different things, and the demo's outcome depended on whatever `~/.m2` held).
+
+### The api gate (`scripts/ci/base-api.sh check`)
+
+The base api jar is the one dependency this product does not compile from source, so "it built
+against a base from some other checkout" is a real, repeated failure: symbols this product uses
+were only in a source build, the suite went green on a polluted machine, and a clean clone could
+not compile. The gate resolves the pinned tag's api jar, then asserts every class and member the
+sources name is present in it, exiting non-zero with the missing symbols and the reason
+(`every missing symbol is in a published base; the jar in use is an older one` when a newer release
+has them, `this product needs a weaver-girl built from source` when none does). It runs before the
+test summary is trusted.
+
+`scripts/ci/gate-selftest.sh` checks both halves of that without GitHub: that the pin exists and
+the steps read it, and that a jar missing a symbol really reds the run — it lifts the gate step's
+body out of the workflow verbatim, exports the workflow's own coordinates, substitutes the previous
+release (whose jar lacks `TaintBridge#inheritedScopeId`), and runs it under `bash -eo pipefail`
+(the shell a `run:` step gets) to watch the non-zero status propagate.
 
 `demo-smoke.sh` asserts two sets of routes:
 
