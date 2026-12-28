@@ -62,8 +62,11 @@ PATTERNS = [
      'a path under the operator\'s own checkout directory; it only resolves if a reader '
      'happens to keep their clones in the same place. (`~/.m2` is deliberately not matched: '
      'it is every Maven user\'s local repository, not a personal layout choice)'),
-    ('private-repo', 'should', r'https://github\.com/open-iast/[A-Za-z0-9_.-]+',
-     'a clickable link to an open-iast repository that is not public (check its visibility)'),
+    ('private-repo', 'should',
+     r'https://github\.com/open-iast/(?!open-iast-java-agent\b)[A-Za-z0-9_.-]+',
+     'a clickable link to an open-iast repository that is not public (check its visibility); '
+     'this repository\'s own URL is the one link a public README must carry, so it is excluded '
+     'here rather than counted as a hit'),
     ('personal-email', 'note', r'[0-9]{6,}@qq\.com',
      'a personal email in a tracked file; commit authors already expose one, so this is a '
      'decision to record, not a blocker'),

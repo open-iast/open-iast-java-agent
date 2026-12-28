@@ -313,6 +313,16 @@ T4 把在途功能全部入库之后（本报告最终版对应的快照）：
   local refs not on origin: refs/stash (stash)
   foreign tags           : 68 tag(s) whose commits are not in this repository at all …
 [SHOULD] home-path (5 hits) / home-relative-path (6 hits) / private-repo (8 hits)
+
+T7 公开切换后复跑（本地 stash 已 drop、68 个 foreign tag 已删、`private-repo` 规则不再把
+本仓库自己的公开 URL 计入）：
+
+```
+  local refs not on origin: (none)
+  foreign tags           : 0
+[SHOULD] home-path (5 hits) / home-relative-path (6 hits) / private-repo (2 hits)
+[audit] must-fix findings: 0
+```
 [NOTE] commit authors: cc11001100@qq.com (123 commits), 1451546085@qq.com (1 commits)
 [audit] must-fix findings: 0
 [audit] => no must-fix credential class found.
