@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.github.java.sec</groupId>
+        <artifactId>open-iast-java-agent</artifactId>
+        <version>0.0.1</version>
+    </parent>
+
+    <artifactId>open-iast-taint-persistence</artifactId>
+    <packaging>jar</packaging>
+    <name>Open IAST - taint persistence</name>
+    <description>Persists taint data to disk so the in-memory store can stay small: when a request
+        outgrows its memory budget, old cell graphs are written to a bounded directory on disk and
+        released from the heap; a value whose graph is still needed is read back and re-expanded with
+        its original slices. A separate module because disk is a resource of its own: a bounded
+        area, segment rotation, an oldest-first eviction under a total byte budget, a read-back
+        TTL, and orphan cleanup. The store stays in-memory-first and owns no file I/O; this module
+        owns the only file the agent writes besides its reports.</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.github.java.sec</groupId>
+            <artifactId>open-iast-store</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+        </dependency>
+    </dependencies>
+</project>
