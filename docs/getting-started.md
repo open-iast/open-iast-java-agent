@@ -4,10 +4,12 @@
 
 - JDK 8 or newer (the product targets Java 8 bytecode, like the base).
 - Maven 3.6+.
-- The Weaver-Girl artifacts. They are published to JitPack as
-  `com.github.weaver-girl.weaver-girl:*`, or built locally from `~/github/weaver-girl` with
-  `./mvnw install` (which installs the `io.github.cc11001100:*:1.0.0-SNAPSHOT` coordinates this
-  reactor uses).
+- The Weaver-Girl artifacts, resolved from JitPack as
+  `com.github.weaver-girl.weaver-girl:*:v1.2.0` (the root pom's defaults). A base installed
+  locally from source (`./mvnw install` in the Weaver-Girl checkout) uses the
+  `io.github.cc11001100:*` coordinates instead; pass
+  `-Dweaver-girl.groupId=io.github.cc11001100 -Dweaver-girl.version=1.2.0` and the build then
+  resolves those from the local repository (`mvn -o` works).
 
 ## Build
 
@@ -18,8 +20,9 @@ mvn clean package
 This produces:
 
 ```
-agent/target/open-iast-agent-1.0-SNAPSHOT.jar          # the core plugin (drop into plugins/)
-collector/target/open-iast-collector-1.0-SNAPSHOT.jar  # the exporter    (drop into plugins/)
+agent/target/open-iast-agent-0.0.1.jar          # the core plugin (drop into plugins/)
+collector/target/open-iast-collector-0.0.1.jar  # the exporter    (drop into plugins/)
+triage/target/open-iast-triage-0.0.1.jar        # the optional decision layer
 ```
 
 ## Deploy into an application
@@ -69,8 +72,9 @@ and the product jars into `target/iast-plugins/`, and launches the demo under th
 PORT=18099 ./run-demo.sh      # different port
 ```
 
-`run-demo.sh` assumes the base is built at `~/github/weaver-girl/weaver-girl`; set
-`WEAVER_ROOT` to point elsewhere.
+`run-demo.sh` prefers a base built from source at `~/github/weaver-girl/weaver-girl`; set
+`WEAVER_ROOT` to point elsewhere. With no base checkout, it resolves the agent and the
+capability jars from Maven at the coordinates in the root pom, so a fresh clone still runs.
 
 Then:
 
@@ -124,20 +128,44 @@ of the argument that is tainted, the application call site, and the trace/span i
 | `plugins.open-iast.rulesPath` | — | the YAML rule pack |
 | `plugins.open-iast-collector.findingExportEnabled` | `true` | export findings at all |
 | `plugins.open-iast-collector.findingFile` | `open-iast-findings.jsonl` | the JSONL output path (offline mode) |
-| `plugins.open-iast-collector.findingUrl` | — | the console's ingest URL; when set, the JSONL file is not written |
+| `plugins.open-iast-collector.findingUrl` | — | the console's ingest URL (`…/api/v1/agent/ingest`); when set, the JSONL file is not written |
 | `plugins.open-iast-collector.findingToken` | — | the agent key the console issued; required with `findingUrl` |
+| `plugins.open-iast-collector.spoolFile` | `open-iast-spool.jsonl` | where buffered findings survive a restart while the console is unreachable |
+| `plugins.open-iast-collector.hostName` | the JVM's host name | the agent's self-description, shown on the console's agents page |
+| `plugins.open-iast-collector.appName` | the launched jar's name | the application the agent belongs to (feeds the console's asset model) |
+| `plugins.open-iast-collector.appVersion` | — | the application's version |
+| `plugins.open-iast-collector.serviceName` | `appName` | the deployable inside the application |
+| `plugins.open-iast-collector.projectKey` | — | the project an unbound agent claims on its first call |
 | `taint` (launch) | `false` | **must be true** for String/StringBuilder/process propagation |
 
 Reporting to a console: create a project and an agent in the console, then launch with
 
 ```bash
 -Dweavergirl.plugin.open-iast-collector.findingUrl=https://console.example/api/v1/agent/ingest \
--Dweavergirl.plugin.open-iast-collector.findingToken=oiak_...
+-Dweavergirl.plugin.open-iast-collector.findingToken=oiak_... \
+-Dweavergirl.plugin.open-iast-collector.projectKey=payments \
+-Dweavergirl.plugin.open-iast-collector.appName=payments-api \
+-Dweavergirl.plugin.open-iast-collector.serviceName=payments-core
 ```
 
-The collector batches findings and POSTs them from a daemon thread, so a slow or unreachable
-console costs the application nothing; the console answers `queued`/`rejected` per batch and
-folds re-reports by fingerprint.
+The collector is the agent half of the reporting channel. Its contract with the console:
+
+- **The request thread only appends.** One daemon thread POSTs batches of at most 500 findings
+  (the console's `max-batch-size`) from a bounded buffer, so a slow or unreachable console never
+  adds latency to an application request.
+- **Every POST carries the agent's identity block** (`hostName`, `appName`, `appVersion`,
+  `productVersion`, `projectKey`, `serviceName`). The console writes it onto the agent row — a
+  deployed agent shows what it is, not just what the operator typed when registering it.
+- **A 2xx is the console's promise.** Anything else re-queues the batch at the head for the next
+  tick; nothing accepted is lost to a console restart.
+- **The buffer is bounded** at 10 000 findings / 32 MB. Past the bound the oldest are dropped and
+  counted; the next successful POST reports the count, and the console adds it to the agent's
+  `dropped_total` — so both ends of the link agree on what was lost.
+- **A restart mid-outage loses nothing.** Whatever the console refused is spilled to `spoolFile`
+  at shutdown and reloaded into the buffer at the next start, then delivered as normal batches.
+- **A quiet agent stays ONLINE.** Beyond findings the collector sends `GET …/agent/ping` every
+  20 s, so an application with no traffic does not look dead on the console.
+
 
 All the `plugins.open-iast.*` keys can also be written as `-Dweavergirl.plugin.open-iast.*` or
 under `plugins:` in the YAML config (see the base's `yaml-config-reference.md`).

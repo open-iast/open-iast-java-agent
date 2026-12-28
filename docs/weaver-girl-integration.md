@@ -2,9 +2,9 @@
 
 本文是 `open-iast-java-agent` 的总纲：说明为什么这个 IAST 产品不自建切面能力、底座
 由 `~/github/weaver-girl` 提供、以及产品层在本仓库里分成哪几块。模块细节见
-[`docs/architecture.md`](docs/architecture.md)，运行方式见
-[`docs/getting-started.md`](docs/getting-started.md)，规则配置见
-[`docs/rules.md`](docs/rules.md)。
+[`docs/architecture.md`](architecture.md)，运行方式见
+[`docs/getting-started.md`](getting-started.md)，规则配置见
+[`docs/rules.md`](rules.md)。
 
 ## 1. 决策：底座用 Weaver-Girl，本仓库只做 IAST 产品
 

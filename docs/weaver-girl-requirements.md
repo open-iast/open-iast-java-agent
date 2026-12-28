@@ -268,6 +268,10 @@ self 引擎在 `MethodWeaver.weave` 产出新字节时记入 `wovenClasses`（�
 
 ## R7．`StringBuilder.append(char)` 与 `String.charAt` 无数值/字符注册【中，2026-12-10 实测】
 
+> **2026-12-28 版本现状**：本节读数取自底座 release `1.1.0`；产品与 CI 现已钉在 `v1.2.0`
+> （`weaver-girl.version=v1.2.0`，靶场脚本 `WEAVER_VERSION=1.2.0`）。下面 `1.1.0` 的复核与结论
+> 保留为当时的证据，本轮未在 `1.2.0` 上重跑本表，故不把它当 1.2.0 读数。
+>
 > **2026-12-10 复核（底座 release `1.1.0`，`5fe2791b`）**：R7 **仍未补**。在 1.1.0 上重跑靶场，
 > `verify.sh` 2812/2812、真实 5 漏报/9 误报（99.50%），纯传播断流仍精确落在 `x-sink` 的
 > transport #40 `charAtRebuild` / #45 `codePointRebuild` 两条。产品与靶场已对齐到 1.1.0

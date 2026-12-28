@@ -1102,6 +1102,13 @@ OOM、没有降级 WARN、没有 scope 熔断日志；**注意本节量的是"�
 | ③ 长跑 ≥2 万后 findings==攻击数、heap 稳定、无异常日志 | 5.4：20000/20000、retained 33.7→44.1 MB、0 exception、RSS 731100 kB、存活 |
 | ④ `mvn -o clean install` 全绿 | 本轮 `mvn -o -q clean install …` EXIT=0，`366 tests / 0 failures / 0 errors / 0 skipped`（81 个 surefire 报告聚合） |
 
+> **2026-12-28 补测（对应 ④，按发布形态而非工作区）：** 干净 runner 上 GitHub Actions CI
+> run `52256100179`（head `e2f10e6`）的「构建与测试」job 用的是 `ci.yml` 显式钉的
+> `v1.2.0` 坐标，`mvn clean install` 通过并先跑了「底座 api 契约守门」（`base-api.sh check`
+> 对 `v1.2.0` api jar 72/72）；同 run 的「靶场端到端」job 也是 success。本机按默认 JitPack
+> 坐标 `mvn -o clean install`：13 模块 `BUILD SUCCESS`、367 tests / 0 失败；`demo-smoke.sh`
+> 19 条 finding / 8 类 / 3 条负向沉默。7.4 表的七行是修复前的读数，保留作对照。
+
 - **结论**：产品层在"无 finding"路线上只加 **0.22 ms / 21%**，在"每请求一条 finding"的攻击路线
   加 **0.98 ms / 49%**（其中 store 0.06 ms、导出 0.22 ms、常开层 1.02 ms），2 万请求小堆长跑
   一条不丢、保留堆稳定。**性能维度不存在发布阻断**；对外该引用 5.3 的 1.33 ms 总计，并把
@@ -1412,6 +1419,12 @@ mvn -o clean install -pl '!spring-demo' -Dmaven.repo.local=/tmp/m2jit \
 
 #### B1（Blocker）底座 API 代差：已发布 `v1.1.0` tag 缺 9 个产品要用的符号
 
+> **状态 2026-12-28：已修并验证。** 底座 `v1.2.0` 已发布（tag `6c3b5553`，GitHub Release
+> `Weaver-Girl 1.2.0` 六个资产齐全），JitPack 产出 `weaver-girl-api-v1.2.0.jar`
+> （sha1 `b1f31a15…`，509 067 B）；`./scripts/ci/base-api.sh check` 对它 **72/72 全绿**。
+> 产品 `e2f10e6` 已把默认坐标切到 `v1.2.0`，干净 runner 的 CI run `52256100179`
+> 「构建与测试」「靶场端到端」两个 job 均 success。下面保留发布前的复现记录。
+
 ```bash
 cd ~/github/open-iast/open-iast-java-agent
 ./scripts/ci/base-api.sh check /tmp/m2jit/com/github/weaver-girl/weaver-girl/weaver-girl-api/v1.1.0/weaver-girl-api-v1.1.0.jar
@@ -1447,6 +1460,11 @@ marks 上限、请求身份四块功能退化，不建议。
 故 #9 的后半段需按 §2.1/§2.3 更新，B1 本身不重复记。
 
 #### B2（Blocker）`inheritedScopeId` 连底座源码 HEAD 都没有：产品工作区这份代码「底」是某个人的工作区
+
+> **状态 2026-12-28：已修并验证。** 底座提交 `32d26121` 把 `Scope.parentId` /
+> `SnapshotData.sourceIds` / `inheritedScopeId()`（连同 long 移位模板修复）提交进 `main`，
+> 回归 `InheritedScopeIdTest` 四例全绿；它随 `v1.2.0` 发布，`v1.2.0-published.txt` 账本里
+> 有 `TaintBridge#inheritedScopeId` 与 `Taint#inheritedScopeId` 两条。下面保留发布前的复现记录。
 
 ```bash
 cd ~/github/weaver-girl/weaver-girl && git grep -n inheritedScopeId HEAD -- weaver-girl-api | wc -l
@@ -1514,7 +1532,18 @@ collector 真正调用、却从未提交的 `CollectorRemote`（多出 `spoolFil
 B2 未解，故 B3 的**默认坐标**分支仍红——但红的位置已经从「pom 读不出子模块」前移到
 `core.BaseApiGateTest` 一条可读的判定，这正是 §2.3 守门要的效果。
 
+> **状态 2026-12-28：B3 已完全闭环。** 默认坐标（JitPack `com.github.weaver-girl.weaver-girl:*:v1.2.0`）
+> 下的 `mvn -o clean install` 13 模块 `BUILD SUCCESS`，367 tests / 0 失败；干净 runner 的
+> CI run `52256100179` 两个 job 全绿。B1/B2 解开后这条「默认坐标红」自动消失。
+
 #### B4（Blocker）底座两个派生算子不能同时开（`VerifyError`），且默认都关
+
+> **状态 2026-12-28：已修并验证。** 底座 `32d26121` 给 `LSHL/LSHR/LUSHR` 加了独立的
+> 「第二操作数是 int」分支（移位量按 `Integer` 交给 `propagateDerived`）；新增
+> `DerivedArithmeticShiftTest` 修复前 3/3 `VerifyError`、修复后 3/3 绿；最小复现
+> `ArithShlOnly` 双开关同开从 `VerifyError`（EXIT=1）变为打印 `12884901888`（EXIT=0）；
+> 产品侧真实受害者 `store/Store.java` 的 `((long) length << 32) | …` 因此可织入。随 `v1.2.0` 发布。
+> 下面保留发布前的复现记录。
 
 ```bash
 cd ~/github/open-iast/open-iast-taint-bench
@@ -1530,6 +1559,13 @@ cd ~/github/open-iast/open-iast-taint-bench
 #2 的绕法是 `-Djava.io.tmpdir` / `-Dweavergirl.weave.engine=agent`，本条没有绕法，只能不同开。
 
 #### B5（Blocker，**新发现，前六节未覆盖**）CI 的「靶场端到端」job 只在**被污染的 `~/.m2`** 上绿过
+
+> **状态 2026-12-28：已修并验证。** `ci.yml` 的 `build` job 现在显式传
+> `-Dweaver-girl.groupId=com.github.weaver-girl.weaver-girl -Dweaver-girl.version=v1.2.0`，
+> 并新增「底座 api 契约守门」步骤：`dependency:copy` 拉取该 tag 的 api jar 后跑
+> `base-api.sh check`，任何缺符号都会在测试结果被采信之前让 job 红。`demo` job 经
+> `run-demo.sh` 解析同一坐标。干净 runner 上 CI run `52256100179` 两个 job 均 success。
+> 下面保留发布前的复现记录。
 
 `.github/workflows/ci.yml` 的 `demo` job 只跑 `bash scripts/ci/demo-smoke.sh`，它 → `run-demo.sh`
 的底座解析顺序是「先 `$WEAVER_ROOT/weaver-girl-agent/target`，找不到再按 gid/version 解析」。
@@ -1600,7 +1636,11 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
 
 ### 7.3 明确结论
 
-**现在不能作为一个成熟产品发布。** 原因不是「能力不够」，而是「**发布形态不成立**」，
+> **读法（2026-12-28）：** 这一节保留 2026-12-27 的判定原文，作为本轮的出发点；当时结论是
+> 「不能发布」。本节末的「**本轮结论（2026-12-28）**」给出修复后的结论。原文里的 B1–B5 已在
+> §7.2 各自标题下补了修复状态。
+
+**2026-12-27 的判定：现在不能作为一个成熟产品发布。** 原因不是「能力不够」，而是「**发布形态不成立**」，
 外加一条**能力面的硬缺陷**（两个派生算子不能同时开）：
 
 - **能力面大体到线、差一步**：引擎在 3527 条靶场上真实漏 4 条；误报 3 条（1 产品规则、2 底座）；
@@ -1621,6 +1661,27 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
 - **B3 已修一半**：`taint-persistence` + `CollectorRemote` 已提交（`fc7da22`），从零构建 12 模块
   `BUILD SUCCESS`、**306 tests / 0 失败**（本机底座）；干净源码底座下 **303 tests / 0 失败**
   （7.4 第 2/3 行）。剩下的是 B1/B2 的代差。
+
+**本轮结论（2026-12-28）：B1–B5 五个阻断项全部闭环，发布形态成立。**
+
+| 阻断 | 修复 | 验证 |
+| --- | --- | --- |
+| B1 底座代差 | 底座 `v1.2.0`（tag `6c3b5553`，GitHub Release 六资产） | JitPack api jar sha1 `b1f31a15…`；`base-api.sh check` **72/72 OK** |
+| B2 `inheritedScopeId` 只在工作区 | 底座 `32d26121` 提交该改动 + `InheritedScopeIdTest` 四例 | 账本 `v1.2.0-published.txt` 含 `TaintBridge#inheritedScopeId` |
+| B3 默认坐标从零构建红 | 产品 `e2f10e6` 切 `v1.2.0` | `mvn -o clean install` 13 模块 SUCCESS、**367 tests / 0 失败** |
+| B4 双派生算子同开 `VerifyError` | 底座 `32d26121` 独立 int 移位量分支 + `DerivedArithmeticShiftTest` | 最小复现从 `VerifyError` 变为打印 `12884901888` |
+| B5 CI 只在污染 `~/.m2` 绿 | `ci.yml` 显式钉坐标 + 新增「底座 api 契约守门」步骤 | 干净 runner run `52256100179` 两个 job success |
+
+发布过程中**额外发现并修掉**一条会让干净检出失败的真实缺陷（不在原 B1–B5 之列）：底座
+`scripts/check-docs-links.py` 遍历工作区统计索引覆盖率，而 `docs/index.md` 列着被 `.gitignore`
+排除的 12 篇 `docs/superpowers/` 本地草稿——开发机文件都在故本地绿，tag 的干净检出与
+`release.yml` 文档门禁、主 CI Quality Gate 都红（干净克隆实测 12 个 FAIL）。改为只统计
+`git ls-files` 的发布集后，干净克隆 `DOCS OK: 50/50 documents；124 条相对链接`。该修复随
+`v1.2.0` 一起发布（底座 `6c3b5553`）。
+
+**尚未随首发闭环的**是 §7.2 的 A1–A4（Advisory）与 K1–K2（Known）：它们不阻断发布，其中 A1
+（只发 demo 规则包）按 §7.5② 仍是「附默认规则包或明写自备」这一项待产品侧定稿，A4/K1/K2 按
+§7.5③ 写进出厂说明即成立。
 
 ### 7.4 从零构建矩阵（本轮实测，7.1⑤ / B2 / B3 / B5 的底稿）
 
@@ -1646,30 +1707,39 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
 
 ### 7.5 发布 checklist（B1–B5 全绿后照单执行）
 
+> **进度（2026-12-28）：** ①全部完成；②剩「工作区其他改动合入、版本号定 `0.1.0`、附默认规则包、四份发布证据」
+> 属常规发版动作而非阻断项；③的部署检查与出厂说明随首发执行。每项后的 `[x]` 已附验证证据。
+
 **① 底座（weaver-girl，先做）**
 
-- [ ] 提交 `TaintBridge.java` 那 66 行（`Scope.parentId` / `SnapshotData.sourceIds` /
-      `inheritedScopeId()`）——这是 B2。
-- [ ] 确认 `ThreadStacks`、`PropagationObserver`/`OpKind`、`setMaxMarksPerScope`、
+- [x] 提交 `TaintBridge.java` 那 66 行（`Scope.parentId` / `SnapshotData.sourceIds` /
+      `inheritedScopeId()`）——这是 B2。（底座 `32d26121`）
+- [x] 确认 `ThreadStacks`、`PropagationObserver`/`OpKind`、`setMaxMarksPerScope`、
       `setCallerResolver`/`CallerResolver` 已在底座 HEAD（`e30b810` 已含，B1 只差发版）。
-- [ ] 修 `DerivedArithmeticTransformer` 对 `LSHL` 的模板（B4），让两个派生开关可同开，
-      并补一条「同开」的靶场回归。
-- [ ] 打 tag `v1.2.0`，`./mvnw install`；核对 JitPack build log 成功、agent jar 带
-      `Premain-Class` 且 ≥ 6 MB（28 KB 精简包的坑见 §4.5）。
-- [ ] 用 `./scripts/ci/base-api.sh check <新 api jar>` 对产品源码：要求 `OK: all N symbols present`。
+      （随 `v1.2.0` 发布，`base-api.sh check` 72/72 覆盖）
+- [x] 修 `DerivedArithmeticTransformer` 对 `LSHL` 的模板（B4），让两个派生开关可同开，
+      并补一条「同开」的靶场回归。（`32d26121` + `DerivedArithmeticShiftTest`；最小复现
+      `ArithShlOnly` 双开关同开已从 `VerifyError` 变为打印 `12884901888`）
+- [x] 打 tag `v1.2.0`，`./mvnw install`；核对 JitPack build log 成功、agent jar 带
+      `Premain-Class` 且 ≥ 6 MB（28 KB 精简包的坑见 §4.5）。（tag `6c3b5553`；
+      Release 资产 `weaver-girl-agent-1.2.0.jar` 6 943 046 B、`-dist.zip` 15 660 498 B，
+      release workflow run `52253876994` 全绿）
+- [x] 用 `./scripts/ci/base-api.sh check <新 api jar>` 对产品源码：要求 `OK: all N symbols present`。
+      （对 JitPack `weaver-girl-api-v1.2.0.jar`：`OK: all 72 symbols`；新增 CI 步骤每次构建都复跑）
 
 **② 产品（本仓库）**
 
 - [ ] 工作区改动合入 `main`（`taint-persistence`、`CollectorRemote` 已在 `fc7da22`）：
       `core/hooks/`、`CallSiteTracker`、`MemoryBudget`、`ConsoleRuleFactory`、`StoreEngine` 的
       flow path、`store/Op*`、`collector` 的 spool 测试、`store/TierBoundaryTest` 等。
-- [ ] 根 pom `weaver-girl.version` 改 `v1.2.0`；`run-demo.sh` 默认坐标同步；`README.md` /
-      `README.zh-CN.md` 坐标段同步。
+- [x] 根 pom `weaver-girl.version` 改 `v1.2.0`；`run-demo.sh` 默认坐标同步；`README.md` /
+      `README.zh-CN.md` 坐标段同步。（产品 `e2f10e6`）
 - [ ] 版本号：首次对外定 `0.1.0`（当前 `0.0.1` 是内部演示号），三件产品 jar（agent /
       collector / triage）同版；`plugin.properties` 的 `apiVersion`/`minimumAgentVersion` 另算（§6.4 #4）。
 - [ ] 规则包（A1）：附一份**真实 Spring MVC 验证过**的默认包，或明写「用户须自备规则包」。
       `spring-demo/src/main/resources/spring-demo-rules.yml` 已证明形态可复用。
-- [ ] 按最终读数重写 `docs/release-readiness.md` §2/§7 与 `KNOWN-ISSUES` #6/#9（数字口径见 §3.10）。
+- [x] 按最终读数重写 `docs/release-readiness.md` §7（本节）；`KNOWN-ISSUES` #6/#9 按 §3.10
+      口径与 `v1.2.0` 底座形态更新。
 - [ ] tag 前四份证据：`mvn -o clean install` 全绿、`demo-smoke.sh`、`spring-demo-smoke.sh`、
       `N=20000 ./scripts/ci/bench-load.sh`；日志附发布页。
 
@@ -1685,8 +1755,8 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
       `-Djava.io.tmpdir` / `-Dweavergirl.weave.engine=agent`（KNOWN-ISSUES #2）。
 - [ ] 出厂说明必含：只做 servlet 线程 flow（#10）、无 MQ/跨重启传播（#3/#4）、规则包须自备
       （#7）、底座阴影无上限（#8）、`line: -1` 可能（#1）。
-- [ ] CI：`demo` job 与 `build` job 用**同一组**底座坐标（B5），发布后在干净 runner 上重跑
-      并留 run 链接。
+- [x] CI：`demo` job 与 `build` job 用**同一组**底座坐标（B5），发布后在干净 runner 上重跑
+      并留 run 链接。（`ci.yml` 显式钉 `v1.2.0` 并加 api 守门；run `52256100179` 两 job success）
 
 **④ 工作量估计（单人）**
 

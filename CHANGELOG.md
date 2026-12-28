@@ -6,6 +6,23 @@ All notable changes to this project. Format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Pinned to weaver-girl `v1.2.0`.** The root pom, `run-demo.sh`, `deploy-check.sh` and
+  `bench-ablation.sh` resolve the base from the published `v1.2.0` tag instead of needing a
+  source-built checkout. `v1.2.0` carries the ten symbols the product uses but the `v1.1.0` tag
+  never had (`ThreadStacks`, the propagation-observer seam, `setCallerResolver`/`CallerResolver`,
+  `inheritedScopeId`) and fixes the long-shift weaving template that made
+  `derivedArithmetic=true` + `arrayStore=true` fail to load with `VerifyError`.
+- **The base-api gate classifies against every published release, not one.** Each release now has
+  its own ledger under `core/src/test/resources/base-api/`, so a build holding the older jar
+  fails as "this symbol is in `v1.2.0`, upgrade" rather than "no published base has it".
+  `BaseApiGateTest` additionally asserts the newest ledger really carries
+  `TaintBridge#inheritedScopeId` (and the oldest does not).
+- **CI pins both base coordinates and gates the api jar before trusting a test result.** The
+  `构建与测试` job passes `-Dweaver-girl.groupId`/`-Dweaver-girl.version` explicitly, then
+  `dependency:copy`s the pinned tag's api jar and runs `scripts/ci/base-api.sh check` over it.
+
 ### Fixed
 
 - **store: a shared leaf now takes one root reference per value.** The mid-tier leaf index hands
