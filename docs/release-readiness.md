@@ -1529,24 +1529,37 @@ cd ~/github/open-iast/open-iast-taint-bench
 **与 KNOWN-ISSUES 去重**：`KNOWN-ISSUES #2`（原生层 SIGSEGV）与它是两条不同的底座缺陷，都记；
 #2 的绕法是 `-Djava.io.tmpdir` / `-Dweavergirl.weave.engine=agent`，本条没有绕法，只能不同开。
 
-#### B5（Blocker，**新发现，前六节未覆盖**）CI 的「靶场端到端」job 在干净 runner 上必然失败
+#### B5（Blocker，**新发现，前六节未覆盖**）CI 的「靶场端到端」job 只在**被污染的 `~/.m2`** 上绿过
 
-`.github/workflows/ci.yml` 的 `demo` job 只跑 `bash scripts/ci/demo-smoke.sh`，而
-`demo-smoke.sh` → `run-demo.sh` 的底座解析顺序是「先 `$WEAVER_ROOT/weaver-girl-agent/target`，
-找不到再从 JitPack 解析」。GitHub runner 上没有底座 checkout，于是走 JitPack —— 但
-`run-demo.sh:28` 的 `WEAVER_GROUP_ID` 默认值是 `com.github.weaver-girl.weaver-girl`，而
-`run-demo.sh` 调用 `mvn` 时**没有** `-Dmaven.repo.local`、也没有 `-o`，用 runner 的
-`~/.m2` 从 JitPack 取 `v1.1.0` agent —— 这个 agent 的 api 里没有 `ThreadStacks`，
-`open-iast-agent-0.0.1.jar` 在这套 api 上**就编译不过**（§1.3 的 40 行错误）。也就是说
-即使 B1/B2 明天都修好，**这个 job 也只有在 JitPack 出 `v1.2.0` 且 `run-demo.sh` 默认坐标
-跟着改之后才会绿**。本条不是产品代码缺陷，是「CI 配置与发布坐标强耦合」的接线缺陷；
-`demo` job 目前是三连红 run 的第二条 job（`needs: build`，build 红时它直接 SKIPPED，所以
-历史日志里看不到它的独立失败——**这正是它危险的地方：它从来没在干净环境上真正跑过**）。
+`.github/workflows/ci.yml` 的 `demo` job 只跑 `bash scripts/ci/demo-smoke.sh`，它 → `run-demo.sh`
+的底座解析顺序是「先 `$WEAVER_ROOT/weaver-girl-agent/target`，找不到再按 gid/version 解析」。
+GitHub runner 上没有底座 checkout，于是走坐标解析，用的是 runner 自己的 `~/.m2`。
 
-**修法**（随 B1 一起做）：`demo` job 显式钉住与 `build` job 相同的坐标（或让 `run-demo.sh`
-接受 `WEAVER_GROUP_ID` 覆盖并只在 CI 里用 `-o`），并在 `v1.2.0` 发布后重跑一次留证据。
-**归入阻断项而不是 advisory，因为「成熟产品」的最低门槛是「仓库默认命令能跑通仓库自己的
-端到端」**——现在不能。
+`ad0b286`、`0601ca7` 两次的成功（run `52132701162` / `52103344503`，两个 job 都绿）**只可能**
+来自 runner `~/.m2` 里一个「介于已发布 tag 与源码版之间、含 `ThreadStacks` 但不含
+`inheritedScopeId`」的 api + agent 副本。本机就有这样一份确凿的副本：`~/.m2` 下 JitPack 坐标
+那份 api jar 的 sha1 是 `1721984a2d54ddb62e198884d09e0a7c3a41aa16`（486478 B，12-24 05:45），
+既不是 tag 的 `524d6d50…`，也不是源码版；对它跑守门只剩一条缺项：
+
+```bash
+cd ~/github/open-iast/open-iast-java-agent
+./scripts/ci/base-api.sh check ~/.m2/repository/com/github/weaver-girl/weaver-girl/weaver-girl-api/v1.1.0/weaver-girl-api-v1.1.0.jar
+# [base-api] FAIL: 1 of 72 symbols are absent
+#   missing member …TaintBridge#inheritedScopeId
+# EXIT=1
+```
+
+也就是说：**这两个 run 的绿不能当作「干净环境可跑」的证据**——它依赖一台恰好缓存过中间版
+底座的机器。换一台真正干净的 runner，`demo` job 会在构建产品插件时遇到 B1（`ThreadStacks`
+不在 JitPack 里，`agent`/`collector` 编译红）。这是接线缺陷（CI 未钉住它期望的底座坐标，
+也没验证「这份 ~/.m2 到底装的是哪一版」），不是产品代码缺陷。
+
+**修法**：`demo` job 与 `build` job 显式使用同一组坐标，并在 job 里先跑
+`./scripts/ci/base-api.sh check` 把「这份缓存是不是预期的底座」判成一行 FAIL/PASS；
+`v1.2.0` 发布后在一个干净 runner（或新 `-Dmaven.repo.local`）上重跑一次留证据。
+
+**归入阻断项而不是 advisory**：成熟产品的最低门槛是「仓库自己的 CI 端到端在干净环境上
+可重复地绿」，当前证据只支持「在特定缓存下绿」。代价很小（改 CI 一处 + 加一步守门）。
 
 #### A1（Advisory）只发 demo 规则包
 
@@ -1598,12 +1611,10 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
   - **B1**：已发布 `v1.1.0` 缺产品要用的 9 个底座符号 → 要有 `v1.2.0`；
   - **B2**：其中 `inheritedScopeId` 连底座源码 HEAD（`e30b810`）都没有，只在底座工作区那 66 行
     未提交改动里 → 底座必须先提交再发版；
-  - **B5**：CI 的端到端 job 的成功依赖 runner 的 `~/.m2` 里**恰好有**一个「介于已发布 tag 与
-    源码版之间、含 `ThreadStacks` 但不含 `inheritedScopeId`」的 api + agent（这正是 §1.1 记录的
-    本机被污染副本，sha1 `1721984a…`）；在真正干净的 runner 上，`demo` job 会在编译 `agent`
-    时红（因为那批改动还没进 HEAD，#1 会红；合入后又会因 `ThreadStacks` 不在 JitPack 里红）。
-    也就是说 **`demo` job 从来没有在干净环境上跑通过**，它只在「本机这份污染 `~/.m2`」下绿过
-    （`ad0b286`、`0601ca7` 两次绿是这么来的）。
+  - **B5**：CI 端到端 job 的两次绿（`ad0b286`/`0601ca7`）依赖 runner `~/.m2` 里恰好缓存过一个
+    「含 `ThreadStacks`、不含 `inheritedScopeId`」的中间版底座（本机同款副本 sha1 `1721984a…`，
+    对它守门只缺 `inheritedScopeId` 一条）；干净 runner 上它会在 B1 上红。CI 没有钉坐标、
+    也没有验证缓存是哪一版。
 - **同一个解**：底座把这 10 个符号（9 个 + `inheritedScopeId`）提交、修完 LSHL 模板后发
   `v1.2.0`；产品合入这批工作区改动、默认坐标切 `v1.2.0`、CI `demo` job 钉同坐标；
   然后 B3 的「默认坐标红」自然转绿，B5 只需要改一处坐标。
