@@ -20,9 +20,9 @@ mvn clean package
 This produces:
 
 ```
-agent/target/open-iast-agent-0.0.1.jar          # the core plugin (drop into plugins/)
-collector/target/open-iast-collector-0.0.1.jar  # the exporter    (drop into plugins/)
-triage/target/open-iast-triage-0.0.1.jar        # the optional decision layer
+agent/target/open-iast-agent-0.1.0.jar          # the core plugin (drop into plugins/)
+collector/target/open-iast-collector-0.1.0.jar  # the exporter    (drop into plugins/)
+triage/target/open-iast-triage-0.1.0.jar        # the optional decision layer
 ```
 
 ## Deploy into an application

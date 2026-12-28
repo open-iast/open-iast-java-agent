@@ -40,7 +40,7 @@ fi
 shift
 VERSION=1.2.0
 AGENT_JAR=""
-PRODUCT_VERSION=0.0.1
+PRODUCT_VERSION=0.1.0
 while [ $# -gt 0 ]; do
   case "$1" in
     --version) VERSION=$2; shift 2 ;;

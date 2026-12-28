@@ -98,7 +98,7 @@ done
 # jar of a previous version left in the module's target/ is never staged: two copies of the same
 # plugin load side by side, with two collectors writing the same file (the loader warns and the
 # output is duplicated).
-PRODUCT_VERSION=${PRODUCT_VERSION:-0.0.1}
+PRODUCT_VERSION=${PRODUCT_VERSION:-0.1.0}
 for product in agent collector triage; do
   jar="$product/target/open-iast-$product-$PRODUCT_VERSION.jar"
   if [ ! -f "$jar" ]; then

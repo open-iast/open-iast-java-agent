@@ -1,4 +1,4 @@
-# Known issues — 0.0.1
+# Known issues — 0.1.0
 
 Each entry states what fails, how to recognise it, and what has to happen before it is fixed.
 Nothing here is a silent failure: the symptom is observable in a finding, a log line or a crash

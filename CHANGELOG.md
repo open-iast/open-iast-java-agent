@@ -6,8 +6,22 @@ All notable changes to this project. Format follows
 
 ## [Unreleased]
 
+Nothing yet. The next release's entries go here; `0.1.0` below is the first version that
+carries the reporting channel and is meant to be installed next to the base's `v1.2.0`.
+
+## [0.1.0] — 2026-12-29
+
+First version published as an installable product rather than an internal demo build: the jar
+names, the three product plugins and their `META-INF/weaver-girl-plugin.properties` all read
+`0.1.0`, and the deploy check defaults to it. The `plugin.apiVersion` / `plugin.minimumAgentVersion`
+values stay at `1.0.0` — they are the plugin contract, not the jar version
+(`docs/release-readiness.md` §6.4 #4).
+
 ### Changed
 
+- **All version numbers move `0.0.1` → `0.1.0`.** The root pom and every module pom, the
+  `PRODUCT_VERSION` default in `run-demo.sh` / `run-spring-demo.sh` and `scripts/ci/deploy-check.sh`
+  agree, so a stale jar from the previous line can never be staged silently beside the current one.
 - **Pinned to weaver-girl `v1.2.0`.** The root pom, `run-demo.sh`, `deploy-check.sh` and
   `bench-ablation.sh` resolve the base from the published `v1.2.0` tag instead of needing a
   source-built checkout. `v1.2.0` carries the ten symbols the product uses but the `v1.1.0` tag

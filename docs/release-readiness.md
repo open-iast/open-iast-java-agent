@@ -1145,7 +1145,7 @@ OOM、没有降级 WARN、没有 scope 熔断日志；**注意本节量的是"�
 
 ```bash
 for m in agent collector triage; do
-  j=$m/target/open-iast-$m-0.0.1.jar
+  j=$m/target/open-iast-$m-<version>.jar
   printf '%s classes=%s base=%s bytebuddy=%s\n' "$m" \
     "$(unzip -Z1 $j | grep -c '\.class$')" \
     "$(unzip -Z1 $j | grep -cE 'com/github/cc11001100/weavergirl/(core|api)/')" \
@@ -1184,7 +1184,7 @@ triage classes=74 base=0 bytebuddy=0
 
    ```bash
    for m in agent collector triage; do
-     j=$m/target/open-iast-$m-0.0.1.jar
+     j=$m/target/open-iast-$m-<version>.jar
      unzip -p $j META-INF/services/com.github.cc11001100.weavergirl.api.plugin.WeaverPlugin
      unzip -p $j META-INF/weaver-girl-plugin.properties
      unzip -p $j META-INF/weavergirl-capabilities
@@ -1193,13 +1193,13 @@ triage classes=74 base=0 bytebuddy=0
 
    | jar | services 文件里的实现类 | `plugin.name` | capabilities |
    | --- | --- | --- | --- |
-   | `open-iast-agent-0.0.1.jar` | `com.github.java.sec.openiast.core.OpenIastPlugin` | `open-iast` | `open-iast` |
-   | `open-iast-collector-0.0.1.jar` | `com.github.java.sec.openiast.collector.CollectorPlugin` | `open-iast-collector` | `open-iast-collector` |
-   | `open-iast-triage-0.0.1.jar` | `com.github.java.sec.openiast.triage.TriagePlugin` | `open-iast-triage` | `open-iast-triage` |
+   | `open-iast-agent-<version>.jar` | `com.github.java.sec.openiast.core.OpenIastPlugin` | `open-iast` | `open-iast` |
+   | `open-iast-collector-<version>.jar` | `com.github.java.sec.openiast.collector.CollectorPlugin` | `open-iast-collector` | `open-iast-collector` |
+   | `open-iast-triage-<version>.jar` | `com.github.java.sec.openiast.triage.TriagePlugin` | `open-iast-triage` | `open-iast-triage` |
 
    三个 `plugin.properties` 的内容一致（`plugin.version=1.0.0`、`plugin.apiVersion=1.0.0`、
    `plugin.minimumAgentVersion=1.0.0`）——这是**插件模型自己的版本**，与 jar 文件名上的
-   `0.0.1` 是两套编号，不要混读。
+   `<version>`（本轮为 `0.1.0`）是两套编号，不要混读。
 6. **产物尺寸**（同一轮 `du -h`）：`agent` 632K、`collector` 168K、`triage` 120K，五个能力
    jar 各 80–84K，合计约 1.2 MB。部署面很小，可以直接内嵌进镜像层。
 
@@ -1220,20 +1220,20 @@ triage classes=74 base=0 bytebuddy=0
 
 ```
 $ ./scripts/ci/deploy-check.sh target/iast-spring-plugins --version 1.1.0 \
-    --agent-jar <weaver-girl-agent-1.1.0.jar> --product-version 0.0.1
+    --agent-jar <weaver-girl-agent-1.2.0.jar> --product-version 0.1.0
 == required capability jars (version 1.1.0)
   ok   capability plugin-servlet -> weaver-girl-plugin-servlet-1.1.0.jar (1.1.0)
   ok   capability plugin-jdbc -> weaver-girl-plugin-jdbc-1.1.0.jar (1.1.0)
   ok   capability runtime-taint -> weaver-girl-runtime-taint-1.1.0.jar (1.1.0)
   ok   capability runtime-json-events -> weaver-girl-runtime-json-events-1.1.0.jar (1.1.0)
   ok   capability runtime-management-api -> weaver-girl-runtime-management-api-1.1.0.jar (1.1.0)
-== required product jars (version 0.0.1)
+== required product jars (version 0.1.0)
   ok   product plugin agent carries no weaver-girl-core/api classes and no ByteBuddy
-  ok   product plugin agent -> open-iast-agent-0.0.1.jar (SPI complete)
+  ok   product plugin agent -> open-iast-agent-0.1.0.jar (SPI complete)
   ok   product plugin collector carries no weaver-girl-core/api classes and no ByteBuddy
-  ok   product plugin collector -> open-iast-collector-0.0.1.jar (SPI complete)
+  ok   product plugin collector -> open-iast-collector-0.1.0.jar (SPI complete)
   ok   product plugin triage carries no weaver-girl-core/api classes and no ByteBuddy
-  ok   product plugin triage -> open-iast-triage-0.0.1.jar (SPI complete)
+  ok   product plugin triage -> open-iast-triage-0.1.0.jar (SPI complete)
 == unknown jars (anything not required is a collision risk)
   ok   only the required jars are present
 == agent jar version alignment
@@ -1265,10 +1265,10 @@ PASS: /tmp/dc-realjitpack is a deployable plugin directory (8 jars, version 1.1.
 | 案例 | 破坏方式 | 脚本输出（首条 FAIL） | 退出码 |
 | --- | --- | --- | --- |
 | `missing` | 删掉 `weaver-girl-runtime-taint-1.1.0.jar` | `FAIL capability runtime-taint is absent (looked for weaver-girl-runtime-taint-<version>.jar)` | 1 |
-| `noproduct` | 删掉 `open-iast-triage-0.0.1.jar` | `FAIL product plugin triage is absent (looked for open-iast-triage-<version>.jar)` | 1 |
+| `noproduct` | 删掉 `open-iast-triage-0.1.0.jar` | `FAIL product plugin triage is absent (looked for open-iast-triage-<version>.jar)` | 1 |
 | `twover` | 同时放 `plugin-servlet-0.9.0` 与 `-1.1.0` | `FAIL capability plugin-servlet has 2 copies: weaver-girl-plugin-servlet-0.9.0.jar weaver-girl-plugin-servlet-1.1.0.jar (the loader would register it twice)` | 1 |
 | `mixver` | 同时放 `-1.1.0` 与 JitPack 的 `-v1.1.0` | `FAIL capability plugin-jdbc has 2 copies: weaver-girl-plugin-jdbc-1.1.0.jar weaver-girl-plugin-jdbc-v1.1.0.jar (the loader would register it twice)` | 1 |
-| `dupjar` | 产品 jar 放 `0.0.1` + `0.0.2` | `FAIL product plugin collector has 2 copies: open-iast-collector-0.0.1.jar open-iast-collector-0.0.2.jar` | 1 |
+| `dupjar` | 产品 jar 放 `0.1.0` + `0.0.2` | `FAIL product plugin collector has 2 copies: open-iast-collector-0.1.0.jar open-iast-collector-0.0.2.jar` | 1 |
 | `stray` | 多放一个 `weaver-girl-core-1.1.0.jar` | `FAIL unexpected jar in the plugin dir: weaver-girl-core-1.1.0.jar (a stray core/api/capability copy collides with the agent's own)` | 1 |
 | `coreinside` | 把 core 类塞进 `open-iast-triage` jar | `FAIL product plugin triage bundles base internals: com/github/cc11001100/weavergirl/core/Evil.class` | 1 |
 | `rename` | 把 `plugin-jdbc-1.1.0.jar` 改名成 `-1.2.0.jar` | `FAIL capability plugin-jdbc: staged as 1.2.0 but its contents say 1.1.0 (renamed jar)` | 1 |
@@ -1278,8 +1278,8 @@ PASS: /tmp/dc-realjitpack is a deployable plugin directory (8 jars, version 1.1.
 | `emptysvc` | services 文件留空 | `FAIL product plugin collector: the services file names no class` | 1 |
 | `noprops` | 删掉 triage 的 `weaver-girl-plugin.properties` | `FAIL product plugin triage has no META-INF/weaver-girl-plugin.properties` | 1 |
 | `emptyname` | properties 里去掉 `plugin.name` | `FAIL product plugin triage: plugin.name is empty in the properties` | 1 |
-| `wrongpv` | 产品 jar 改名成 `0.0.2` 但传 `--product-version 0.0.1` | `FAIL product plugin collector is staged as open-iast-collector-0.0.2.jar, expected open-iast-collector-0.0.1.jar` | 1 |
-| `trunc` | 把 agent jar 截断成非 zip | `FAIL product plugin agent: open-iast-agent-0.0.1.jar is not a readable jar` | 1 |
+| `wrongpv` | 产品 jar 改名成 `0.0.2` 但传 `--product-version 0.1.0` | `FAIL product plugin collector is staged as open-iast-collector-0.0.2.jar, expected open-iast-collector-0.1.0.jar` | 1 |
+| `trunc` | 把 agent jar 截断成非 zip | `FAIL product plugin agent: open-iast-agent-0.1.0.jar is not a readable jar` | 1 |
 | `empty` | 空目录 | `FAIL directory '/tmp/dc-empty' is missing or empty` | 2 |
 | 版本错配 | 传 `--version 1.2.0` | 5 条 `capability ... is version 1.1.0, expected 1.2.0` + `FAIL agent jar is version '1.1.0', but the staged plugins are for 1.2.0` | 1 |
 | agent 传错 jar | `--agent-jar` 指到产品 agent jar | `FAIL agent jar is the product plugin jar, not the base agent: no Premain-Class (the -javaagent launch would abort)` | 1 |
@@ -1290,7 +1290,7 @@ PASS: /tmp/dc-realjitpack is a deployable plugin directory (8 jars, version 1.1.
 退出码非 0，所以「拿这个目录起 agent」在 shell 里会被 `set -e` / `|| exit` 直接挡住。
 
 **接线验证（反例在真实启动路径上真的会拦住）**：用一个复刻 launcher 参数的 shim
-（`deploy-check.sh "$PLUGIN_DIR" --version 1.1.0 --agent-jar "$AGENT_JAR" --product-version 0.0.1 || exit 1`）
+（`deploy-check.sh "$PLUGIN_DIR" --version 1.2.0 --agent-jar "$AGENT_JAR" --product-version 0.1.0 || exit 1`）
 对准缺 `runtime-taint` 的目录：`shim_exit=1`，`WOULD-LAUNCH` 出现次数 **0**，
 末行 `ERROR: not deployable`——即 `exec java` 那一行根本没被执行。
 
@@ -1320,9 +1320,9 @@ PASS: /tmp/dc-realjitpack is a deployable plugin directory (8 jars, version 1.1.
 | --- | --- | --- | --- |
 | 底座 agent | `weaver-girl-agent-1.1.0.jar` | `-javaagent` 入口（`Premain-Class`），提供 `TaintBridge`/类加载器/事件总线 | 无法启动 |
 | 底座能力 | `weaver-girl-plugin-servlet`<br>`weaver-girl-plugin-jdbc`<br>`weaver-girl-runtime-taint`<br>`weaver-girl-runtime-json-events`<br>`weaver-girl-runtime-management-api` | 请求 scope/参数捕获、SQL sink、JDK 字符串传播、JSON 事件、管理 API | 对应检测能力静默失效 |
-| 产品 | `open-iast-agent-0.0.1.jar` | 规则包加载、finding 分级、源汇覆盖 | 只剩底座原始 sink 判定，无产品规则 |
-| 产品 | `open-iast-collector-0.0.1.jar` | JSONL/远端上报 | finding 不落盘 |
-| 产品（可选） | `open-iast-triage-0.0.1.jar` | AI 研判层（可关） | 研判不出结果，检测不受影响 |
+| 产品 | `open-iast-agent-<version>.jar` | 规则包加载、finding 分级、源汇覆盖 | 只剩底座原始 sink 判定，无产品规则 |
+| 产品 | `open-iast-collector-<version>.jar` | JSONL/远端上报 | finding 不落盘 |
+| 产品（可选） | `open-iast-triage-<version>.jar` | AI 研判层（可关） | 研判不出结果，检测不受影响 |
 
 **版本对齐要求（这是唯一真正的硬约束）**：
 
@@ -1331,7 +1331,7 @@ PASS: /tmp/dc-realjitpack is a deployable plugin directory (8 jars, version 1.1.
    agent 提供的 `weaver-girl-api`，能力 jar 与 agent 若不是同一版，第一次织入就是
    `NoSuchMethodError`/`NoClassDefFoundError`——脚本把这条做成 `--version` 的单值校验，
    一条命令覆盖 agent + 五个能力。
-2. **产品 jar 与产品版本一致**：三个产品 jar 必须同为 `0.0.1`（`--product-version`），
+2. **产品 jar 与产品版本一致**：三个产品 jar 必须同为 `0.1.0`（`--product-version` 默认值），
    混入别的版本会被当作重复副本或 staging 错误直接 FAIL。
 3. **两种文件名拼写都可，但不得并存**：本地 `./mvnw install` 产出 `weaver-girl-*-1.1.0.jar`，
    JitPack 按 tag 产出 `weaver-girl-*-v1.1.0.jar`；launcher 两种都认（`run-demo.sh` 会把
@@ -1776,8 +1776,9 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
       flow path、`store/Op*`、`collector` 的 spool 测试、`store/TierBoundaryTest` 等。
 - [x] 根 pom `weaver-girl.version` 改 `v1.2.0`；`run-demo.sh` 默认坐标同步；`README.md` /
       `README.zh-CN.md` 坐标段同步。（产品 `e2f10e6`）
-- [ ] 版本号：首次对外定 `0.1.0`（当前 `0.0.1` 是内部演示号），三件产品 jar（agent /
-      collector / triage）同版；`plugin.properties` 的 `apiVersion`/`minimumAgentVersion` 另算（§6.4 #4）。
+- [x] 版本号：首次对外定 `0.1.0`（`0.0.1` 是内部演示号），三件产品 jar（agent /
+      collector / triage）同版，`plugin.version` 同步为 `0.1.0`；`plugin.properties` 的
+      `apiVersion`/`minimumAgentVersion` 是插件契约版本，保持 `1.0.0`（§6.4 #4）。
 - [ ] 规则包（A1）：附一份**真实 Spring MVC 验证过**的默认包，或明写「用户须自备规则包」。
       `spring-demo/src/main/resources/spring-demo-rules.yml` 已证明形态可复用。
 - [x] 按最终读数重写 `docs/release-readiness.md` §7（本节）；`KNOWN-ISSUES` #6/#9 按 §3.10

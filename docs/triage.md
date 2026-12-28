@@ -109,7 +109,7 @@ public interface TriageModel {
 模型重判、或在另一台机器上处理扫描结果（第二个使用 `ai` 模块的消费者）。
 
 ```bash
-java -cp triage/target/open-iast-triage-0.0.1.jar \
+java -cp triage/target/open-iast-triage-0.1.0.jar \
   com.github.java.sec.openiast.triage.cli.TriageCli \
   --findings=target/open-iast-findings.jsonl \
   --out=target/open-iast-triage.jsonl \

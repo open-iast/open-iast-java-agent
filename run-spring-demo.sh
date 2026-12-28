@@ -79,7 +79,7 @@ for capability in $CAPABILITIES; do
   fi
   cp "$jar" "$PLUGIN_DIR"/
 done
-PRODUCT_VERSION=${PRODUCT_VERSION:-0.0.1}
+PRODUCT_VERSION=${PRODUCT_VERSION:-0.1.0}
 for product in agent collector triage; do
   jar="$product/target/open-iast-$product-$PRODUCT_VERSION.jar"
   if [ ! -f "$jar" ]; then

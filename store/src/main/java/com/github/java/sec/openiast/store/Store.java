@@ -953,7 +953,7 @@ public final class Store {
    * is never a safe setting for a component that runs inside the application's request).
    *
    * @param maxValues the cap, or 0/negative for the default
-   * @since 0.0.1
+   * @since 0.1.0
    */
   public static void setValueCap(int maxValues) {
     Scope scope = requireScope();

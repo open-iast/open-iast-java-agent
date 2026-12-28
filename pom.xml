@@ -7,7 +7,7 @@
     <groupId>com.github.java.sec</groupId>
     <artifactId>open-iast-java-agent</artifactId>
     <packaging>pom</packaging>
-    <version>0.0.1</version>
+    <version>0.1.0</version>
 
     <name>open-iast-java-agent</name>
     <description>An IAST product on the Weaver-Girl hook base: rules, sources, sinks and findings;
