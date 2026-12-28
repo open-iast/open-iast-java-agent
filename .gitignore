@@ -1,5 +1,6 @@
 # Maven
 target/
+__pycache__/
 *.class
 
 # The demo stages/launches produce these under target/, but guard the root too.

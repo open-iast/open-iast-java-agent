@@ -14,7 +14,7 @@
 | 2 | 发布阻断项核实：底座 API 代差、全新克隆可用性、守门测试 | ✅ 已完成 |
 | 3 | 靶场缺口归因：224 条 GAP 拆到产品层 / 底座 / 平台 | ✅ 已完成 |
 | 4 | 真实框架入口验证：Spring MVC 控制器端到端 | ✅ 已完成 |
-| 5 | 生产可用性测量：请求开销、内存与长跑稳定性 | ⏳ |
+| 5 | 生产可用性测量：请求开销、内存与长跑稳定性 | ✅ 已完成 |
 | 6 | 可部署性：发布产物与部署契约自检 | ⏳ |
 | 7 | 发布就绪判定（结论） | ⏳ |
 
@@ -943,3 +943,166 @@ EXIT=0    // 两轮复跑（/tmp/t4-build4.log、/tmp/t4-build5.log），总耗�
   净化器盖章位置的语义已补进 `docs/rules.md` 并有单测守门。
 - 因此 **"Spring MVC 入口参数捕获"不再是发布阻断点**；剩余阻断点仍在第二节（底座 API
   代差）与第三节（派生算子双开关）。
+
+---
+
+## 五、生产可用性测量：请求开销、内存与长跑稳定性
+
+> 任务 T5 的验收标准是四条：①同一二进制两种模式的压测读数、②每请求增量延迟与吞吐降幅
+> 的数字、③长跑 ≥2 万请求后 findings 不丢且堆稳定、④全量构建绿。本节只写**实跑**出来的数
+> 字，每条都给可复现命令。两次运行都在 2026-12-28 同一台机器上完成：32 核，`ab -k`，
+> `N=20000` / `C=32`，五/三个 JVM 实例**同时存活**、每轮按顺序轮转，取中位数。
+
+### 5.1 测量口径（先说清楚哪些是本机噪声，免得读数被过度解读）
+
+| 项 | 值/做法 | 为什么写出来 |
+| --- | --- | --- |
+| 驱动 | `ab -k -q -n 20000 -c 32`（保活连接） | `-k` 去掉 TCP 建连成本，量的是应用侧增量 |
+| 实例 | 三个（off / base / on）或五个（归因）**同时存活**，每 rep 轮换启动顺序 | 本机有数十个并行 agent 会话，串行跑会让"谁碰巧被调度得好"冒充性能差 |
+| 统计 | 每组合 `REP` 次，取**中位数** | 均值会被个别离群 rep 拉偏 |
+| 主机 | 32 核；`bench-load` 前后 loadavg `16.84 → 23.45`；`bench-attribution` 前后 `18.28 → 33.16` | 这不是空载机，读数应理解为"共享负载下的相对差"，而不是绝对吞吐 |
+| JVM | `JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=25` 全局存在 | 它**覆盖**了长跑要的 `-Xmx512m`：长跑日志实测 `maxHeap=512MB`（G1 `total 116736K`），即小堆约束确实生效，没有变成 5 GB |
+| 路由 | `/orders/ping`（无请求数据）、`/orders/safe?id=42`（采到污点但汇上放行）、`/orders/search?id=1' OR '1'='1`（每次请求都写一条 finding） | 三条路由把"仅在场""仅传播""传播+导出"分开，避免一个总数字无法归因 |
+
+两种"模式"的定义是本节的根：**off = 不带 `-javaagent`；base = 带底座 agent + 底座能力插件、
+但插件目录里没有任何本产品 jar；on = base + 本产品三件套（agent/collector/triage）**。
+所以 `off→base` 是"用底座平台要付的成本"，`base→on` 才是**本仓库产品层的成本**——
+用户读"IAST 开销"时该看的是后者，前者属于底座。
+
+### 5.2 三种模式的读数（`scripts/ci/bench-load.sh`）
+
+命令（可复现，全程离线）：
+
+```bash
+N=20000 C=32 REP=5 MVN_FLAGS="-o -q" WEAVER_GROUP_ID=io.github.cc11001100 ./scripts/ci/bench-load.sh
+# 产出 target/bench/summary.md；原始 ab 输出在同目录的 <mode>-<route>-<rep>.txt
+```
+
+中位数（5 reps）：
+
+| 路由 | req/s off | req/s base | req/s on | mean off (ms) | mean base | mean on | p95 off→base→on | p99 off→base→on |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ping | 61321.10 | 39648.71 | 31175.62 | 0.52 | 0.81 | 1.03 | 1→2→3 | 1→3→4 |
+| safe | 53041.25 | 31894.77 | 24007.64 | 0.60 | 1.00 | 1.33 | 1→3→3 | 2→4→5 |
+| search | 58185.03 | 30841.64 | 15801.18 | 0.55 | 1.04 | 2.02 | 1→2→5 | 2→4→7 |
+
+**每请求增量延迟与吞吐降幅（这是第二节要的"具体数字"）**：
+
+| 路由 | 平台增量 off→base | **产品层增量 base→on** | 总增量 off→on | 平台降幅 | **产品层降幅** | 总降幅 |
+| --- | --- | --- | --- | --- | --- | --- |
+| ping（无数据） | +0.29 ms | **+0.22 ms** | +0.51 ms | 35.3% | **21.4%** | 49.2% |
+| safe（采污点不报） | +0.40 ms | **+0.33 ms** | +0.73 ms | 39.9% | **24.7%** | 54.7% |
+| search（每次报一条） | +0.49 ms | **+0.98 ms** | +1.47 ms | 47.0% | **48.8%** | 72.8% |
+
+读法：**产品层对一条纯静态路由只加 0.22 ms / 21% 吞吐**；攻击路由翻倍（0.98 ms / 49%），
+因为它每请求都要"栈捕获 + JSON 序列化 + 落盘"，而 ping 没有任何 finding 可写。
+`base` 自己（平台）对 ping 已经吃掉 35%，这部分不该记在产品账上，但**用户实际感受到的
+是从 61321 → 31175 req/s**，所以发布文档必须把两个数都写出来，不能只挑小的那个。
+
+### 5.3 base→on 的 1 ms 花在哪：五实例归因（`scripts/ci/bench-attribution.sh`）
+
+三模式表只能回答"产品层总共多贵"，不能回答"贵在 store 还是贵在导出"。归因脚本起五个实例，
+只改插件配置，其余完全相同：
+
+```bash
+N=20000 C=32 REP=9 MVN_FLAGS="-o -q" WEAVER_GROUP_ID=io.github.cc11001100 ./scripts/ci/bench-attribution.sh
+# 产出 target/bench-attr/summary.md（含每 rep 的磁盘窗口表）与 five <mode>-<rep>.txt
+```
+
+| mode | 与 `full` 的差别 | median req/s | mean (ms) | p95 | p99 |
+| --- | --- | --- | --- | --- | --- |
+| `base` | 无产品插件 | 49650.83 | 0.65 | 1 | 2 |
+| `full` | 全量（stock config） | 16207.32 | 1.97 | 5 | 7 |
+| `nostore` | `open-iast.store.enabled: false` | 16760.71 | 1.91 | 4 | 7 |
+| `noexport` | `findingExportEnabled: false` | 18225.92 | 1.76 | 4 | 6 |
+| `neither` | 两者都关 | 19157.25 | 1.67 | 4 | 6 |
+
+| 组件 | 每请求边际成本 | 怎么读出来的 |
+| --- | --- | --- |
+| **产品层总计（`full` − `base`）** | **1.33 ms** | 同一二进制，产品插件关↔开；**这是对外该引用的数** |
+| 导出路径（`full` − `noexport`） | 0.22 ms | 栈捕获 + JSON + writer 线程；store 与规则不变 |
+| 存储引擎（`full` − `nostore`） | 0.06 ms | 图存储；导出与规则不变 |
+| 两者同关 vs 只关一个（`noexport` − `nostore`） | −0.15 ms | 只在"出 finding 的路上"才发生的那部分 store 工作 + 主机噪声 |
+| 其余（`neither` − `base`） | 1.02 ms | 路由采集、研判、分级；上面两项都关着时剩下的 |
+
+**这里必须如实写清的三点**：
+
+1. 三个分项**不必**加和等于总计，本机也不等：五个实例共享 32 核与数十个并行会话，某个
+   mode 碰巧调度得好，就会"比活干得更少的模式还快"；**负的边际成本是噪声，不是加速**。
+   唯一可信的是 9 次配对轮转的中位数 **1.33 ms（−67.4% 吞吐）**。
+2. 归因表里 `neither − base = 1.02 ms` 占了大头，说明成本主要在**"常开"的那层**（路由采集 +
+   研判/分级），而不是 store（0.06 ms）或导出（0.22 ms）。要压开销，先看这一项，不是先关 store。
+3. 同一份 `full` 在两种脚本里分别是 2.02 ms / 1.97 ms 的 mean（3 实例 vs 5 实例、5 vs 9 reps），
+   差 0.05 ms，属于本机噪声量级——**两个脚本的读数互相自洽**。
+
+### 5.4 长跑：2 万条攻击请求、`-Xmx512m`、findings 不丢（criterion ③）
+
+长跑段在 `bench-load.sh` 末尾，独立起一个 `-Xmx512m` 的实例，对 `/orders/search` 连打 2 万次：
+
+```
+$ grep -E 'Requests per second|Complete|Failed|  95%|  99%' target/bench/long-ab.txt
+Complete requests:      20000
+Failed requests:        0
+Requests per second:    6415.58 [#/sec] (mean)
+Time per request:       4.988 [ms] (mean)
+  95%     14      99%     21
+$ wc -l target/spring-findings.jsonl
+20000
+```
+
+| 项 | 值 |
+| --- | --- |
+| 攻击请求 / 写出的 finding | **20000 / 20000**（一一对应） |
+| `ab` 失败请求 | 0 |
+| 堆上限 | `-Xmx512m`（实际 `maxHeap=512MB`，见 5.1 的 `JAVA_TOOL_OPTIONS` 说明） |
+| retained heap（`jcmd GC.run` 后 `used`） | **攻击前 34550K / 攻击后 45189K（33.7 MB → 44.1 MB）**（G1 total 116736K→163840K） |
+| 结束前 RSS | 731100 kB |
+| 进程存活 | yes |
+| 日志 exception/OOM/ERROR 行 | **0** |
+| 墙钟 | 3.117 s |
+
+`used` 从 33.7 MB 涨到 44.1 MB，增幅 10.4 MB / 2 万请求 ≈ 0.5 KB 每请求，而首条 finding 就会
+建立导出与索引结构——2 万条下保留量只有 44 MB，不到 512 MB 上限的 1/10。小堆约束下没有
+OOM、没有降级 WARN、没有 scope 熔断日志；**注意本节量的是"一个固定请求的 2 万次重复"，
+不是"2 万个不同请求"**（后者会把 request scope 各自的切片都留在 store 里，内存模型见
+`docs/taint-engine.md` 的 store 预算章节，不属本条验收范围）。
+
+### 5.5 一个必须记录在案的事故：磁盘写满会让"产物"看起来像"产品漏报"
+
+这是本轮**唯一一次真实的测量翻车**，值得写进发布文档，因为它教给使用者的风险比读数本身更重要：
+
+- **现象**：上一轮 `bench-attribution.sh` 跑完后，`full` 只有 **25156 行** finding（应为 180000），
+  而 `ab` 报告**全部请求 Complete、Failed 0**。表面看像"产品丢了 86% 的 finding"。
+- **真因**：那台机器的 `/` 分区当时接近写满。collector 的 `writeBatch` 在 `writer.write` 抛
+  `IOException: 设备上没有空间` 时会吞掉异常（设计如此：导出失败不该让业务请求失败），只打
+  一行 `[open-iast-collector] write failed`。于是**请求照常成功，finding 全部静默丢失**
+  ——这是本次事故反复在 `long-run.log` / `agent-run.log` 里复现过的同一条路径。
+- **修法（已落库，纯工具侧，不改产品运行时）**：
+  1. `bench-attribution.sh` / `bench-load.sh` 在启动任何 JVM **之前**做磁盘前置检查，空间不够直接拒跑；
+  2. 运行期每 2 s 采样空闲 KB 写 `disk-free.txt`，summary 里给出低水位与每 rep 窗口；
+  3. 总结前**硬门控**：`full` 必须恰好 `N*REP+1` 行（+1 是脚本的 wiring 自检那一次）、
+     `nostore` 必须 `N*REP` 行、`noexport`/`neither` 必须无文件；任一不符 → 打
+     `MEASUREMENT FAILED — not summarising cost numbers` 并 `exit 1`，不产出表。
+  4. 门控的正反例都验过：干净跑 → PASS（45 reps, 0 anomalies）；把一个 rep 改 `Failed 0→1` → FAIL；
+     删 `full` 末行 → FAIL；`noexport` 写 1 行 → FAIL；缺 `nostore` 文件 → FAIL；`N=4000000` 时前置检查
+     在起 JVM 之前就拒绝。旧 artifacts（上一轮 25156 行那次）过新门控也**正确报被拒**。
+  5. `bench-load.sh` 加的是同款门控，覆盖它自己的三种失败形状：长跑 `Failed≠0`、`Complete≠LONG_N`、
+     `findings≠LONG_N`、日志含 `write failed`、进程死掉、有 exception 行，以及配对表里任一 rep
+     `Failed≠0` 或表行数不等于 `3*路由数*REP`。九种坏输入逐一喂进同一段门控代码，全部 `exit 1`
+     且不写 `summary.md`；正常读数一次 PASS。
+- **结论**：`full 25156 行`**不是产品漏报**；它是"磁盘写满 + 导出异常被吞 + 驱动只数行数不校验"
+  三者叠加的测量事故。现在三个环节都有硬门控，坏跑不会再出成本数字。
+
+### 5.6 本节小结（对应四条验收标准）
+
+| criterion | 证据 |
+| --- | --- |
+| ① 同一二进制两模式压测读数写进报告、命令可复现、配置写清 | 5.1 口径 + 5.2 三模式表；命令 `N=20000 C=32 REP=5 ./scripts/ci/bench-load.sh`，目标目录 `target/bench/` 里留 45 份 `<mode>-<route>-<rep>.txt` 原始 `ab` 输出（另有 2 份长跑/启动日志） |
+| ② 每请求增量延迟与吞吐降幅的具体数字 | 5.2 增量表（产品层 +0.22/+0.33/+0.98 ms，21.4%/24.7%/48.8%）+ 5.3 归因表（总计 1.33 ms / −67.4%） |
+| ③ 长跑 ≥2 万后 findings==攻击数、heap 稳定、无异常日志 | 5.4：20000/20000、retained 33.7→44.1 MB、0 exception、RSS 731100 kB、存活 |
+| ④ `mvn -o clean install` 全绿 | 本轮 `mvn -o -q clean install …` EXIT=0，`366 tests / 0 failures / 0 errors / 0 skipped`（81 个 surefire 报告聚合） |
+
+- **结论**：产品层在"无 finding"路线上只加 **0.22 ms / 21%**，在"每请求一条 finding"的攻击路线
+  加 **0.98 ms / 49%**（其中 store 0.06 ms、导出 0.22 ms、常开层 1.02 ms），2 万请求小堆长跑
+  一条不丢、保留堆稳定。**性能维度不存在发布阻断**；对外该引用 5.3 的 1.33 ms 总计，并把
+  平台自身的份额（5.2 `off→base`）单独注明，不要混算。

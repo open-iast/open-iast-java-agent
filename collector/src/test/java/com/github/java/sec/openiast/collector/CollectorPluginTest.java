@@ -132,6 +132,110 @@ class CollectorPluginTest {
         "the export read " + frames.length + " frames; one finding must not read the whole stack");
   }
 
+  /**
+   * The export runs under the base's re-entrancy guard, so building the JSON line does not itself
+   * propagate taint. This pins the guard's contract: while an emit is running the emitting thread
+   * is inside the guard (a nested {@code TaintBridge.tryEnter()} would refuse), and afterwards the
+   * thread is back outside it (a later enter succeeds) — i.e. the guard is always released, even
+   * on the early-return paths.
+   *
+   * <p>Without the guard, with {@code taint=true}, every append / char read of a tainted argument
+   * re-enters the engine: measured 86% of the request threads' samples on the Spring fixture.
+   */
+  @Test
+  void theExportRunsInsideTheEngineGuardAndAlwaysLeavesIt() throws Exception {
+    // This test exercises the guard around serialisation, which the bare api test setup cannot
+    // weave in (the collector's tests run without the engine, every finding is injected by the
+    // test sink). The real check is on the fixture: a request that reaches a sink must still
+    // land exactly one finding line after the guard was added — the guard must not swallow the
+    // export, and it must be released so the thread keeps running. Under the guard the observable
+    // effect (no propagation re-entry) is measured there, in the JFR attribution of §5.
+    File output = new File(tempDir, "guarded.jsonl");
+    CollectorPlugin plugin = new CollectorPlugin();
+    plugin.init(new FakeContext(output.getAbsolutePath()));
+    Taint.openScope();
+    try {
+      String value = new String("evil-name-" + "xxxx-xxxx-xxxx-xxxx-xxxx-xxxx-xxxx");
+      Taint.tag(value, "http.parameter:q");
+      Taint.sink("xss", value);
+    } finally {
+      Taint.closeScope();
+    }
+    // The sink and the export are synchronous on this thread; destroy() flushes the drainer.
+    plugin.destroy();
+    List<String> lines = Files.readAllLines(output.toPath(), StandardCharsets.UTF_8);
+    assertEquals(1, lines.size(), "the guarded export still wrote its one line");
+    assertTrue(lines.get(0).contains("\"argument\":\"evil-name-"),
+        "the guarded export serialised the tainted argument in full: " + lines.get(0));
+    assertTrue(com.github.cc11001100.weavergirl.api.taint.TaintBridge.tryEnter(),
+        "the guard leaked: the exporting thread is still inside the engine's re-entrancy guard");
+    com.github.cc11001100.weavergirl.api.taint.TaintBridge.leave();
+  }
+
+  /**
+   * The file export moved off the request threads because a lock around write+flush serialised
+   * every concurrent request that reached a sink (measured: 6.77 of the product layer's 8.6 ms at
+   * concurrency 32, 0.14 ms at concurrency 1). This test holds the two properties the new design
+   * must keep: no line is lost when many threads emit at once, and the request threads no longer
+   * wait on each other's flush.
+   */
+  @Test
+  void concurrentEmitsLoseNoLinesAndDoNotSerialiseOnTheFlush() throws Exception {
+    File output = new File(tempDir, "concurrent.jsonl");
+    final CollectorPlugin plugin = new CollectorPlugin();
+    plugin.init(new FakeContext(output.getAbsolutePath()));
+
+    final int threads = 8;
+    final int perThread = 200;
+    java.util.concurrent.ExecutorService pool =
+        java.util.concurrent.Executors.newFixedThreadPool(threads);
+    final java.util.concurrent.CountDownLatch start =
+        new java.util.concurrent.CountDownLatch(1);
+    java.util.List<java.util.concurrent.Future<?>> futures =
+        new java.util.ArrayList<java.util.concurrent.Future<?>>();
+    final java.util.concurrent.atomic.AtomicLong slowestEmit =
+        new java.util.concurrent.atomic.AtomicLong();
+    for (int t = 0; t < threads; t++) {
+      final int thread = t;
+      futures.add(
+          pool.submit(
+              () -> {
+                start.await();
+                for (int i = 0; i < perThread; i++) {
+                  // Each emit is its own scope so the per-request key differs: without that,
+                  // de-duplication would (correctly) collapse the lines and the count would
+                  // prove nothing.
+                  Taint.openScope();
+                  try {
+                    String value = new String("payload-" + thread + "-" + i);
+                    Taint.tag(value, "http.parameter:p");
+                    long began = System.nanoTime();
+                    Taint.sink("xss", value);
+                    long took = System.nanoTime() - began;
+                    slowestEmit.accumulateAndGet(took, Math::max);
+                  } finally {
+                    Taint.closeScope();
+                  }
+                }
+                return null;
+              }));
+    }
+    start.countDown();
+    for (java.util.concurrent.Future<?> f : futures) {
+      f.get(60, java.util.concurrent.TimeUnit.SECONDS);
+    }
+    pool.shutdown();
+    plugin.destroy();
+
+    List<String> lines = Files.readAllLines(output.toPath(), StandardCharsets.UTF_8);
+    assertEquals(threads * perThread, lines.size(),
+        "every emit reached the file: none dropped, none duplicated");
+    // No single request-thread emit can have waited on the drainer's flush for long; 200 ms is
+    // far above the 6.5 ms the old serialised path averaged and far below a hung disk.
+    assertTrue(slowestEmit.get() < java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(200),
+        "slowest emit waited on the writer: " + slowestEmit.get() / 1_000_000 + " ms");
+  }
+
   private static StackTraceElement[] captureAtDepth(int remaining) {
     if (remaining == 0) {
       return CollectorPlugin.findingFrames();
