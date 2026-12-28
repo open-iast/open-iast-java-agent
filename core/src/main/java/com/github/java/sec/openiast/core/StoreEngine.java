@@ -49,7 +49,8 @@ final class StoreEngine {
   private final File flowFile;
 
   /**
-   * The trace of the request running on <em>this</em> thread.
+   * Everything this engine records for one thread: its trace, the nested-dispatch depth, and the
+   * base scope ids that decide when a lazy or explicit trace is stale.
    *
    * <p>The store's scope is per thread ({@code Store.CURRENT}), so the trace bound to it must be
    * too. As one shared instance field, two concurrent requests overwrote each other: request A's
@@ -58,20 +59,45 @@ final class StoreEngine {
    * was no longer its own. Measured on the taint bench under concurrent load: 3316 of 47816 traces
    * carried flows from two different requests. A per-thread value keeps {@code begin}/{@code end}
    * pairs to their own request.
+   *
+   * <p>A thread's state is per ENGINE INSTANCE, not a process-wide shared value. Tests (and an
+   * embedder that re-installs) run several engines on one thread one after another, and the store
+   * scope is process-wide: with shared thread-locals the second instance read the first instance's
+   * trace (and its base-scope id) and rolled it up as "stale", so {@code onSource} on the new
+   * instance's own request silently tagged nothing (measured on CI and with
+   * {@code -Dsurefire.runOrder=alphabetical}: {@code StoreEngineTest} and
+   * {@code NestedDispatchTest} both failed only in that order). Per-instance state means an engine
+   * only ever sees its own frames; the shared base scope is discovered through
+   * {@code TaintBridge}, not through a stale product thread-local.
    */
-  private final ThreadLocal<Trace> trace = new ThreadLocal<Trace>();
-  /**
-   * The outer requests' traces while a nested dispatch is running (a forward/include begins a
-   * second pair on the same thread). Its depth IS the begin/end nesting depth; the top element is
-   * restored when the inner request ends.
-   */
-  private final ThreadLocal<java.util.ArrayDeque<Object>> outer =
-      new ThreadLocal<java.util.ArrayDeque<Object>>() {
+  private final ThreadLocal<ThreadState> state =
+      new ThreadLocal<ThreadState>() {
         @Override
-        protected java.util.ArrayDeque<Object> initialValue() {
-          return new java.util.ArrayDeque<Object>();
+        protected ThreadState initialValue() {
+          return new ThreadState();
         }
       };
+
+  /** A thread's recording state for one engine instance. */
+  private static final class ThreadState {
+    /** The trace of the request running on this thread, or null. */
+    Trace trace;
+    /**
+     * The outer requests' traces while a nested dispatch is running (a forward/include begins a
+     * second pair on the same thread). Its depth IS the begin/end nesting depth; the top element
+     * is restored when the inner request ends.
+     */
+    final java.util.ArrayDeque<Object> outer = new java.util.ArrayDeque<Object>();
+    /** The base scope id the current lazy trace was opened under (null for an explicit trace). */
+    Long traceScope;
+    /** The base scope id an explicit {@code begin()} frame was opened under. */
+    Long explicitScope;
+    /** Whether this thread's store scope was borrowed, and for which base scope id. */
+    boolean borrowed;
+    Long borrowedFor;
+    /** The base scope id this thread's hand-off currently names, so it is published once. */
+    Long handedOff;
+  }
 
   StoreEngine(boolean enabled, int checkpointBudget, File flowFile) {
     this(enabled, checkpointBudget, 0, flowFile);
@@ -204,7 +230,7 @@ final class StoreEngine {
    * base does not weave still lands on the right trace.
    */
   private Trace requestTrace() {
-    Trace own = trace.get();
+    Trace own = state.get().trace;
     if (own != null) {
       publishHandOff(own);
       return own;
@@ -224,7 +250,7 @@ final class StoreEngine {
       // (b) A request thread that never went through begin() opens its trace lazily; the hand-off
       //     is registered at that moment so a worker spawned later still finds it.
       long scopeId = com.github.cc11001100.weavergirl.api.taint.TaintBridge.currentScopeId();
-      if (borrowed.get() != null) {
+      if (state.get().borrowed) {
         reapBorrowedScope(); // a borrowed scope is dead the moment its request is not found
       }
       return scopeId == 0L ? null : handedOffTrace(scopeId);
@@ -245,8 +271,9 @@ final class StoreEngine {
    * own marks through the seam), while the request's earlier chain stays in the request's trace
    * exactly where it was recorded.
    */
-  private static void borrowScope(long sourceId) {
-    Long forId = borrowedFor.get();
+  private void borrowScope(long sourceId) {
+    ThreadState ts = state.get();
+    Long forId = ts.borrowedFor;
     if (forId != null && forId.longValue() == sourceId) {
       return; // already borrowed for this request
     }
@@ -254,35 +281,18 @@ final class StoreEngine {
     if (!Store.hasScope()) {
       Store.openScope();
     }
-    borrowed.set(Boolean.TRUE);
-    borrowedFor.set(Long.valueOf(sourceId));
+    ts.borrowed = true;
+    ts.borrowedFor = Long.valueOf(sourceId);
   }
 
-  /**
-   * The base scope id this thread's borrowed store scope was opened for, or null.
-   *
-   * <p>Telling requests apart matters on a pooled worker: once the pool reuses this thread for
-   * another request's task, the previous borrowed scope must not be written into (its shapes are
-   * that dead request's), so the id is compared and the scope replaced.
-   */
-  private static final ThreadLocal<Long> borrowedFor = new ThreadLocal<Long>();
-
-  /**
-   * Whether this thread's store scope belongs to a request it inherited ({@code Taint.wrap}) rather
-   * than one it serves.
-   *
-   * <p>Such a scope must be closed when the base scope it was borrowed for is gone: a pooled worker
-   * would otherwise keep the previous task's shapes and grow across requests.
-   */
-  private static final ThreadLocal<Boolean> borrowed = new ThreadLocal<Boolean>();
-
   /** Closes a worker's borrowed store scope once its base scope is gone. */
-  private static void reapBorrowedScope() {
-    if (borrowed.get() == null) {
+  private void reapBorrowedScope() {
+    ThreadState ts = state.get();
+    if (!ts.borrowed) {
       return;
     }
-    borrowed.remove();
-    borrowedFor.remove();
+    ts.borrowed = false;
+    ts.borrowedFor = null;
     if (Store.hasScope()) {
       try {
         Store.releaseScopeRoots();
@@ -292,9 +302,6 @@ final class StoreEngine {
       }
     }
   }
-
-  /** The base scope id most recently published for this thread's own trace, if any. */
-  private static final ThreadLocal<Long> handedOffId = new ThreadLocal<Long>();
 
   /**
    * Publishes this thread's own trace under its current base scope id, once per scope id.
@@ -307,7 +314,7 @@ final class StoreEngine {
    */
   private void publishHandOff(Trace own) {
     try {
-      if (own == null || borrowed.get() != null
+      if (own == null || state.get().borrowed
           || !com.github.cc11001100.weavergirl.api.taint.Taint.hasScope()) {
         return; // no trace, a worker recording into someone else's, or no request scope
       }
@@ -315,12 +322,12 @@ final class StoreEngine {
       if (id == 0L) {
         return;
       }
-      Long last = handedOffId.get();
+      Long last = state.get().handedOff;
       if (last != null && last.longValue() == id) {
         return;
       }
       handOff(id, own);
-      handedOffId.set(Long.valueOf(id));
+      state.get().handedOff = Long.valueOf(id);
     } catch (Throwable absentApi) {
       // an older base: no id, no hand-off
     }
@@ -379,19 +386,19 @@ final class StoreEngine {
     if (!enabled) {
       return;
     }
-    java.util.ArrayDeque<Object> outerStack = outer.get();
+    java.util.ArrayDeque<Object> outerStack = state.get().outer;
     boolean nested = !outerStack.isEmpty();
     // Always remember what this frame replaced: end() restores it. A nested dispatch then keeps
     // the outer request's store scope open (its cells stay resolvable).
-    Trace previous = trace.get();
+    Trace previous = state.get().trace;
     outerStack.push(previous == null ? NO_TRACE : previous);
     if (nested && Store.hasScope()) {
-      trace.set(Store.beginTrace(name));
+      state.get().trace = Store.beginTrace(name);
       return;
     }
     // A worker that already borrowed a scope for this request must keep it: begin() on a pool
     // thread would otherwise replace the scope mid-task and its earlier steps would be lost.
-    if (borrowed.get() == null) {
+    if (!state.get().borrowed) {
       if (!Store.hasScope()) {
         Store.openScope();
       }
@@ -403,15 +410,15 @@ final class StoreEngine {
       Store.setValueCap(valueCap);
     }
     Trace opened = Store.beginTrace(name);
-    trace.set(opened);
+    state.get().trace = opened;
     // An explicit frame owns its report, so its base scope id is kept for end() to withdraw the
     // hand-off with. It is NOT written to traceScope: that one means "a lazily opened trace", and
     // is what gates the incremental flush an explicit pair must not get (see flushRequest).
     Long id = baseScopeIdLong();
-    explicitScope.set(id);
+    state.get().explicitScope = id;
     if (id != null) {
       handOff(id.longValue(), opened);
-      handedOffId.set(id);
+      state.get().handedOff = id;
     }
   }
 
@@ -524,8 +531,8 @@ final class StoreEngine {
       // Only a lazy trace is torn down here: an explicit begin()/end() pair (cross-service) owns
       // its own lifecycle and must survive between its calls.
       reapBorrowedScope();
-      Trace current = trace.get();
-      if (current != null && traceScope.get() != null) {
+      Trace current = state.get().trace;
+      if (current != null && state.get().traceScope != null) {
         rollUpStaleTrace();
       }
       return current;
@@ -536,8 +543,8 @@ final class StoreEngine {
       // A lazily opened trace remembers the base scope it was opened under. When this pooled
       // thread serves a NEW request, that scope is gone: rolling the old graph up here keeps a
       // finished request's shapes from filling the store's cap under the next one.
-      Long openedUnder = traceScope.get();
-      if (found == trace.get() && openedUnder != null
+      Long openedUnder = state.get().traceScope;
+      if (found == state.get().trace && openedUnder != null
           && scopeId() != 0L && openedUnder.longValue() != scopeId()) {
         rollUpStaleTrace();
       } else {
@@ -549,18 +556,18 @@ final class StoreEngine {
       if (scopeId == 0L) {
         return null;
       }
-      if (borrowed.get() == null) {
+      if (!state.get().borrowed) {
         if (!Store.hasScope()) {
           Store.openScope();
         }
         Store.setValueCap(valueCap);
       }
       Trace opened = Store.beginTrace("request");
-      trace.set(opened);
-      traceScope.set(Long.valueOf(scopeId));
-      if (borrowed.get() == null) {
+      state.get().trace = opened;
+      state.get().traceScope = Long.valueOf(scopeId);
+      if (!state.get().borrowed) {
         handOff(scopeId, opened);
-        handedOffId.set(Long.valueOf(scopeId));
+        state.get().handedOff = Long.valueOf(scopeId);
       }
       return opened;
     } catch (Throwable ignored) {
@@ -582,9 +589,6 @@ final class StoreEngine {
     return ref == null ? null : ref.get();
   }
 
-  /** The base scope id the current lazy trace was opened under (null for a cross-service trace). */
-  private static final ThreadLocal<Long> traceScope = new ThreadLocal<Long>();
-
   /**
    * The base scope id an explicit {@code begin()} frame was opened under (null when none is open).
    *
@@ -593,16 +597,15 @@ final class StoreEngine {
    * explicit frame reports once at {@code end()}, so it must not light that switch; but it still
    * has to withdraw its hand-off at the same end().
    */
-  private static final ThreadLocal<Long> explicitScope = new ThreadLocal<Long>();
-
   /** Rolls up the trace of a previous request still open on this thread, reporting its flows. */
   private void rollUpStaleTrace() {
-    Trace stale = trace.get();
-    trace.remove();
-    Long staleScope = traceScope.get();
-    traceScope.remove();
-    Long staleExplicit = explicitScope.get();
-    explicitScope.remove();
+    ThreadState ts = state.get();
+    Trace stale = ts.trace;
+    ts.trace = null;
+    Long staleScope = ts.traceScope;
+    ts.traceScope = null;
+    Long staleExplicit = ts.explicitScope;
+    ts.explicitScope = null;
     if (staleScope != null) {
       // Its request ended without an exit hook; the hand-off must go with it or a worker of that
       // request would still resolve the reported trace.
@@ -864,7 +867,7 @@ final class StoreEngine {
     // An explicit begin()/end() pair owns its report: it drains and reports at end(), so an
     // incremental flush in the middle would split one request's flows across two writes (measured:
     // a base-sink test got zero flows because the flush had already drained them).
-    if (traceScope.get() == null) {
+    if (state.get().traceScope == null) {
       return;
     }
     try {
@@ -880,18 +883,18 @@ final class StoreEngine {
   /** Close the subgraph and return the flows it captured, youngest last. */
   List<Flow> end() {
     List<Flow> flows = new ArrayList<Flow>();
-    Trace current = trace.get();
-    trace.remove();
+    Trace current = state.get().trace;
+    state.get().trace = null;
     // Which base scope this frame was opened under: the lazy trace's (traceScope) or an explicit
     // begin()'s (explicitScope). Either way it is what has to stop naming this trace afterwards.
-    Long closingScope = traceScope.get();
-    Long explicit = explicitScope.get();
+    Long closingScope = state.get().traceScope;
+    Long explicit = state.get().explicitScope;
     if (current != null) {
       // drainFlows, not flows(): an incremental flush may already have written the earlier ones.
       flows.addAll(current.drainFlows());
       Store.endTrace(current);
-      traceScope.remove();
-      explicitScope.remove();
+      state.get().traceScope = null;
+      state.get().explicitScope = null;
       if (closingScope != null) {
         // The request is over: a worker thread that inherited its base scope must not resolve to
         // this (now reported) trace, so the hand-off is withdrawn with it.
@@ -905,7 +908,7 @@ final class StoreEngine {
     // request is still running (the base's own taint scope nests for exactly this reason). Closing
     // the store scope at the INNER end would reset the outer request's shapes; only the outermost
     // end closes it, and the inner end restores the trace the outer request was recording into.
-    java.util.ArrayDeque<Object> outerStack = outer.get();
+    java.util.ArrayDeque<Object> outerStack = state.get().outer;
     if (!outerStack.isEmpty()) {
       Object previous = outerStack.pop();
       if (!outerStack.isEmpty()) {
@@ -913,22 +916,24 @@ final class StoreEngine {
         // it, but the OUTER request is still running and its hand-off must keep naming the outer
         // trace — withdrawing here would strand every worker the outer request spawns afterwards.
         if (previous == NO_TRACE) {
-          trace.remove();
+          state.get().trace = null;
         } else {
-          trace.set((Trace) previous);
+          state.get().trace = (Trace) previous;
           publishHandOff((Trace) previous);
         }
-        traceScope.remove();
-        explicitScope.remove();
+        state.get().traceScope = null;
+        state.get().explicitScope = null;
         return flows;
       }
       if (previous == NO_TRACE) {
-        trace.remove();
+        state.get().trace = null;
       } else {
-        trace.set((Trace) previous);
+        state.get().trace = (Trace) previous;
       }
     }
-    outer.remove();
+    // The per-thread state stays with its engine instance (it holds no store data — only the
+    // trace references just cleared and an empty deque), so it is not removed here: a later
+    // request on this thread reuses the same record rather than allocating a new one.
     try {
       Store.releaseScopeRoots();
       Store.closeScope();
