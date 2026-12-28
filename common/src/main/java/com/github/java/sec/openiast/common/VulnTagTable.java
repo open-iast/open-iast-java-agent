@@ -76,20 +76,17 @@ public final class VulnTagTable {
    */
   public static VulnTagTable defaults() {
     Map<String, TagCheck> map = new LinkedHashMap<String, TagCheck>();
-    // The encodings that neutralise most injection sinks in DongTai's table.
-    List<TaintTag> commonEncodings =
-        Arrays.asList(
-            TaintTag.BASE64_ENCODED,
-            TaintTag.HTML_ENCODED,
-            TaintTag.LDAP_ENCODED,
-            TaintTag.SQL_ENCODED,
-            TaintTag.URL_ENCODED,
-            TaintTag.XML_ENCODED,
-            TaintTag.XPATH_ENCODED);
+    // DongTai's table shares one "common encodings" list across kinds; this one spells every entry
+    // out per kind instead, because the URL-vs-content distinction differs by kind — a shared
+    // list hid that ssrf exempts base64 while xss does not, and vice versa for URL encoding.
 
+    // XSS: any encoding that removes the literal "<" makes the tag unparseable at this sink. Base64
+    // is included: a value the application base64-encoded is no longer a tag. URL encoding is not
+    // enough on its own (%3C decodes back to "<" at the sink, so it stays listed — a URL-encoded
+    // payload is still interpreted by the browser that receives it).
     map.put("xss", check(
         asList(TaintTag.UNTRUSTED),
-        asList(TaintTag.XSS_ENCODED, TaintTag.HTML_ENCODED, TaintTag.URL_ENCODED,
+        asList(TaintTag.XSS_ENCODED, TaintTag.HTML_ENCODED, TaintTag.BASE64_ENCODED,
             TaintTag.JSON_ENCODED, TaintTag.NUMERIC_LIMITED_CHARS)));
     map.put("sql", check(
         asList(TaintTag.UNTRUSTED), asList(TaintTag.SQL_ENCODED, TaintTag.NUMERIC_LIMITED_CHARS)));
@@ -111,8 +108,23 @@ public final class VulnTagTable {
     // not neutralise a path traversal. A value proven numeric cannot be "../..", so that stays.
     map.put("path-traversal", check(
         asList(TaintTag.UNTRUSTED), asList(TaintTag.NUMERIC_LIMITED_CHARS)));
-    map.put("ssrf", check(asList(TaintTag.UNTRUSTED), asList(TaintTag.XSS_ENCODED)));
-    map.put("redirect", check(asList(TaintTag.UNTRUSTED), asList(TaintTag.XSS_ENCODED, TaintTag.HTML_ENCODED)));
+    // SSRF and redirect judge the value as a URL: the check parses the value's own text and looks
+    // for a scheme/host. Once the value was base64-encoded or re-encoded a second time (%253A),
+    // what reaches the sink is no longer a URL the attacker chose — the sink would parse it as
+    // garbage or a relative path. These encodings are therefore exempt for a URL-content sink,
+    // while a URL-encoded-at-the-sink value (the classic "the browser decodes it") still fires.
+    // Template/command/SQL sinks have no such content judge and are left to the per-kind rules.
+    map.put("ssrf", check(
+        asList(TaintTag.UNTRUSTED),
+        asList(TaintTag.XSS_ENCODED, TaintTag.BASE64_ENCODED)));
+    map.put("redirect", check(
+        asList(TaintTag.UNTRUSTED),
+        asList(TaintTag.XSS_ENCODED, TaintTag.HTML_ENCODED, TaintTag.BASE64_ENCODED)));
+    // Template: the engine hands the deformed value to a renderer verbatim, so a hex/unicode/base64
+    // deformation does not make it parseable as a template directive — but the renderer would
+    // still output it, and template injection does not need a directive to be dangerous at the
+    // sink the engine records (it is output, not evaluation). Keep template conservative: only
+    // encodings that strip every delimiter (URL at the sink is re-decoded; base64 mangles it).
     map.put("template", check(asList(TaintTag.UNTRUSTED), asList(TaintTag.URL_ENCODED, TaintTag.HTML_ENCODED)));
     map.put("deserialization", check(asList(TaintTag.UNTRUSTED), asList()));
     return new VulnTagTable(map);

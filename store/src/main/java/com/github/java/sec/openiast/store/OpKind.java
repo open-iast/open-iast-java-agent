@@ -49,4 +49,20 @@ public enum OpKind {
    * the middle would renumber every kind after it and misread persisted graphs.
    */
   REPEAT,
+  /**
+   * One value written into a slot of an array/list/map ({@code castore}, {@code aastore},
+   * {@code toCharArray}). The element is a different datum from the container, and an array
+   * shape carries no character geometry in the store, so the step inherits the element's sources
+   * as a whole value.
+   *
+   * <p>The base's seam emits one {@code CONTAINER} kind for both directions; the product splits
+   * it by shape here (a slot write vs a read back out) because a reader of the path asks "did the
+   * value go into a container or come out of one", and the two have different provenance.
+   *
+   * <p>Added LAST on purpose: {@link GraphCodec} writes {@code OpKind.ordinal()}, so a value in
+   * the middle would renumber every kind after it and misread persisted graphs.
+   */
+  CONTAINER_WRITE,
+  /** A value read back out of a slot ({@code new String(char[])}, {@code array[i]}). */
+  CONTAINER_READ,
 }

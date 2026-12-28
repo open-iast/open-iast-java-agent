@@ -18,20 +18,36 @@ public final class Flow {
   private final Cell cell;
   private final long atMs;
   private final Trace trace;
+  /**
+   * The source table the flow's cell was recorded under, captured at the sink.
+   *
+   * <p>Deliberately NOT always the trace's own table: a worker thread that inherited a request
+   * records into a store scope of its own, so its cells' label ids belong to that scope's table.
+   * The flow keeps the table that can render them, which is what keeps a cross-thread flow's
+   * source labels correct after the worker's scope is gone.
+   */
+  private final SourceTable table;
   /** Source labels captured at the moment of the sink, so a flow survives the trace's close. */
   private final java.util.List<String> capturedSources;
   /** Provenance captured at the moment of the sink (cheap: a pointer + lazy list). */
   private final java.util.List<Provenance.Step> capturedProvenance;
 
   Flow(String sinkKind, Cell cell, long atMs, Trace trace) {
+    this(sinkKind, cell, atMs, trace, trace == null ? null : trace.sources());
+  }
+
+  Flow(String sinkKind, Cell cell, long atMs, Trace trace, SourceTable table) {
     this.sinkKind = sinkKind;
     this.cell = cell;
     this.atMs = atMs;
     this.trace = trace;
-    this.capturedSources = cell == null ? java.util.Collections.<String>emptyList()
-        : java.util.Collections.unmodifiableList(cell.labels(trace.sources()));
-    this.capturedProvenance = cell == null ? java.util.Collections.<Provenance.Step>emptyList()
-        : java.util.Collections.unmodifiableList(Provenance.of(cell, trace.sources(), 256));
+    this.table = table == null ? (trace == null ? new SourceTable() : trace.sources()) : table;
+    this.capturedSources = cell == null
+        ? java.util.Collections.<String>emptyList()
+        : java.util.Collections.unmodifiableList(cell.labels(this.table));
+    this.capturedProvenance = cell == null
+        ? java.util.Collections.<Provenance.Step>emptyList()
+        : java.util.Collections.unmodifiableList(Provenance.of(cell, this.table, 256));
   }
 
   public String sinkKind() {
@@ -62,10 +78,11 @@ public final class Flow {
 
   /** The slices at the sink, computed on demand. */
   public List<Range> ranges() {
-    if (cell == null || trace == null) {
+    if (cell == null) {
       return Collections.emptyList();
     }
-    return Expander.expand(cell, trace.sources(), trace.maxDepth(), TaintGraph.MAX_SLICES);
+    return Expander.expand(cell, table, trace == null ? 4096 : trace.maxDepth(),
+        TaintGraph.MAX_SLICES);
   }
 
   /** A one-line rendering: {@code q -> sql via APPEND->TRIM}. */

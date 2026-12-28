@@ -98,15 +98,24 @@ public final class Trace {
     if (cell == null || !cell.isTainted()) {
       return null; // a value with no source is not a flow from source to sink
     }
+    // Bind the flow to the source table of the scope that RECORDED it, not blindly to this trace's
+    // scope. A worker thread that inherited a request (Taint.wrap) writes its cells into a store
+    // scope of its own; the ids inside those cells are that scope's, and rendering them through the
+    // request's table would name another source or none at all. On the request thread the two are
+    // the same table object, so this is a no-op there.
+    SourceTable table = Store.currentSources();
+    if (table == null) {
+      table = sourceTable;
+    }
     // One flow per (sink kind, source set, value): a product sink and the base listener both
     // observe the same hit, and a loop hitting the same sink is one vulnerability, not N.
-    java.util.List<String> sources = cell.labels(sourceTable);
+    java.util.List<String> sources = cell.labels(table);
     FlowKey key = new FlowKey(cell, sinkKind, sources);
     Flow known = recorded.get(key);
     if (known != null) {
       return known;
     }
-    Flow flow = new Flow(sinkKind, cell, System.currentTimeMillis(), this);
+    Flow flow = new Flow(sinkKind, cell, System.currentTimeMillis(), this, table);
     recorded.put(key, flow);
     if (recorded.size() > MAX_RECORDED_KEYS) {
       // A very long request must not grow its sink history without limit; the oldest entries are

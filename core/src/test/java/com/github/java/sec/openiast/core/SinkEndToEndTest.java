@@ -86,6 +86,16 @@ class SinkEndToEndTest {
       assertEquals("http.parameter:q", finding.getSource());
       assertEquals("payload", finding.getArgument());
 
+      // The finding names the application method that reached the sink, with its real source line.
+      // Before call-site tracking landed this method reported the sink's own class with line -1:
+      // the interceptor and the grading listener each walked the stack, and the first one landed on
+      // the woven method's entry frame (no line number) because the sink is reached through it.
+      assertEquals(
+          SinkEndToEndTest.class.getName(),
+          finding.getClassName(),
+          "the caller class, not the sink class the woven frame names");
+      assertTrue(finding.getLineNumber() >= 0, "the caller's line, not the -1 placeholder");
+
       // A clean value at the same sink is not a finding.
       new Writer().write("clean");
       assertEquals(1, plugin.store().list().size(), "a clean value adds nothing");

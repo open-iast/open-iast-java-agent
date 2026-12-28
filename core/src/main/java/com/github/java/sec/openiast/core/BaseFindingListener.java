@@ -1,6 +1,7 @@
 package com.github.java.sec.openiast.core;
 
 import com.github.cc11001100.weavergirl.api.taint.TaintBridge;
+import com.github.cc11001100.weavergirl.api.util.ThreadStacks;
 
 /**
  * Receives the base's findings on the one object every class loader shares: {@link TaintBridge}.
@@ -46,7 +47,23 @@ final class BaseFindingListener implements TaintBridge.SinkObserver {
       if (engine != null) {
         engine.onBaseFinding(sourceLabel, sinkKind, argument, start, end);
       }
-      StackTraceElement caller = callerFrame();
+      // The sink interceptor that emitted this already resolved the call site from its
+      // invocation (the base's opt-in lazy capture) and left it in a thread-local for us; only a
+      // sink the base itself fires (JDBC, command) arrives without one and needs our own walk.
+      CallSiteTracker.CallSite callSite = CallSiteTracker.peek();
+      String callerClass;
+      String callerMethod;
+      int callerLine;
+      if (callSite != null) {
+        callerClass = callSite.className;
+        callerMethod = callSite.methodName;
+        callerLine = callSite.lineNumber;
+      } else {
+        StackTraceElement caller = callerFrame();
+        callerClass = caller == null ? null : caller.getClassName();
+        callerMethod = caller == null ? null : caller.getMethodName();
+        callerLine = caller == null ? -1 : caller.getLineNumber();
+      }
       String traceId = null;
       String spanId = null;
       try {
@@ -65,9 +82,9 @@ final class BaseFindingListener implements TaintBridge.SinkObserver {
           argument,
           start,
           end,
-          caller == null ? null : caller.getClassName(),
-          caller == null ? null : caller.getMethodName(),
-          caller == null ? -1 : caller.getLineNumber(),
+          callerClass,
+          callerMethod,
+          callerLine,
           traceId,
           spanId);
     } catch (Throwable ignored) {
@@ -77,15 +94,55 @@ final class BaseFindingListener implements TaintBridge.SinkObserver {
 
   /** The first non-engine, non-library frame: the application code that reached the sink. */
   private static StackTraceElement callerFrame() {
-    StackTraceElement[] frames = new Throwable().getStackTrace();
+    CallSiteTracker.recordFallbackWalk();
+    return callerFrame(fallbackFrames());
+  }
+
+  /**
+   * The frames a finding's fallback scan reads: a bounded capture, not a whole-stack {@code
+   * Throwable}.
+   *
+   * <p>Only a sink the base fires itself (JDBC, command execution) or a synthetic emit reaches this
+   * path; a product sink carries its invocation's call site. Those emits can still sit under a
+   * several-hundred-frame framework stack, and a full trace grew with depth (28 µs at 200 frames,
+   * 79 µs at 600, measured in {@link ThreadStacks}). The base's bounded capture stops at
+   * {@link #CALLER_CAPTURE_BUDGET} frames, so this costs a flat walk instead. The budget is the
+   * base's default search budget, the same window the base's own caller search reads — a caller
+   * deeper than that is past the answer, not before it.
+   */
+  static StackTraceElement[] fallbackFrames() {
+    return ThreadStacks.capture(CALLER_CAPTURE_BUDGET);
+  }
+
+  /** The frames a fallback scan reads; see {@link #fallbackFrames()}. */
+  static final int CALLER_CAPTURE_BUDGET = ThreadStacks.defaultSearchBudget();
+
+  /**
+   * The application frame to name, preferring one that carries a source line.
+   *
+   * <p>A sink woven into a method's own body fires at that method's <em>entry</em>, where the
+   * class file has no line number, so the first application frame of such an emit is the sink
+   * method itself with line {@code -1} (measured: {@code ResponseWriterBean.write(-1)} for the XSS
+   * sensor, {@code OrderDao.findById(-1)} for a synthetic IDOR emit). Reporting that frame gives a
+   * finding a developer cannot navigate to and hides the real call site one frame below it, so a
+   * frame is only taken when it has a line; a stack of nothing but {@code -1} frames still reports
+   * the first one as before rather than nothing.
+   */
+  static StackTraceElement callerFrame(StackTraceElement[] frames) {
+    StackTraceElement firstApplication = null;
     for (StackTraceElement frame : frames) {
       String className = frame.getClassName();
       if (isInternal(className) || isLibrary(className)) {
         continue;
       }
-      return frame;
+      if (firstApplication == null) {
+        firstApplication = frame;
+      }
+      if (frame.getLineNumber() >= 0) {
+        return frame;
+      }
     }
-    return null;
+    return firstApplication;
   }
 
   private static boolean isInternal(String className) {
@@ -98,19 +155,18 @@ final class BaseFindingListener implements TaintBridge.SinkObserver {
   }
 
   private static boolean isLibrary(String className) {
-    return className.startsWith("java.")
-        || className.startsWith("javax.")
-        || className.startsWith("jdk.")
-        || className.startsWith("sun.")
-        || className.startsWith("com.sun.")
-        || className.startsWith("net.bytebuddy.")
-        || className.startsWith("org.eclipse.jetty.")
+    // The base's own rule covers the JDK/library prefixes (java., javax., jdk., sun., com.sun.,
+    // net.bytebuddy., the test harnesses) and its exact-name machinery (the bounded capture's own
+    // entry frame among them), so this only adds what the base cannot know: the frameworks this
+    // demo runs under, the base's plugin tree, and two whole product/base trees.
+    return className.startsWith("org.eclipse.jetty.")
         || className.startsWith("org.h2.")
         // The base's own plugins sit between the application and the sink (the JDBC plugin's
         // advice calls SqlExecutionSink). Skipping them here lets the finding point at the
         // application frame instead of at the base's interceptor.
         || className.startsWith("com.github.cc11001100.weavergirl.plugins.")
-        || className.startsWith("com.github.cc11001100.weavergirl.core.");
+        || className.startsWith("com.github.cc11001100.weavergirl.core.")
+        || ThreadStacks.isInfrastructure(className);
   }
 
   /** Registers this observer on the shared bridge; returns it so the plugin can remove it later. */

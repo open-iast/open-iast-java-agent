@@ -94,9 +94,23 @@ public final class Op {
     return new Op(OpKind.UNION, 0, 0, 0);
   }
 
+  /** One element written into a container slot: the child is the element, not the container. */
+  public static Op containerWrite() {
+    return new Op(OpKind.CONTAINER_WRITE, 0, 0, 0);
+  }
+
+  /** The value read back out of a container slot: the child is the container. */
+  public static Op containerRead() {
+    return new Op(OpKind.CONTAINER_READ, 0, 0, 0);
+  }
+
   /** Whether this op makes the result inherit every parent source as a whole-value mark. */
   public boolean isWholeValue() {
-    return kind == OpKind.FORMAT || kind == OpKind.DECODE || kind == OpKind.SPLIT;
+    return kind == OpKind.FORMAT
+        || kind == OpKind.DECODE
+        || kind == OpKind.SPLIT
+        || kind == OpKind.CONTAINER_WRITE
+        || kind == OpKind.CONTAINER_READ;
   }
 
   @Override

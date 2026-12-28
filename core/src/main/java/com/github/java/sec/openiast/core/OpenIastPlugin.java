@@ -13,6 +13,9 @@ import com.github.java.sec.openiast.common.FindingStore;
 import com.github.java.sec.openiast.common.Rule;
 import com.github.java.sec.openiast.common.RuleKind;
 import com.github.java.sec.openiast.common.RulePackLoader;
+import com.github.java.sec.openiast.core.hooks.ConsoleHookClient;
+import com.github.java.sec.openiast.core.hooks.ConsoleHookSync;
+import com.github.java.sec.openiast.core.hooks.HookRule;
 import com.github.java.sec.openiast.common.RuleSet;
 import com.github.java.sec.openiast.common.SinkCatalog;
 import java.util.ArrayList;
@@ -55,6 +58,15 @@ public final class OpenIastPlugin extends AbstractPlugin {
       new ArrayList<com.github.cc11001100.weavergirl.api.probe.CallSiteSensor>();
   private PluginContext context;
 
+  /** The base's registry, available once registerInterceptors runs; the hook sync registers later. */
+  private volatile InterceptorRegistry lazyRegistry;
+
+  /** The taint tier's heap share, derived from the live JVM (see MemoryBudget). */
+  private com.github.java.sec.openiast.core.MemoryBudget memoryBudget;
+
+  /** The console cut-point sync, or null when the agent is not console-managed. */
+  private com.github.java.sec.openiast.core.hooks.ConsoleHookSync hookSync;
+
   @Override
   public String name() {
     return NAME;
@@ -92,14 +104,77 @@ public final class OpenIastPlugin extends AbstractPlugin {
     // tags/untags are applied per rule in SinkInterceptor itself.
     VulnTagTableHolder.set(com.github.java.sec.openiast.common.VulnTagTable.defaults());
 
+    // The base resolves a definition's deferred caller by a walk that skips the target and its own
+    // machinery, but cannot know this product's frames: the first "application" frame it meets for
+    // a sink is `SinkInterceptor`'s own caller in this package, so a finding would name the engine.
+    // This installs the product's rule (skip the whole product tree too) on the base's seam.
+    CallSiteTracker.installResolver();
+
     // Grade the base's own findings (SQL, command execution, and any product sink) by listening
     // on its publisher.
     // The graph storage engine: every request is a Trace the source/propagate/sink hooks feed.
     String flowPath = context.getConfig("store.flowFile", "");
+    // The memory budget: the taint tier's share of the heap this JVM actually has (container
+    // aware), plus the emergency shrink latch. It is what makes the caps scale with the
+    // deployment instead of being a guess.
+    com.github.java.sec.openiast.core.MemoryBudget budget = new com.github.java.sec.openiast.core.MemoryBudget(
+        fractionOf(context, "memory.tierFraction", 0),
+        context.getConfigLong("memory.tierBytes", 0),
+        fractionOf(context, "memory.shrinkFraction", 0),
+        fractionOf(context, "memory.resumeFraction", 0));
+    this.memoryBudget = budget;
+    int storeCap = context.getConfigInt("store.maxTrackedValues", 0);
+    if (storeCap <= 0) {
+      // No operator override: derive both caps from the budget.
+      storeCap = budget.valueCapFromBudget();
+      try {
+        com.github.cc11001100.weavergirl.api.taint.TaintBridge.setMaxMarksPerScope(
+            budget.valueCapFromBudget());
+      } catch (Throwable absentApi) {
+        // An older base without the cap: the product store still caps itself.
+      }
+    } else {
+      try {
+        com.github.cc11001100.weavergirl.api.taint.TaintBridge.setMaxMarksPerScope(storeCap);
+      } catch (Throwable absentApi) {
+        // Older base: no base-side cap.
+      }
+    }
+    if (context.getLogger() != null) {
+      context.getLogger().info("memory budget: " + budget + "; store cap " + storeCap);
+    }
     this.storeEngine = new StoreEngine(
         context.getConfigBoolean("store.enabled", true),
-        context.getConfigInt("store.checkpointBudget", 0),
+        // The store's in-request collector: when a request's graph grows past this many cells,
+        // one mark-and-sweep runs. Default on (64k cells): a scope whose expansion cache alone is
+        // 4096 entries and whose growth is bounded only by the value cap would otherwise never
+        // point-check until its cap. 0 disables it (the explicit Store.checkpoint still works).
+        context.getConfigInt("store.checkpointBudget", 65536),
+        storeCap,
         flowPath == null || flowPath.isEmpty() ? null : new java.io.File(flowPath));
+    this.storeEngine.budget(budget);
+    // Taint-data persistence: opt-in with a directory; a deployment without one keeps the store
+    // purely in memory. The area is swept at startup so a crashed process's files are not
+    // mistaken for this run's.
+    String persistDir = context.getConfig("store.persistDir", "");
+    if (persistDir != null && !persistDir.isEmpty()) {
+      java.io.File dir = new java.io.File(persistDir);
+      int removed = com.github.java.sec.openiast.persistence.TaintPersistence.sweepOrphans(dir);
+      if (removed > 0) {
+        context.getLogger().info("persistence: removed " + removed + " orphaned file(s) from " + dir);
+      }
+      com.github.java.sec.openiast.persistence.TaintPersistence layer =
+          new com.github.java.sec.openiast.persistence.TaintPersistence(
+              new com.github.java.sec.openiast.persistence.PersistenceConfig(
+                  dir,
+                  context.getConfigInt("store.persistHighWater", 0),
+                  context.getConfigInt("store.persistLowWater", 0),
+                  context.getConfigInt("store.persistFileBytes", 0),
+                  context.getConfigInt("store.persistTotalBytes", 0),
+                  context.getConfigInt("store.persistReadBackTtlMs", 0)));
+      this.storeEngine.persistence(layer);
+      context.getLogger().info("taint persistence enabled: " + layer.config());
+    }
     this.storeEngine.install();
 
     this.listener = BaseFindingListener.install(reporter);
@@ -115,8 +190,138 @@ public final class OpenIastPlugin extends AbstractPlugin {
     return context.getConfigBoolean("enabled", true);
   }
 
+  /** A 0..1 configuration fraction read as text (the base's config has int/long/bool getters). */
+  private static double fractionOf(PluginContext context, String key, double fallback) {
+    String raw = context.getConfig(key, "");
+    if (raw == null || raw.trim().isEmpty()) {
+      return fallback;
+    }
+    try {
+      return Double.parseDouble(raw.trim());
+    } catch (RuntimeException unparsable) {
+      return fallback;
+    }
+  }
+
+  private InterceptorRegistry requireRegistry() {
+    InterceptorRegistry registry = lazyRegistry;
+    if (registry == null) {
+      throw new IllegalStateException("hook sync started before the registry was handed over");
+    }
+    return registry;
+  }
+
+  /**
+   * Pull this agent's cut-points from the console at startup and keep them in sync on a timer.
+   *
+   * <p>Opt-in: with no {@code consoleUrl} the agent runs on its rule pack alone. The advice for a
+   * console rule comes from its {@code adviceMode} — a product tag ({@code iast-source},
+   * {@code iast-sink}, {@code iast-sanitizer}) builds the same interceptor a rule pack would, and
+   * the rule's {@code attributes} JSON carries the rule id / sink kind / severity.
+   */
+  private void startConsoleHookSync(PluginContext context) {
+    if (context == null) {
+      return;
+    }
+    String consoleUrl = context.getConfig("consoleUrl", "");
+    if (consoleUrl == null || consoleUrl.trim().isEmpty()) {
+      return;
+    }
+    String agentKey = context.getConfig("consoleAgentKey", "");
+    if (agentKey == null || agentKey.trim().isEmpty()) {
+      context.getLogger().warn("consoleUrl is set but consoleAgentKey is empty; hook sync disabled");
+      return;
+    }
+    ConsoleHookClient client = new ConsoleHookClient(consoleUrl, agentKey);
+    ConsoleHookSync sync = new ConsoleHookSync(
+        client,
+        // The registry is created after this init step; the sync registers against the
+        // plugin's own view of it once the base hands one over.
+        // The registry registerInterceptors handed over (the sync runs from there, after it).
+        requireRegistry(),
+        new ConsoleHookSync.AdviceFactory() {
+          @Override
+          public com.github.cc11001100.weavergirl.api.interceptor.Interceptor advice(HookRule rule) {
+            return adviceFor(rule);
+          }
+        },
+        NAME + "-console-");
+    this.hookSync = sync;
+    try {
+      int changes = sync.syncNow();
+      context.getLogger().info("console hooks: applied " + changes + " change(s), "
+          + sync.appliedRules() + " rule(s) active at version " + sync.version()
+          + (sync.lastRejection() == null ? "" : "; last refusal: " + sync.lastRejection()));
+    } catch (Throwable unreachable) {
+      context.getLogger().warn("console hooks: first pull failed (" + unreachable
+          + "); the agent starts with its rule pack and retries on the timer");
+    }
+    sync.start(context.getConfigInt("hookSyncPeriodMs", 30_000));
+  }
+
+  /**
+   * The interceptor a console rule asks for, from its {@code adviceMode} tag. An unknown tag is
+   * null: the sync reports it and skips the rule rather than guessing.
+   */
+  private com.github.cc11001100.weavergirl.api.interceptor.Interceptor adviceFor(HookRule rule) {
+    if (rule.adviceMode() == null) {
+      return null;
+    }
+    switch (rule.adviceMode().toLowerCase()) {
+      case "iast-source":
+        {
+          Rule synthetic = consoleRuleAsRule(rule, RuleKind.SOURCE);
+          return synthetic == null ? null : new SourceInterceptor(synthetic);
+        }
+      case "iast-sink":
+        {
+          Rule synthetic = consoleRuleAsRule(rule, RuleKind.SINK);
+          return synthetic == null ? null : new SinkInterceptor(
+              synthetic.getId(),
+              sinkKindOf(synthetic),
+              synthetic.getPositions(),
+              sinks,
+              reporter,
+              synthetic.getTags(),
+              synthetic.getUntags());
+        }
+      case "iast-sanitizer":
+        {
+          Rule synthetic = consoleRuleAsRule(rule, RuleKind.SANITIZER);
+          return synthetic == null ? null
+              : new TaggingSanitizerInterceptor(
+                  com.github.java.sec.openiast.common.TaintTag.parse(synthetic.getTag()));
+        }
+      default:
+        return null;
+    }
+  }
+
+  /**
+   * A console rule as the product's {@link Rule}: the pointcut is the base's expression, so the
+   * product only fills the grading half (id, sink kind, severity, labels) from the rule's
+   * attributes JSON. A rule whose attributes are not a JSON object is refused.
+   */
+  private Rule consoleRuleAsRule(HookRule hook, RuleKind kind) {
+    try {
+      Object parsed = ConsoleHookClient.parseJson(
+          hook.attributes() == null || hook.attributes().trim().isEmpty()
+              ? "{}" : hook.attributes());
+      if (!(parsed instanceof java.util.Map)) {
+        return null;
+      }
+      @SuppressWarnings("unchecked")
+      java.util.Map<String, Object> attrs = (java.util.Map<String, Object>) parsed;
+      return ConsoleRuleFactory.rule(NAME + "-console-hook-" + hook.id(), kind, hook.name(), attrs);
+    } catch (Throwable badAttributes) {
+      return null;
+    }
+  }
+
   @Override
   public void registerInterceptors(InterceptorRegistry registry) {
+    // The hook sync shares this registry; remember it before the pull below.
+    this.lazyRegistry = registry;
     if (reporter == null) {
       return;
     }
@@ -124,6 +329,8 @@ public final class OpenIastPlugin extends AbstractPlugin {
     registerCrossService(registry);
     registerIdorRequestEntry(registry);
     installSensors();
+    // Console-managed cut-points: first pull now (the registry exists), then on the timer.
+    startConsoleHookSync(context);
   }
 
   /**
@@ -334,7 +541,12 @@ public final class OpenIastPlugin extends AbstractPlugin {
                   sinks,
                   reporter,
                   rule.getTags(),
-                  rule.getUntags()));
+                  rule.getUntags()))
+              // The finding names the application method that reached the sink, so the definition
+              // opts into the base's lazy capture: one stack walk at the invocation, and only
+              // when a sink actually reports (the interceptor reads it inside its emit path).
+              // Without it the grading listener would walk the stack on every sink hit.
+              .withCallSiteTracking(true);
         }
       case SANITIZER:
         {
@@ -477,6 +689,12 @@ public final class OpenIastPlugin extends AbstractPlugin {
 
   @Override
   public void destroy() {
+    if (hookSync != null) {
+      hookSync.stop();
+      hookSync.withdrawAll();
+      hookSync = null;
+    }
+    lazyRegistry = null;
     StoreEngine.uninstall();
     storeEngine = null;
     OpenIAST.deactivate();

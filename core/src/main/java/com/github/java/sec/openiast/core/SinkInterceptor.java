@@ -197,12 +197,30 @@ final class SinkInterceptor implements Interceptor {
     StoreEngine e = StoreEngine.current();
     if (e != null) {
       e.onSink(sinkKind, taintedValue);
+      // A sink is the request's natural reporting boundary: write the subgraph captured so far, so
+      // a request without a product exit hook still produces its flows.
+      e.flushRequest();
+      // A sink decision is a boundary-safe point: an emergency memory shrink first (the heap is
+      // what matters), then one persistence tick so a long request that has outgrown its budget
+      // moves the oldest shapes to disk (opt-in; a no-op otherwise).
+      e.tickShrink();
+      e.tickPersistence();
     }
     // One emit, one path: Taint.sink asks the base to check and emit. The base publisher notifies
     // the grading listener (which fills the product store) and the collector's observer (which
     // writes the JSONL), so a product sink and the base's own sinks report identically. Building a
     // Finding here and also recording it would double-report. The base's emit already reports one
     // finding per distinct tainted slice, so the product does not have to split the value itself.
-    Taint.sink(sinkKind, taintedValue);
+    //
+    // The invocation's call site rides a thread-local across that synchronous emit: the grading
+    // listener has no MethodInvocation of its own, and walking the stack again there would pay for
+    // a full trace on every sink hit, reported or not. The definition this interceptor backs opts
+    // into call-site tracking, so getCallerClass() has already resolved one walk here.
+    CallSiteTracker.CallSite previous = CallSiteTracker.install(inv);
+    try {
+      Taint.sink(sinkKind, taintedValue);
+    } finally {
+      CallSiteTracker.restore(previous);
+    }
   }
 }

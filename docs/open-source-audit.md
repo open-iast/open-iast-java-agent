@@ -157,9 +157,9 @@
 
 本节所有计数都以 2026-12-28 复跑时的 `git status --porcelain` 为准，三个数要分开读，别混：
 
-- **跟踪文件**：271 个（§0 的扫描范围）；
+- **跟踪文件**：280 个（§0 的扫描范围；审计起始时 271，其余 9 个是本轮新增的审计脚本、报告与开源必备件）；
 - **已跟踪但工作区有改动**（在途功能的另一半）：17 个（`git status --porcelain` 的 ` M` 行，`VulnTagTable`/`core/pom.xml`/`SinkInterceptor`/`StoreEngine`/`Flow`/`Op`/`OpKind`/`Trace` 与非验证性文档等）；
-- **完全未跟踪**：23 个（`??` 行把两个目录各折成 1 条，展开后为 23 个文件）。
+- **完全未跟踪**：23 个（`git status --porcelain` 的 `??` 行把两个目录各折成 1 条，展开后为 23 个文件）。
 
 23 个未跟踪文件全部在本轮 `mvn` 构建里参与编译/测试（`mvn -o clean install`，
 `-Dweaver-girl.groupId=io.github.cc11001100 -Dweaver-girl.version=1.2.0`，EXIT=0，

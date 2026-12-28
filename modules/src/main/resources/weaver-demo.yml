@@ -19,6 +19,12 @@ plugins:
     # The execution subgraph the store records per request, and where its flows are reported.
     store:
       flowFile: DEMO_ROOT/target/open-iast-flows.jsonl
+    # Console-managed cut-points: with both keys set, the core plugin pulls the project's hooks
+    # from the console at startup and re-pulls on the timer, applying edits as a hot reload.
+    # Empty values keep the demo on its local rule pack.
+    consoleUrl: ""
+    consoleAgentKey: ""
+    hookSyncPeriodMs: 30000
     # The demo identifies a caller by a "uid" cookie (used only for the optional cross-identity
     # signal; the primary IDOR judgement is the taint one — a request id reaching an object access
     # without an authorizer having sanitised it).

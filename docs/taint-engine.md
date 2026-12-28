@@ -49,7 +49,14 @@ IAST 的痛点，也是 DongTai 用巨大字节码引擎硬扛的原因。我们
 
 ### 三·零、2026-12-06 一轮：把"传着传着就没了/就偏了"的形态补到实测底线
 
-`open-iast-taint-bench` 2812 条用例逐条回放。
+> **本轮是历史记录，不是当前读数。** 下面这张表记的是 2026-12-06 那一轮（靶场 2812 条）的
+> 快照；此后又经过 12-13（派生值）、12-15（JDK 构造原生钩、跨线程 CompletableFuture、
+> serde 元素对齐、编码形态豁免）数轮，**当前基线是 3527 条 / 3516 实跑 / 真实漏报 0 /
+> 已知误报 7**，以 [`taint-problems/baseline-2026-12-13.json`](taint-problems/baseline-2026-12-13.json)
+> 的 `final_2026_12_15_r2` 与 [`taint-problems/12-native-asm-jdk-hooks.md`](taint-problems/12-native-asm-jdk-hooks.md)
+> 为准。
+
+（2026-12-06 时点）`open-iast-taint-bench` 2812 条用例逐条回放。
 
 > **运行说明（重要）**：底座当前把自研织入引擎（`SelfTransformer`）设为默认，它在"定义路径"
 > 上对本仓库的 Jetty 靶场主类会造成重复定义（`LinkageError: attempted duplicate class

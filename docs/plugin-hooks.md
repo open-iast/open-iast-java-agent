@@ -1,0 +1,65 @@
+# 插件切面与切点：控制台编辑、插件开放、污点存储
+
+本文记录 2026-12-18 落地的三块能力，以及它们之间的边界。
+
+## 1. 污点存储开放给插件（底座 `TaintBridge` SPI）
+
+`weaver-girl-api` 的 `TaintBridge` 新增 `TaintStore` 接口：它就是一个“每线程 scope 栈”的契约
+（`openScope/closeScope/hasScope/currentScopeId/tag/isTainted/hasAnyMark/lookup/clear/capture/
+restore/collectLabels`）。`TaintBridge` 的每一个公开入口（`Taint` 的全部方法、注入 JDK 的 advice
+调用的 `propagate*`、跨线程 `capture/restore`、`TaintSummaries`）都经 `TaintBridge.store()` 路由到
+装上去的后端，默认后端是底座自己的内存栈。
+
+- 插件注册：`PluginContext.registerTaintStore(store)`（底座 `DefaultPluginContext` 实现，
+  进程内**单所有者**，第二个插件再注册会被拒并记 WARN）。卸载时 `installStore(null)` 还原默认。
+- 底层 `TaintStore` 若在别的包实现 `lookup` 需要造切片，用 `TaintBridge.range(start,end,source)`
+  工厂（`Range` 构造器是包内可见）。
+- 产品的 `open-iast-store` / `taint-persistence` 仍是产品层的独立存储；两者不冲突：SPI 换的是
+  **底座执行路径**的存储，产品存储记录的是产品自己的执行子图。
+
+**验证**：`core/src/test/.../TaintStoreSpiTest`（2 条：全部调用走安装的 store、卸载后还原）；
+底座 `TaintBridgeClassesTest` 通过（新增的 `TaintBridge$TaintStore`、`TaintBridge$1` 已进
+bootstrap 清单）。
+
+## 2. 切点在 console 上可视化编辑
+
+console（open-iast-console）新增 `hook_rule` 表（Flyway `V4__hook_rule.sql`）与两组 API：
+
+| 角色 | 接口 |
+|---|---|
+| 控制台用户（JWT，MEMBER 可写 / VIEWER 只读） | `GET/POST /api/v1/projects/{projectId}/hooks`，`PUT/DELETE .../{id}` |
+| Agent（agent key bearer） | `GET /api/v1/agent/hooks`，带 `If-None-Match` 时返回 `304` |
+
+规则字段：`kind`（CLASS/METHOD/FIELD/CATCH）、`pointcut`（**底座原样表达式**，
+`execution(* com.example.Database.findUser(..))` 这类）、`adviceMode`（底座 `AdviceMode` 名或
+产品标签 `iast-source`/`iast-sink`/`iast-sanitizer`）、`attributes`（JSON：`sinkKind`/
+`severity`/`label`/`tag`/`positions`）、`enabled`、`version`（每次保存自增，同步信号）。
+删除是墓碑（`enabled=false` + version+1），agent 会撤下。
+
+console 侧编辑器只是把表达式当字符串存取，**不解析语法**；解析与织入全在底座的
+`PointcutParser` / 注册表。
+
+## 3. Agent 启动拉取 + 定时同步 + 热更新
+
+产品 `core` 新增 `hooks/`：`ConsoleHookClient`（HTTP 拉取 + 极小 JSON 解析）、`ConsoleHookSync`
+（按 id/version 比对：新增注册、变更先撤旧再注册、消失撤下）、`HookRule`。接入
+`OpenIastPlugin.registerInterceptors`（registry 交接后首次拉取，再按 `hookSyncPeriodMs` 定时）。
+配置键（demo 的 `weaver-demo.yml` 已留空位，`run-demo.sh` 可用 `CONSOLE_URL`/`CONSOLE_AGENT_KEY`
+注入）：
+
+```yaml
+consoleUrl: ""            # 例如 http://console:8080
+consoleAgentKey: ""       # agent 的 bearer key
+hookSyncPeriodMs: 30000   # 0 = 只启动时拉一次
+```
+
+**实测（demo + 本地启动的 console，2026-12-18）**：
+- 首次拉取：`console hooks: applied 2 change(s), 2 rule(s) active at version 1`；
+- 控制台把一条规则 `enabled=false` 后，下一 tick（30s）日志：`received=1 changes=1 active=1`，
+  即规则被撤下（注册表 unregister，热更新生效）；
+- 撤下后 `/search` 仍报 SQL 是**底座 JDBC 插件**的汇（与 console 规则无关），这是预期的两条
+  独立检测路径。
+
+**失败策略**：console 不可达 → tick 记 error 计数、保留已装规则、下个 tick 重试；JSON 畸形 →
+整份拒绝（不应用半份）；pointcut 解析失败或未知 adviceMode → 该条规则跳过并记录
+`lastRejection`，其余照常应用。

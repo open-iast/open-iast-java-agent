@@ -1,0 +1,246 @@
+package com.github.java.sec.openiast.core.hooks;
+
+import com.github.cc11001100.weavergirl.api.interceptor.Interceptor;
+import com.github.cc11001100.weavergirl.api.interceptor.InterceptorDefinition;
+import com.github.cc11001100.weavergirl.api.pointcut.Pointcut;
+import com.github.cc11001100.weavergirl.api.pointcut.PointcutExpression;
+import com.github.cc11001100.weavergirl.api.pointcut.PointcutParser;
+import com.github.cc11001100.weavergirl.api.registry.InterceptorRegistry;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Keeps this agent's cut-points in sync with the console: one pull at startup, then a timed pull
+ * whose answer is applied as a hot reload.
+ *
+ * <p>The sync works on <em>what changed</em>: each rule the console sends is parsed by the base's
+ * {@link PointcutParser} (a parse failure is reported, never applied), then compared by id and
+ * version against the rule this agent already applied. A new rule registers a definition; a
+ * changed rule unregisters the old one and registers the new; a rule the console no longer sends
+ * is unregistered. The registry is the base's own, so registration triggers the base's reweave and
+ * unregistration withdraws the hook — no product-side bytecode work.
+ *
+ * <p>Advice: a console rule carries the base's {@code AdviceMode} name or a product advice tag
+ * ({@code iast-source}, {@code iast-sink}, …). An unknown tag is reported and the rule skipped,
+ * because a wrong guess is worse than no hook.
+ *
+ * @since 0.1.0
+ */
+public final class ConsoleHookSync {
+
+  /** How the agent turns one console rule into a base interceptor. */
+  public interface AdviceFactory {
+    /**
+     * @param rule the console's rule
+     * @return the interceptor, or null when this rule's advice is unknown (reported by the sync)
+     */
+    Interceptor advice(HookRule rule);
+  }
+
+  private final ConsoleHookClient client;
+  private final InterceptorRegistry registry;
+  private final AdviceFactory adviceFactory;
+  private final String ruleNamePrefix;
+
+  /** Rules currently applied, by console id: the applied version and the definition name. */
+  private final Map<Long, Applied> applied = new LinkedHashMap<Long, Applied>();
+  private volatile String etag;
+  private volatile ScheduledExecutorService scheduler;
+  private volatile int version;
+
+  private static final class Applied {
+    final int version;
+    final String definitionName;
+
+    Applied(int version, String definitionName) {
+      this.version = version;
+      this.definitionName = definitionName;
+    }
+  }
+
+  /**
+   * @param client the console client (already authenticated)
+   * @param registry the base's registry this agent registers into
+   * @param adviceFactory turns a rule's advice into the interceptor
+   * @param ruleNamePrefix a namespace for this agent's console rules, so they never collide with
+   *     rule-pack definitions
+   */
+  public ConsoleHookSync(
+      ConsoleHookClient client,
+      InterceptorRegistry registry,
+      AdviceFactory adviceFactory,
+      String ruleNamePrefix) {
+    this.client = client;
+    this.registry = registry;
+    this.adviceFactory = adviceFactory;
+    this.ruleNamePrefix = ruleNamePrefix;
+  }
+
+  /**
+   * One pull now, applied as a hot reload.
+   *
+   * @return how many rules were registered, changed or withdrawn
+   */
+  public int syncNow() throws java.io.IOException {
+    ConsoleHookClient.Fetch fetch = client.fetch(etag);
+    if (fetch == null) {
+      return 0; // 304: nothing changed
+    }
+    int changes = apply(fetch);
+    etag = fetch.etag();
+    version = fetch.version();
+    return changes;
+  }
+
+  /** Start the timed pull; {@code periodMs} of 0 disables it. */
+  public synchronized void start(long periodMs) {
+    if (periodMs <= 0 || scheduler != null) {
+      return;
+    }
+    scheduler =
+        Executors.newSingleThreadScheduledExecutor(
+            runnable -> {
+              Thread thread = new Thread(runnable, "open-iast-hook-sync");
+              thread.setDaemon(true);
+              return thread;
+            });
+    scheduler.scheduleWithFixedDelay(
+        () -> {
+          try {
+            syncNow();
+          } catch (Throwable failed) {
+            // A console that is unreachable is not a reason to stop the timer: the next tick
+            // tries again. The agent keeps serving the rules it already has.
+            errors++;
+          }
+        },
+        0,
+        periodMs,
+        TimeUnit.MILLISECONDS);
+  }
+
+  /** Stop the timer (the plugin is going away). */
+  public synchronized void stop() {
+    if (scheduler != null) {
+      scheduler.shutdownNow();
+      scheduler = null;
+    }
+  }
+
+  /** Withdraw every rule this sync applied. */
+  public void withdrawAll() {
+    for (Applied a : applied.values()) {
+      try {
+        registry.unregister(ruleNamePrefix + a.definitionName);
+      } catch (Throwable ignored) {
+        // A registry that already dropped the definition is fine.
+      }
+    }
+    applied.clear();
+  }
+
+  private int apply(ConsoleHookClient.Fetch fetch) {
+    int changes = 0;
+    Map<Long, HookRule> incoming = new LinkedHashMap<Long, HookRule>();
+    for (HookRule rule : fetch.rules()) {
+      if (rule.enabled() && rule.pointcut() != null && !rule.pointcut().isEmpty()) {
+        incoming.put(rule.id(), rule);
+      }
+    }
+    // Withdraw rules the console no longer sends (a delete or a disable).
+    for (Map.Entry<Long, Applied> e : new ArrayList<Map.Entry<Long, Applied>>(applied.entrySet())) {
+      if (!incoming.containsKey(e.getKey())) {
+        withdraw(e.getKey());
+        changes++;
+      }
+    }
+    // Register or re-register changed rules.
+    for (HookRule rule : incoming.values()) {
+      Applied current = applied.get(rule.id());
+      if (current != null && current.version == rule.version()) {
+        continue; // unchanged
+      }
+      Interceptor interceptor = adviceFactory.advice(rule);
+      if (interceptor == null) {
+        lastRejection = rule.name() + ": unknown adviceMode " + rule.adviceMode();
+        skippedUnknownAdvice++;
+        continue;
+      }
+      try {
+        PointcutExpression expression = PointcutParser.getInstance().parse(rule.pointcut());
+        Pointcut pointcut = expression.toPointcut();
+        if (pointcut == null) {
+          parseRejects++;
+          continue;
+        }
+        if (current != null) {
+          registry.unregister(ruleNamePrefix + current.definitionName);
+        }
+        String definitionName = ruleNamePrefix + "hook-" + rule.id();
+        InterceptorDefinition definition = new InterceptorDefinition(definitionName, pointcut, interceptor);
+        registry.register(definition);
+        applied.put(rule.id(), new Applied(rule.version(), "hook-" + rule.id()));
+        changes++;
+        lastApplied = rule.name();
+      } catch (Throwable rejected) {
+        lastRejection = rule.name() + ": " + rejected.getMessage();
+        parseRejects++;
+      }
+    }
+    return changes;
+  }
+
+  private void withdraw(long id) {
+    Applied current = applied.remove(id);
+    if (current != null) {
+      try {
+        registry.unregister(ruleNamePrefix + current.definitionName);
+      } catch (Throwable ignored) {
+        // Already gone.
+      }
+    }
+  }
+
+  public int version() {
+    return version;
+  }
+
+  public int appliedRules() {
+    return applied.size();
+  }
+
+  private volatile long errors;
+  private volatile long parseRejects;
+  /** The last refused rule's reason (operator diagnostics; null when the last pull was clean). */
+  private volatile String lastRejection;
+  /** The last rule name applied (operator diagnostics). */
+  private volatile String lastApplied;
+  private volatile long skippedUnknownAdvice;
+
+  public long errors() {
+    return errors;
+  }
+
+  public long rejectedParses() {
+    return parseRejects;
+  }
+
+  public long skippedUnknownAdvice() {
+    return skippedUnknownAdvice;
+  }
+
+  /** The last refused rule and why (a bad pointcut, unknown advice), or null. */
+  public String lastRejection() {
+    return lastRejection;
+  }
+
+  /** The last rule applied, or null before the first successful pull. */
+  public String lastApplied() {
+    return lastApplied;
+  }
+}
