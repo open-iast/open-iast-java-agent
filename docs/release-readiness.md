@@ -1711,6 +1711,47 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
 > **进度（2026-12-28）：** ①全部完成；②剩「工作区其他改动合入、版本号定 `0.1.0`、附默认规则包、四份发布证据」
 > 属常规发版动作而非阻断项；③的部署检查与出厂说明随首发执行。每项后的 `[x]` 已附验证证据。
 
+> **复核（2026-12-29，HEAD `7fe0c1f`，默认 JitPack 坐标，离线 `mvn -o`）：** 五维读数①⑤与 ④ 的可部署性
+> 全部重跑通过，**发布形态仍然成立**；同时发现并修掉一个只在「宿主负载高」时才红的测试守卫缺陷
+> （`store/DeepChainTest`，见本节末「复核读数」第 5 行）。复核命令与输出：
+>
+> ```bash
+> # ① 全量构建 + 测试（默认坐标 com.github.weaver-girl.weaver-girl:*:v1.2.0）
+> mvn -o clean install -Djacoco.skip=true -Dspotbugs.skip=true -Dcheckstyle.skip=true
+> # BUILD SUCCESS，02:34 min，81 份 surefire 报告：tests=368 failures=0 errors=0 skipped=0
+> # 逐模块：ai 18 / collector 24 / common 32 / core 95 / idor 13 / modules 1 /
+> #         spring-demo 3 / store 159 / taint-persistence 6 / triage 17
+>
+> # ② 底座 api 守门（JitPack 构件 sha1 b1f31a15…，509067 B）
+> ./scripts/ci/base-api.sh check ~/.m2/repository/com/github/weaver-girl/weaver-girl/weaver-girl-api/v1.2.0/weaver-girl-api-v1.2.0.jar
+> # [base-api] OK: all 72 symbols this product uses are present in weaver-girl-api-v1.2.0.jar   EXIT=0
+>
+> # ③ servlet 靶场（端口 19291 避开共用机上的 18080）
+> PORT=19291 bash scripts/ci/demo-smoke.sh
+> # [demo-smoke] findings: 19；[demo-smoke] all assertions passed   EXIT=0
+>
+> # ④ Spring MVC 靶场
+> PORT=18181 bash scripts/ci/spring-demo-smoke.sh
+> # [spring-smoke] findings: 5；[spring-smoke] all assertions passed   EXIT=0
+> ```
+>
+> 复核时的宿主读数（用于解释测试守卫为何要改）：`load average 74–83`（32 核），
+> `uptime` 报 83 个登录用户——这台机器同时跑着几十个 agent 会话，**绝对墙钟阈值在这里不成立**。
+>
+> | # | 复核项 | 读数 | 结论 |
+> | --- | --- | --- | --- |
+> | 1 | `mvn -o clean install`（13 个 reactor 模块，默认坐标） | `BUILD SUCCESS`，**368 tests / 0 失败 / 0 错误 / 0 跳过** | ⑤ 从零构建的红已彻底消失 |
+> | 2 | `base-api.sh check` | `OK: all 72 symbols`，EXIT=0 | 底座契约与源码一致 |
+> | 3 | `demo-smoke.sh` | 19 条 finding、14 条断言全过，EXIT=0 | 8 类 sink + 跨服务 + 净化/归属校验 |
+> | 4 | `spring-demo-smoke.sh` | 5 条 finding、全部断言通过，EXIT=0 | 真实 DispatcherServlet 入口成立 |
+> | 5 | `store/DeepChainTest.aThousandOperationsStayLinear` | 首次跑 **13 908 µs > 10 000 µs 上限**（冷调用 = JIT 编译），同机热态约 1 µs | **守卫缺陷，已修**（`7fe0c1f`：改为预热后取 20 次最小值，见下） |
+>
+> 第 5 行不是产品缺陷而是**测试设计缺陷**：它在负载 75 的机器上失败、在安静机器上通过，而它守护的
+> `rangesOf` 线性性质（1000 段展开）用热态与 n=250/1000/2000 扫描（0.97 / 0.97 / 2.18 ms CPU）都成立。
+> 修法：先无计时预热一次（付掉 JIT 编译），再断言 20 次计时的**最小值** < 2 ms。真正的二次复杂度回归
+> 会让**每一次**调用都慢，守卫仍然会红；而冷启动与共租户停顿不再红。CI 侧同期实测：`mvn clean install`
+> 步骤在干净 runner 上 **62 s** 完成（run `52356105445`，两 job success）。
+
 **① 底座（weaver-girl，先做）**
 
 - [x] 提交 `TaintBridge.java` 那 66 行（`Scope.parentId` / `SnapshotData.sourceIds` /
