@@ -204,7 +204,8 @@ comm -23 /tmp/st.txt /tmp/om.txt      # 只多 3 个对象
 （`0e7d9a77…`，已在已发布历史中）。所以 stash **不带来新的泄漏**；它的 must 类命中同样为 0。
 
 判定：**可保留**，但建议公开前 `git stash drop` 清掉这个“一旦弹出就复活旧路径”的载体。
-归属 **T7**（本地清理，不影响远端）。
+**T7 已完成**（2026-12-28）：复核 stash 内容（`capturedSources` / `sourceTable`）已在 HEAD
+落地后 `git stash drop`，`git stash list` 为 0 条。
 
 ### 2.2 foreign tags（68 个）
 
@@ -215,12 +216,21 @@ NO（一个都不在 `main` 上）。远端 `git ls-remote --tags origin` 返回
 
 危险点只有一个：**`git push --tags` 会把这些别人的 tag 推成我们名下的 tag**。
 
-判定：**须清理**（本地删除或至少确认任何推送命令都不带 `--tags`）。归属 **T7**。
+判定：**须清理**（本地删除或至少确认任何推送命令都不带 `--tags`）。
+**T7 已完成**（2026-12-28）：`git tag -l | xargs -r git tag -d` 删除全部 68 个本地 foreign
+tag，`git tag | wc -l` = 0；远端 `git ls-remote --tags origin` 始终为 0，公开后仍然 0。
 
 ### 2.3 远端分支
 
 `origin` 有 `main` 与 `fix/collector-untraced-dedupe` 两条分支，都在第 3 段扫描范围内
 （共 6861 个 blob；本轮 9df02fc 之后）。没有其他未推送的本地分支。
+
+**公开切换（T7，2026-12-28）**：`gh repo edit open-iast/open-iast-java-agent --visibility
+public --accept-visibility-change-consequences` 之后，`api.github.com/repos/…` 返回
+`private=false`、`visibility=public`、`license=MIT`；无凭据 `curl` 仓库页与
+`raw.githubusercontent.com/.../main/README.md` 均 200，`GIT_TERMINAL_PROMPT=0 git clone`
+公开 URL 成功。切换前 `scripts/audit/public-release-audit.sh` 复跑仍为 `must-fix findings: 0`
+（EXIT=0）。
 
 ---
 
@@ -268,7 +278,8 @@ gh api repos/open-iast/open-iast-console      --jq .visibility
 gh api repos/open-iast/open-iast-taint-bench  # 404
 gh api repos/open-iast/open-iast-idor-bench   # 404
 
-# 3) stash 相对已发布历史多出什么（应为 2 commit + 1 tree，唯一 blob 0 个）
+# 3) stash 相对已发布历史多出什么（T7 之前：2 commit + 1 tree，唯一 blob 0 个；
+#    T7 已 drop，refs/stash 不再存在，本步仅作历史复核记录）
 git rev-list --objects refs/stash | awk '{print $1}' | sort > /tmp/st.txt
 git rev-list --objects origin/main | awk '{print $1}' | sort > /tmp/om.txt
 comm -23 /tmp/st.txt /tmp/om.txt
