@@ -77,17 +77,27 @@ jobs:
 
       # One version, one tag: what the Release calls itself has to be what the jars are
       # called. Also records the version the publish job names its assets with.
+      #
+      # A dispatch with no tag is a dry run: there is no tag to compare against, so the check
+      # narrows to "the poms have a version", and the run endorses nothing as released. Every
+      # other path (a tag push, or a dispatch naming a tag) must match exactly.
       - name: 版本与 tag 一致
         id: version
         run: |
           set -euo pipefail
+          product=$(mvn -B -ntp -q help:evaluate -Dexpression=project.version -DforceStdout -pl .)
+          [ -n "$product" ] || { echo "FAIL: the poms declare no version"; exit 1; }
           ref="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          if [ -z "$INPUT_TAG" ] && [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "ok   dry run (no tag named): the poms say $product; nothing is published"
+            echo "product_version=$product" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           case "$ref" in
             v*) tag_version="${ref#v}" ;;
             *)  echo "FAIL: '$ref' is not a v* tag"; exit 1 ;;
           esac
           [ -n "$tag_version" ] || { echo "FAIL: empty tag"; exit 1; }
-          product=$(mvn -B -ntp -q help:evaluate -Dexpression=project.version -DforceStdout -pl .)
           if [ "$product" != "$tag_version" ]; then
             echo "FAIL: tag v$tag_version but the poms say $product"; exit 1
           fi

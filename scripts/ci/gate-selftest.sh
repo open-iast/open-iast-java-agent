@@ -75,6 +75,11 @@ grep -q 'gh release view' "$RELEASE" && ok "release: an existing Release is neve
   || bad "release: the publish step would overwrite an existing Release"
 grep -qE '^  workflow_dispatch:' "$RELEASE" && ok "release: workflow_dispatch exists for a dry run" \
   || bad "release: no workflow_dispatch, so the pipeline can only be tested by publishing"
+# A dispatch with no tag is the dry run CI uses; it must not be treated as a tag mismatch (the
+# first real dispatch failed on exactly that).
+grep -q 'GITHUB_EVENT_NAME" = "workflow_dispatch"' "$RELEASE" \
+  && ok "release: an unnamed dispatch is a dry run, not a tag mismatch" \
+  || bad "release: an unnamed dispatch would be rejected as a non-tag ref"
 
 # --- 2. a missing symbol reds the run --------------------------------------
 # The gate step's own body, lifted from the workflow verbatim: testing a transcribed copy
