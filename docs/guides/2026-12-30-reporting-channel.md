@@ -230,8 +230,10 @@ PY
 # 写法 A（推荐）：临时副本里改 open-iast-collector 段，不动仓库文件
 sed -e 's#findingFile: DEMO_ROOT/target/open-iast-findings.jsonl#findingUrl: http://127.0.0.1:18082/api/v1/agent/ingest\n    findingToken: "'"$(cat data/agent-key.txt)"'"\n    spoolFile: DEMO_ROOT/target/open-iast-spool.jsonl#' \
   modules/target/iast-demo.yml > modules/target/iast-demo-console.yml
-# 然后让 run-demo.sh 用它：CONFIG 由脚本自生成，所以改完直接跑
-./run-demo.sh          # PORT=18080（默认；被占用就换）
+chmod 600 modules/target/iast-demo-console.yml
+# 用 IAST_CONFIG 指过去：run-demo.sh 默认会用模板重新生成 modules/target/iast-demo.yml，
+# 不指过去的话刚改好的 collector 段会被下一次生成冲掉、退化成文件 sink。
+IAST_CONFIG=modules/target/iast-demo-console.yml ./run-demo.sh   # PORT=18080（默认；被占用就换）
 
 # 写法 B：只用 -D 覆盖单键（不涉及模板）
 EXTRA_JAVA_OPTS="-Dweavergirl.plugin.open-iast-collector.findingUrl=$BASE/api/v1/agent/ingest \
@@ -260,6 +262,94 @@ curl -s "$BASE/api/v1/agents" -H "Authorization: Bearer $TOKEN" \
 验收口径（见配套任务 T8）：console 里 `finding` 行的 `rule_id` 分布与 agent 端
 `target/open-iast-findings.jsonl`（若同时开文件导出）一致、agent 行 `last_seen` 前进、
 `dropped_total = 0`。
+
+### 8.5 一条命令跑完整链路：`scripts/ci/console-e2e.sh`
+
+上面 8.1–8.4 是手工步骤；真要做回归就一条命令：
+
+```bash
+bash scripts/ci/console-e2e.sh          # 自建临时 postgres + console + 两次靶场，全绿退出 0
+KEEP_PG=1 bash scripts/ci/console-e2e.sh   # 保留数据库容器供事后查表
+```
+
+脚本自己做的事，以及每一步为什么这样做：
+
+- **端口全部现取**：`free_port()`（python 绑 `127.0.0.1:0`）给 pg / console / 靶场各拿一个空闲端口；
+  本机 18080/19080 被别的容器和 docker-proxy 占着，写死端口会让脚本在别人机器上随机失败。
+- **临时 postgres**：`docker run --network host ... postgres:16-alpine -c port=$PG_PORT`。
+  用 host 网络 + `-c port` 是因为本机默认 bridge（docker0）已丢，新建容器走 bridge 直接
+  `Device does not exist`；host 网络下 pg 只在该端口可达，run 结束 `docker rm -f` 清掉。
+- **console 只绑回环**：`java -jar open-iast-console.jar --server.port=$CONSOLE_PORT
+  --server.address=127.0.0.1`，并以 `ss -ltn` 的**监听地址集合**断言（JVM 会把回环报成
+  `[::ffff:127.0.0.1]`，所以判据是「地址属于回环」而不是「字面量等于 127.0.0.1」）。
+- **密钥不落屏**：bootstrap 一次性密码从首启日志读（`grep -A4 "Created the bootstrap
+  administrator"`），登录后 `POST /api/v1/projects`、`POST /api/v1/agents` 拿 `rawKey`，
+  写入 `target/console-e2e/agent-key`（`umask 077` + `chmod 600`），终端只打
+  `len=48 prefix=oiak_…`。跑完 `trap cleanup` 一并删容器、杀 console 和靶场。
+- **两次靶场**（原因见本文件头注和 §3.5）：`findingUrl` 与 `findingFile` 在 collector 里互斥
+  （`CollectorPlugin.init` 一旦 URL 非空就返回，不建文件 sink），所以「文件 vs 库一致」不能靠
+  一次 run 自比。A 跑文件 sink、B 跑 console sink，**同一份 14 条请求序列**：
+
+  ```
+  /search?q=1' OR '1'='1        /search-by-name?name=…   /split?name=…   /svc-a?name=…
+  /greet?name=<script>…         /format?name=…           /exec?cmd=id
+  /order?id=42   /order-checked?id=42
+  /file?name=../../../etc/passwd        /ssrf?url=http://169.254.169.254/
+  /redirect?to=http://evil.example      /redirect?to=/local/path
+  /safe-greet?name=<script>…（负样本）
+  ```
+
+  两 run 前各做 3 轮 `/search`+`/greet` 预热，避免织入 sweep 和 JIT 的冷启动把首批 finding
+  记到被断言的请求上。
+- **比对口径是「指纹元组」不是行数**：console 按
+  `sha256(ruleId|sink|className|methodName|line|source)` 唯一化，并把**同一批**里的重复折叠成
+  一行（`seen_count` 累加）。所以脚本对文件侧也算 distinct 元组数，per-rule 计数也按
+  distinct 元组分组——否则预热重复的 sql-injection 会让两端数字差 9 vs 3，看起来像丢数据，
+  其实是「行数 vs 唯一键」两种口径。（本节首版就踩了这个口径坑，已修正。）
+- **心跳单独等**：collector 每 20 s 一次 `/ping`（§6），脚本在 B 结束后轮询
+  `agent.last_seen_at` 直到离开旧值，最多 60 s。
+
+一次实测（2026-12-30，本机，throwaway 库，pg 33981 / console 49837）：
+
+```
+console listeners: [::ffff:127.0.0.1]:49837            ← 回环唯一
+run A: 19 finding line(s) → 10 distinct fingerprint tuple(s)
+console: distinct findings=10, seen_count sum=16, agent.ingested_total=19
+console: agent.dropped_total=0, last_seen_at=2026-12-29 20:39:59.566366+00
+console: api (route) rows=11
+ok   distinct findings: agent file 10 = console 10
+ok   rule ids match: command-injection idor open-redirect path-traversal sql-injection ssrf template-injection xss
+ok   per-rule counts match (command-injection 1,idor 1,open-redirect 1,path-traversal 1,sql-injection 3,ssrf 1,template-injection 1,xss 1)
+ok   agent exports to http://127.0.0.1:49837/api/v1/agent/ingest (run-b log)
+ok   no failed POST in the agent log
+ok   agent last_seen_at moved: <null> -> 2026-12-29 20:39:59.566366+00
+ok   agent.dropped_total=0
+ok   agent.ingested_total=19
+ok   spool file empty (no spill)
+ok   route reports landed: 11 api row(s)
+all assertions passed
+```
+
+几处能直接读出来的事实：19 行 → 10 元组的折叠发生在 console 同批去重上；`ingested_total=19`
+说明 agent 侧答应的是 19 条（不是 10），与文件侧行数一致——两端各自的口径都对得上。
+`agent (null)` 起点是因为这个 agent 是刚建的，第一次触达就是 B 的首次 ingest。
+
+产物都在 `target/console-e2e/`（不进仓库）：
+
+| 文件 | 内容 |
+| --- | --- |
+| `assertions.txt` | 每一条断言 + 两端计数 + 最后按 rule 列出的库内行 |
+| `console.log` | console 首启（含 bootstrap 一次性密码行）与 ingest 日志 |
+| `run-a.log` / `run-b.log` | 两次靶场的 agent 日志（B 里应见 `exporting findings to console …`） |
+| `findings-file-mode.jsonl` | A 的文件 sink 输出（基准） |
+| `file-tuples.txt`、`counts-file.txt`、`counts-console.txt` | 比对用的中间表 |
+| `iast-file.yml` / `iast-remote.yml` | 两次运行的 collector 配置（后者 600 权限，含 agent key） |
+| `agent-key` | 600 权限，只供脚本自用 |
+
+配套改动是 `run-demo.sh` 新增 `IAST_CONFIG` 旁路：调用方已写好配置时直接用它，不再用模板
+覆盖（否则会把调用方的 collector 段冲掉，远程模式就退化成文件 sink）。因此 §8.3 写法 A 也可以
+写成 `IAST_CONFIG=modules/target/iast-demo-console.yml ./run-demo.sh`，比 sed 完再赌 run-demo
+不覆盖更稳。
 
 ## 9. 两端差异清单（T7 结论：**0 条需改 agent 端**）
 

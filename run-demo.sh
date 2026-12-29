@@ -111,14 +111,19 @@ echo "Resolving the demo's runtime dependencies..."
 mvn $MVN_FLAGS "${WEAVER_ARGS[@]}" -pl modules dependency:copy-dependencies \
   -DoutputDirectory=target/dependency -DincludeScope=runtime
 
-CONFIG="modules/target/iast-demo.yml"
+# A caller that has already written a config (the console end-to-end run does: two runs, two
+# sink modes) points here instead, and the template substitution below is skipped — rewriting
+# it would drop the caller's collector block.
+CONFIG=${IAST_CONFIG:-modules/target/iast-demo.yml}
 mkdir -p "$(dirname "$CONFIG")"
-# The template names DEMO_ROOT so the file works wherever it is copied; write the resolved one.
-# CONSOLE_URL / CONSOLE_AGENT_KEY, when exported, point the demo at a console for cut-point sync.
-sed -e "s#DEMO_ROOT#$PWD#g" \
-    -e "s#consoleUrl: \"\"#consoleUrl: \"${CONSOLE_URL:-}\"#g" \
-    -e "s#consoleAgentKey: \"\"#consoleAgentKey: \"${CONSOLE_AGENT_KEY:-}\"#g" \
-    modules/src/main/resources/weaver-demo.yml > "$CONFIG"
+if [ -z "${IAST_CONFIG:-}" ]; then
+  # The template names DEMO_ROOT so the file works wherever it is copied; write the resolved one.
+  # CONSOLE_URL / CONSOLE_AGENT_KEY, when exported, point the demo at a console for cut-point sync.
+  sed -e "s#DEMO_ROOT#$PWD#g" \
+      -e "s#consoleUrl: \"\"#consoleUrl: \"${CONSOLE_URL:-}\"#g" \
+      -e "s#consoleAgentKey: \"\"#consoleAgentKey: \"${CONSOLE_AGENT_KEY:-}\"#g" \
+      modules/src/main/resources/weaver-demo.yml > "$CONFIG"
+fi
 
 # A missing or duplicated plugin jar, or a stray base jar on the plugin classpath, fails minutes
 # later inside the JVM (a hook that never fires, duplicated findings). Check the staged directory
