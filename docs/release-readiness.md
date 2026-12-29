@@ -1788,7 +1788,8 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
 - [x] 按最终读数重写 `docs/release-readiness.md` §7（本节）；`KNOWN-ISSUES` #6/#9 按 §3.10
       口径与 `v1.2.0` 底座形态更新。
 - [x] tag 前四份证据：`mvn -o clean install` 全绿、`demo-smoke.sh`、`spring-demo-smoke.sh`、
-      `N=20000 ./scripts/ci/bench-load.sh`；日志附发布页。（2026-12-29 重跑，读数见 §7.7）
+      `N=20000 ./scripts/ci/bench-load.sh`；日志附发布页。（2026-12-29 首次，§7.7；2026-12-30 在
+      HEAD `ae5883a` 上重跑，四份日志与关键数字见 §7.8）
 
 **③ 发布物与部署**
 
@@ -1886,3 +1887,23 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
    upsert 更新 `payload` 但不同步 `uri`/`api_id`，于是 `/search-by-name` 行显示 `/format`
    的 SQL（链路文档 §4.3，含 sha256 指纹复现）。本仓库为发版无改动；修复建议在链路文档
    §8。
+
+### 7.8 四份发布证据重跑（2026-12-30，HEAD `ae5883a`）
+
+§7.7 之后 `main` 又前进到 `ae5883a`（默认规则包 `15fb380` + 链路文档 `ae5883a`）。本节把 §7.5②
+要求的四份证据在**当前 HEAD** 上原样重跑一次，日志落在 `/tmp/release-evidence/`（临时目录，
+不进仓库；关键数字抄在下面，任何人可以照命令复现）。宿主仍是共享机（几十个 agent 会话并行），
+所以压测读数只作相对差读。
+
+| # | 证据 | 命令 | 真实输出 |
+| --- | --- | --- | --- |
+| 1 | 全量构建 + 测试（默认 JitPack 坐标，离线） | `mvn -o clean install -Djacoco.skip=true -Dspotbugs.skip=true -Dcheckstyle.skip=true` | `BUILD SUCCESS`，`EXIT=0`，02:43 min；13 个 reactor 模块全 SUCCESS；聚合 83 份 surefire 报告 **tests=376 failures=0 errors=0 skipped=0**（比 §7.7 的 368 多 8 条 = T3 的 `DefaultRulePackTest` 4 条 + Spring fixture 新增用例）；三件产品 jar 同版 `0.1.0`（agent 646945 B / collector 171571 B / triage 119749 B）。日志 `/tmp/release-evidence/01-full-build.log` |
+| 2 | servlet 靶场（端口 19291） | `PORT=19291 bash scripts/ci/demo-smoke.sh` | `EXIT=0`，`[demo-smoke] findings: 19`，14 条 `ok` 断言（11 `expect_rule` + 3 必须沉默），`all assertions passed`。日志 `/tmp/release-evidence/02-demo-smoke.log` |
+| 3 | Spring MVC 靶场（端口 18181） | `PORT=18181 bash scripts/ci/spring-demo-smoke.sh` | `EXIT=0`，`[spring-smoke] findings: 5`，`all assertions passed`；`sql-injection @ OrdersDao.findOrder`、`xss @ OrdersController.greet`。日志 `/tmp/release-evidence/03-spring-demo-smoke.log` |
+| 4 | 生产可用性压测 + 2 万攻击长跑 | `N=20000 C=32 REP=3 WEAVER_GROUP_ID=com.github.weaver-girl.weaver-girl ./scripts/ci/bench-load.sh` | `EXIT=0`，`gate passed: 27 paired readings with 0 failed requests`，`long-run gate passed: 20000 findings / 20000 attacks, 0 write failures, alive`。配对中位数（req/s off→base→on）：`ping 8548.26→2341.35→2051.35`、`safe 3963.47→1753.91→1708.85`、`search 6107.68→2042.02→1150.47`；base→on 产品层每请求增量 `ping +1.93 ms`、`safe +0.48 ms`、`search +12.15 ms`（off→base 平台自身为 +9.93 / +10.18 / +10.43 ms）；长跑 20000/20000 findings、`Failed 0/20000`、`-Xmx512m`、retained 27.5→39.5 MB、RSS 816700 kB、`exception/OOM 行 0`、33 s、进程存活；宿主 `loadavg before 121.74 122.62 116.34 / after 128.79 129.54 121.02`（32 核）。日志 `/tmp/release-evidence/04-bench-load.log`，完整表在 `target/bench/summary.md` |
+
+
+**读法（与 §5.1/§7.7 同口径）**：三种模式（off / base / on）同时起、逐轮轮换顺序、取中位数，
+所以 `off→base` 是底座平台的成本，`base→on` 才是本产品层的成本；长跑半边用 `-Xmx512m`，
+`jcmd GC.heap_info` 在显式 `GC.run` 之后读 retained。五份日志（含 `ab` 原始配对表）都在 `/tmp/release-evidence/`，
+文件名以证据编号开头，与上表一一对应。
