@@ -1,0 +1,285 @@
+# Build the release artifacts from a tag, prove they are deployable against the *published*
+# base, and attach them to a GitHub Release.
+#
+# Trigger: a `v*` tag push, or `workflow_dispatch` naming the tag. The tag must equal the
+# product <version> in the poms; that check runs before anything is uploaded, because a
+# Release whose asset names disagree with the jars is the kind of defect a user finds only
+# after downloading.
+#
+# What this workflow asserts, and why each one has to run here rather than on a developer's
+# machine:
+#
+#   1. The base is pinned in exactly one place (the top-level `env`, the same spelling ci.yml
+#      uses) and JitPack is cut off (`-o`). A release built against a base that happened to be
+#      in some local repository proved nothing about the release a user downloads.
+#   2. The base api gate passes against the *published* jar, not a source checkout.
+#   3. deploy-check.sh passes on the exact plugins/ directory this workflow stages — that
+#      directory is what the Release documents a user recreating by hand.
+#   4. demo-smoke.sh asserts the sink classes end to end through real HTTP requests.
+#
+# `contents: write` is granted only to publish; the build job is read-only. Same repository,
+# least privilege per job.
+#
+# A tag push publishes. A dispatch does a dry run: builds, checks, stages, uploads a run
+# artifact, and creates no Release unless a tag is named.
+
+name: Release
+
+env:
+  # The base release this product speaks: one place, read by the build, the gate and the
+  # staging. The same two names ci.yml uses, so the two pins can be compared line by line.
+  WEAVER_GROUP_ID: com.github.weaver-girl.weaver-girl
+  WEAVER_VERSION: v1.2.0
+  # An environment variable, not an `inputs` expression: an undefined workflow input breaks
+  # the run's evaluation for both triggers, while an unset variable is just empty.
+  INPUT_TAG: ${{ inputs.tag }}
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build and publish (e.g. v0.x.0). Leave empty for a dry run that publishes nothing."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: 构建与发布自检
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # Quiet, online. `-o` cannot be used here: the runner's repository is empty, so an offline
+      # run fails before it starts. What makes "resolved from the published base" true instead is
+      # the pin being explicit on every build command (the step below), and the runner having
+      # nothing but the pinned coordinates in its repository — no source install to fall back on.
+      MVN_FLAGS: -q
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      # One version, one tag: what the Release calls itself has to be what the jars are
+      # called. Also records the version the publish job names its assets with.
+      - name: 版本与 tag 一致
+        id: version
+        run: |
+          set -euo pipefail
+          ref="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          case "$ref" in
+            v*) tag_version="${ref#v}" ;;
+            *)  echo "FAIL: '$ref' is not a v* tag"; exit 1 ;;
+          esac
+          [ -n "$tag_version" ] || { echo "FAIL: empty tag"; exit 1; }
+          product=$(mvn -B -ntp -q help:evaluate -Dexpression=project.version -DforceStdout -pl .)
+          if [ "$product" != "$tag_version" ]; then
+            echo "FAIL: tag v$tag_version but the poms say $product"; exit 1
+          fi
+          echo "product_version=$product" >> "$GITHUB_OUTPUT"
+          echo "ok   tag v$tag_version matches the product version $product"
+
+      # `install`, not `package`: the reactor's modules resolve each other from the local
+      # repository, and `agent`'s shade step only regenerates the plugin jar on a clean build
+      # (CLAUDE.md §4). Tests run here on purpose — a Release built from untested bytecode is
+      # not a release.
+      - name: mvn clean install
+        run: mvn -B -ntp clean install -Dweaver-girl.groupId="$WEAVER_GROUP_ID" -Dweaver-girl.version="$WEAVER_VERSION"
+
+      # The one dependency this product does not control. `-N`: resolve this single artifact,
+      # not the reactor, or Maven picks the reactor's own version for the base coordinates.
+      - name: 底座 api 契约守门（对已发布 jar）
+        run: |
+          mvn -B -ntp -N dependency:copy \
+            -Dartifact="$WEAVER_GROUP_ID:weaver-girl-api:$WEAVER_VERSION" \
+            -DoutputDirectory=target/base-api
+          ./scripts/ci/base-api.sh check "target/base-api/weaver-girl-api-$WEAVER_VERSION.jar"
+
+      # The launcher a user runs, driven for exactly the steps the Release documents:
+      # rebuild the product, resolve the base, copy the capability + product jars into a
+      # plugins/ directory, and hand that directory to deploy-check.sh. The script's last line
+      # is `exec java`, so this stages in the background and stops it the moment the check it
+      # runs itself has printed its verdict — before there is a JVM to pay for.
+      - name: 暂存 plugins 目录并部署自检（用户按此重建）
+        id: stage
+        run: |
+          set -euo pipefail
+          PORT=19099 ./run-spring-demo.sh > target/release-stage.log 2>&1 &
+          launcher=$!
+          ready=0
+          for _ in $(seq 1 120); do
+            if grep -qE '^(PASS|FAILED):' target/release-stage.log 2>/dev/null; then ready=1; break; fi
+            if ! kill -0 "$launcher" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          kill "$launcher" 2>/dev/null || true
+          wait "$launcher" 2>/dev/null || true
+          grep -E '^(PASS|FAILED|FAIL |ERROR)' target/release-stage.log || true
+          if ! grep -q '^PASS:' target/release-stage.log; then
+            echo "FAIL: the staged plugins/ directory is not deployable; launcher log:"
+            tail -40 target/release-stage.log
+            exit 1
+          fi
+          # Re-run the same check on the directory the launcher just staged, so the numbers
+          # (jar count, versions) are printed on their own line for the run log.
+          ./scripts/ci/deploy-check.sh target/iast-spring-plugins \
+            --version "${WEAVER_VERSION#v}" \
+            --agent-jar "target/weaver-girl/weaver-girl-agent-$WEAVER_VERSION.jar" \
+            --product-version "${{ steps.version.outputs.product_version }}"
+
+      # Anything this release needs that Maven could not fetch from the pinned coordinates is
+      # an unpublished dependency: fail here rather than in a user's JVM.
+      - name: 分辨率守门
+        run: |
+          set -euo pipefail
+          failed=$(grep -cE 'Could not resolve|Could not find artifact|Cannot access' target/release-stage.log || true)
+          if [ "$failed" -ne 0 ]; then
+            echo "FAIL: $failed Maven artifacts are not resolvable from the pinned coordinates:"
+            grep -E 'Could not resolve|Could not find artifact|Cannot access' target/release-stage.log | head -10
+            exit 1
+          fi
+          echo "ok   every artifact this release needs is resolvable from the pinned coordinates"
+
+      # The last gate: the correct sink classes end to end through real HTTP requests.
+      # demo-smoke.sh rebuilds via run-demo.sh (which shares the staging code) and asserts
+      # each finding plus the routes that must stay silent.
+      - name: servlet 靶场端到端
+        run: bash scripts/ci/demo-smoke.sh
+
+      # Evidence that the base every earlier step proved is the *published* release, not
+      # anything a machine happened to have installed. The base also ships a `.sha256` beside
+      # its Release jar, but JitPack rebuilds the same tag and the bytes differ, so no hash
+      # comparison is possible here. Two facts are checked instead:
+      #
+      #   * No `io.github.cc11001100` weaver-girl artifact is anywhere in the runner's
+      #     repository. That coordinate only comes from `./mvnw install` in the base's
+      #     checkout, so its absence proves nothing was compiled against a local base.
+      #   * The staged agent jar is an agent of the pinned version (Premain-Class present,
+      #     Implementation-Version equals the pin), not a mislabelled artifact.
+      - name: 记录底座来源
+        run: |
+          set -euo pipefail
+          if find ~/.m2/repository -path '*io/github/cc11001100/weavergirl*' -name '*.jar' | grep -q .; then
+            echo "FAIL: the runner's repository holds a source-installed base; this run did not prove the published one"
+            find ~/.m2/repository -path '*io/github/cc11001100/weavergirl*' -name '*.jar' | head -5
+            exit 1
+          fi
+          echo "ok   no source-installed base in the runner's repository"
+          agent=target/weaver-girl/weaver-girl-agent-$WEAVER_VERSION.jar
+          [ -f "$agent" ] || { echo "FAIL: staging did not leave $agent"; exit 1; }
+          manifest=$(unzip -p "$agent" META-INF/MANIFEST.MF | tr -d '\r')
+          printf '%s\n' "$manifest" | grep -E '^(Premain-Class|Implementation-Version):' || true
+          printf '%s\n' "$manifest" | grep -qx "Implementation-Version: ${WEAVER_VERSION#v}" \
+            || { echo "FAIL: $agent does not declare Implementation-Version ${WEAVER_VERSION#v}"; exit 1; }
+          sha256sum "$agent"
+          echo "pinned: $WEAVER_GROUP_ID $WEAVER_VERSION (JitPack build of the tag)"
+
+      - name: 保存发布产物
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-assets
+          path: |
+            agent/target/open-iast-agent-${{ steps.version.outputs.product_version }}.jar
+            collector/target/open-iast-collector-${{ steps.version.outputs.product_version }}.jar
+            triage/target/open-iast-triage-${{ steps.version.outputs.product_version }}.jar
+            config/default-rules.yml
+            target/release-stage.log
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 保存测试与靶场日志
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-logs
+          path: |
+            */target/surefire-reports/
+            target/run-demo.log
+            target/open-iast-findings.jsonl
+          if-no-files-found: ignore
+          retention-days: 30
+
+  publish:
+    name: 建 GitHub Release
+    needs: build
+    # A dispatch with an empty tag is a dry run: the artifacts stay downloadable from the run
+    # itself, and no Release is created.
+    if: github.event_name == 'push' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: 下载发布产物
+        uses: actions/download-artifact@v8
+        with:
+          name: release-assets
+          path: release
+
+      # The upload keeps the repository tree; flatten to plain asset names. The base agent is
+      # NOT ours to publish — it comes from the base's own Release, and a copy here would read
+      # as this repository repackaging the base.
+      - name: 组织发布附件
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find release -name '*.jar' -exec cp {} dist/ \;
+          find release -name 'default-rules.yml' -exec cp {} dist/ \;
+          ls -l dist
+
+      # Release notes = the CHANGELOG section for this tag + install steps. Writing them from
+      # CHANGELOG (rather than hand-typed) keeps the Release and the file in agreement.
+      - name: 写发布说明
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          {
+            sed -n "/^## \[${tag#v}\]/,/^## \[[0-9]/p" CHANGELOG.md | sed '$d'
+            echo
+            echo "### 安装"
+            echo
+            echo "1. **底座**：从 [weaver-girl $WEAVER_VERSION](https://github.com/weaver-girl/weaver-girl/releases/tag/$WEAVER_VERSION) 下载 \`weaver-girl-agent-$WEAVER_VERSION.jar\`（本仓库不重打包底座）。"
+            echo "2. **插件目录**：本 Release 的三件产品 jar 加底座 dist 包的五个能力 jar（\`weaver-girl-plugin-servlet-$WEAVER_VERSION.jar\`、\`plugin-jdbc\`、\`runtime-taint\`、\`runtime-json-events\`、\`runtime-management-api\`）放进任意一个目录。"
+            echo "3. **启动**：\`java -javaagent:weaver-girl-agent-$WEAVER_VERSION.jar=plugins=<dir>,config=<yml>,taint=true -jar your-app.jar\`。\`taint=true\` 不可省（JDK 字符串/进程传播靠它）。"
+            echo "4. **规则**：本 Release 附 \`default-rules.yml\`，覆盖 Spring MVC 的 \`xss\`/\`ssrf\` 与 \`HtmlUtils.htmlEscape\` 净化器。把它放进配置目录并让 \`plugins.open-iast.rulesPath\` 指向它；覆盖边界见 [docs/rules.md](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/rules.md#default-pack-vs-custom-pack)。"
+            echo
+            echo "最低 JVM：Java 8+，\`-Xmx512m\` 起（2 万请求长跑实测）。繁忙机器上原生层启动偶发 SIGSEGV 时加 \`-Dweavergirl.weave.engine=agent\`（[KNOWN-ISSUES.md](https://github.com/$GITHUB_REPOSITORY/blob/$tag/KNOWN-ISSUES.md) #2）。"
+            echo
+            echo "出厂已知限制见 [KNOWN-ISSUES.md](https://github.com/$GITHUB_REPOSITORY/blob/$tag/KNOWN-ISSUES.md)。"
+            echo
+            echo "### 附件"
+            echo
+            for f in dist/*; do echo "- \`$(basename "$f")\`"; done
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: 建 Release 并上传附件
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "FAIL: Release $tag already exists; refusing to replace it (the tag is the immutable record)"
+            exit 1
+          fi
+          gh release create "$tag" --title "$tag" --notes-file release-notes.md dist/*

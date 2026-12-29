@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# Self-test for the two properties the CI gate depends on, runnable without GitHub:
+# Self-test for the properties the two workflows depend on, runnable without GitHub:
 #
-#   1. The base release is pinned in exactly one place, and both jobs read it from there.
-#      A green run has to say which base it proved; a pin that a step quietly bypasses
-#      (by inheriting a pom default, say) makes the green meaningless.
+#   1. The base release is pinned in exactly one place in each workflow, and every job reads it
+#      from there. A green run has to say which base it proved; a pin that a step quietly
+#      bypasses (by inheriting a pom default, say) makes the green meaningless.
 #   2. A gate run whose jar lacks a required symbol exits non-zero, and that exit status
 #      reaches the job. GitHub runs a `run:` step under `bash -e`, so the script's own
 #      failure is the job's failure -- the point of this test is to run the workflow's
 #      verbatim step body under the same shell and watch it go red.
+#   3. The release workflow stages a plugins/ directory and proves it with deploy-check.sh,
+#      publishes only the product's own jars (never the base agent, which the base itself
+#      releases), and refuses to replace an existing Release.
 #
 #   ./scripts/ci/gate-selftest.sh
 #
@@ -19,32 +22,83 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 
 WORKFLOW=.github/workflows/ci.yml
+RELEASE=.github/workflows/release.yml
 SCRATCH=target/gate-selftest
 fails=0
 ok()   { printf 'ok   %s\n' "$*"; }
 bad()  { printf 'FAIL %s\n' "$*"; fails=$((fails + 1)); }
 
+# pin_check <workflow> <label> — one tag literal, top-level, and read by the build step.
+pin_check() {
+  local file=$1 label=$2
+  grep -qE '^  WEAVER_VERSION: v[0-9]' "$file" && ok "$label: top-level WEAVER_VERSION is a release tag" \
+    || bad "$label: the top-level WEAVER_VERSION is not a release tag"
+  grep -qE '^  WEAVER_GROUP_ID: ' "$file" && ok "$label: top-level WEAVER_GROUP_ID is set" \
+    || bad "$label: the top-level WEAVER_GROUP_ID is missing"
+  # The build step must pass the pin through; a hardcoded tag here would drift when the env
+  # changes, which is the failure this pin exists to prevent.
+  grep -q 'Dweaver-girl.version="$WEAVER_VERSION"' "$file" && ok "$label: the build reads WEAVER_VERSION" \
+    || bad "$label: the build does not pass \$WEAVER_VERSION"
+  grep -q 'weaver-girl-api:$WEAVER_VERSION' "$file" && ok "$label: the gate resolves the pinned api jar" \
+    || bad "$label: the gate does not resolve the pinned api jar"
+  # "One place" means a release tag appears exactly once in the file. A second literal tag
+  # (in a step, in a job-level env, in a -D flag) is the drift this pin prevents, and it would
+  # still pass the greps above if it happened to be the same tag today. Only full numeric
+  # triples count, so a `v0.x.0` placeholder in a description is not a second pin.
+  local n
+  n=$(grep -cE 'v[0-9]+\.[0-9]+\.[0-9]+' "$file")
+  [ "$n" -eq 1 ] && ok "$label: the release tag is written once, in the top-level env" \
+    || bad "$label: the release tag is written $n times; expected 1 (top-level env only)"
+}
+
 # --- 1. one pin, read by both jobs -----------------------------------------
-[ "$(grep -c 'WEAVER_VERSION:' "$WORKFLOW")" -ge 1 ] || bad "the workflow does not pin WEAVER_VERSION"
-grep -qE '^  WEAVER_VERSION: v[0-9]' "$WORKFLOW" && ok "top-level WEAVER_VERSION is a release tag" \
-  || bad "the top-level WEAVER_VERSION is not a release tag"
-grep -qE '^  WEAVER_GROUP_ID: ' "$WORKFLOW" && ok "top-level WEAVER_GROUP_ID is set" \
-  || bad "the top-level WEAVER_GROUP_ID is missing"
-# The build step must pass the pin through; a hardcoded tag here would drift when the env
-# changes, which is the failure this pin exists to prevent.
-grep -q 'Dweaver-girl.version="$WEAVER_VERSION"' "$WORKFLOW" && ok "mvn install reads WEAVER_VERSION" \
-  || bad "mvn install does not pass \$WEAVER_VERSION"
-grep -q 'weaver-girl-api:$WEAVER_VERSION' "$WORKFLOW" && ok "the gate resolves the pinned api jar" \
-  || bad "the gate does not resolve the pinned api jar"
-grep -q 'bash scripts/ci/demo-smoke.sh' "$WORKFLOW" || bad "the demo job lost its smoke step"
-# "One place" means a release tag appears exactly once in the file. A second literal tag
-# (in a step, in a job-level env, in a -D flag) is the drift this pin prevents, and it would
-# still pass the greps above if it happened to be the same tag today.
-TAG_LITERALS=$(grep -cE 'v[0-9]+\.[0-9]+\.[0-9]+' "$WORKFLOW")
-[ "$TAG_LITERALS" -eq 1 ] && ok "the release tag is written once, in the top-level env" \
-  || bad "the release tag is written $TAG_LITERALS times; expected 1 (top-level env only)"
+pin_check "$WORKFLOW" ci
+pin_check "$RELEASE" release
+grep -q 'bash scripts/ci/demo-smoke.sh' "$WORKFLOW" || bad "the ci demo job lost its smoke step"
+
+# --- 1b. the release workflow stages, checks, and publishes only its own jars -----------
+grep -q 'run-spring-demo.sh' "$RELEASE" && ok "release: stages through the launcher a user runs" \
+  || bad "release: the plugins/ directory is not staged through run-spring-demo.sh"
+grep -q 'deploy-check.sh' "$RELEASE" && ok "release: the staged directory goes through deploy-check.sh" \
+  || bad "release: the staged plugins/ directory is never checked with deploy-check.sh"
+grep -q 'bash scripts/ci/demo-smoke.sh' "$RELEASE" && ok "release: the artifacts are smoke-tested end to end" \
+  || bad "release: no end-to-end smoke before the artifacts are uploaded"
+grep -q -- '--notes-file release-notes.md dist/\*' "$RELEASE" && ok "release: assets attach to the Release" \
+  || bad "release: nothing is attached to a GitHub Release"
+grep -q 'README\|KNOWN-ISSUES' "$RELEASE" && ok "release: the notes name the install documents" \
+  || bad "release: the release notes name no install document"
+# The base agent is the base's to publish. If this workflow copied it into dist/, the Release
+# would read as this repository repackaging the base.
+grep -qE 'cp .*weaver-girl-agent' "$RELEASE" && bad "release: the workflow copies the base agent into the assets" \
+  || ok "release: the base agent is not republished"
+grep -q 'gh release view' "$RELEASE" && ok "release: an existing Release is never overwritten" \
+  || bad "release: the publish step would overwrite an existing Release"
+grep -qE '^  workflow_dispatch:' "$RELEASE" && ok "release: workflow_dispatch exists for a dry run" \
+  || bad "release: no workflow_dispatch, so the pipeline can only be tested by publishing"
 
 # --- 2. a missing symbol reds the run --------------------------------------
+# The gate step's own body, lifted from the workflow verbatim: testing a transcribed copy
+# would prove nothing about what CI actually runs. Only the output directory is swapped so
+# this test cannot seed the next real build; the coordinates come from the workflow's own
+# `env:` block, exactly as GitHub would supply them.
+GROUP_ID=$(sed -nE 's/^  WEAVER_GROUP_ID: (.+)$/\1/p' "$WORKFLOW" | head -1)
+REF_TAG=$(sed -nE 's/^  WEAVER_VERSION: (v[0-9.]+)$/\1/p' "$WORKFLOW" | head -1)
+
+body_for() {
+  python3 - "$1" <<'PY'
+import sys
+out = sys.argv[1]
+lines = open('.github/workflows/ci.yml', encoding='utf-8').read().splitlines()
+i = next(n for n in range(len(lines)) if lines[n].strip() == '- name: 底座 api 契约守门')
+j = next(n for n in range(i + 1, len(lines)) if lines[n].strip() == 'run: |')
+body = []
+for l in lines[j + 1:]:
+    if l.strip() and len(l) - len(l.lstrip()) <= 8:
+        break
+    body.append(l[10:])
+print('\n'.join(body).replace('target/base-api', out))
+PY
+}
 # The gate step's own body, lifted from the workflow verbatim: testing a transcribed copy
 # would prove nothing about what CI actually runs. Only the output directory is swapped so
 # this test cannot seed the next real build; the coordinates come from the workflow's own

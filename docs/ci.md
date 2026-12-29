@@ -3,7 +3,7 @@
 `.github/workflows/ci.yml` runs on every push and pull request, and on manual dispatch. It runs
 two jobs, and both of their conclusions are pushed to the same Feishu chat.
 
-## The two jobs
+## The two CI jobs
 
 | Job | What it does | On failure |
 |---|---|---|
@@ -126,3 +126,76 @@ with no secret in the environment it adds a hint that the bot has signing enable
   machine cannot collide on it.
 - `workflow_dispatch` exists so a change to the notification or the assertions can be verified
   once without waiting for the next push.
+
+## The release pipeline (`release.yml`)
+
+`ci.yml` proves the tree is green on every push. `release.yml` proves a **tag** is publishable
+and then publishes it. The two share one property — the base release is pinned in exactly one
+place — and `scripts/ci/gate-selftest.sh` checks that property in both files, so the pin
+cannot drift in one and stay correct in the other.
+
+| Trigger | What runs | Releases created |
+| --- | --- | --- |
+| push of a `v*` tag | build job, then publish | yes, unconditionally |
+| `workflow_dispatch`, tag empty | build job only | no (dry run; artifacts stay on the run) |
+| `workflow_dispatch`, tag given | build job, then publish | yes |
+
+`INPUT_TAG` is a top-level environment variable fed from `inputs.tag`, not an `inputs`
+expression in the steps: an undefined workflow input breaks run evaluation for both triggers,
+while an unset variable is just empty. Every step reads `"{$INPUT_TAG:-$GITHUB_REF_NAME}"`,
+so the tag-push run takes the tag it was triggered by and the dispatch run takes what was typed.
+
+### What each step proves
+
+| Step | Property | Why it is here and not on a developer machine |
+| --- | --- | --- |
+| 版本与 tag 一致 | the tag's `v<version>` equals the poms' `<version>` | a Release whose asset names disagree with the jars is a defect the user finds after downloading |
+| mvn clean install | the tree builds and its suite passes against the pinned base | tests are not optional in a release build (CLAUDE.md §4: shade only regenerates on a clean build) |
+| 底座 api 契约守门 | 72 base symbols exist in the *published* api jar | the base is the one dependency this product does not control |
+| 暂存 plugins 目录并部署自检 | the exact directory the notes tell a user to build passes `deploy-check.sh` | the path a user recreates by hand is the path the pipeline proved |
+| 分辨率守门 | no artifact failed to resolve | an unpublished dependency fails here, not in a user's JVM |
+| 记录底座来源 | no source-installed base is in the runner's repository; the agent is the pinned version with a `Premain-Class` | the runner starts empty, so the pin — not a machine's state — decided which base was proved |
+| servlet 靶场端到端 | the artifacts detect the sink classes through real HTTP | a green build is not a working agent |
+
+The staging step drives `run-spring-demo.sh`, the launcher a user runs, for its staging half:
+it resolves the base, copies the five capability jars and three product jars into
+`target/iast-spring-plugins`, and runs `deploy-check.sh` on that directory. The script's last
+line is `exec java`, so the step starts it in the background and stops it as soon as the
+script's own `PASS:`/`FAILED:` line appears — before a JVM starts. The step then re-runs
+`deploy-check.sh` so the run log carries the jar count and the versions on their own line.
+
+`MVN_FLAGS` is `-q`, not `-q -o`: the runner's Maven repository starts empty, so an offline
+run could not resolve anything. What makes "built against the published base" true is instead
+that every build command passes the pinned coordinates explicitly and the runner has nothing
+else to fall back on — no `io.github.cc11001100` base, which the `记录底座来源` step asserts.
+
+### What the Release carries, and what it deliberately does not
+
+`dist/` holds exactly:
+
+- `open-iast-agent-<version>.jar`, `open-iast-collector-<version>.jar`, `open-iast-triage-<version>.jar`
+- `default-rules.yml` (the shipped pack for Spring MVC; see `docs/rules.md`)
+
+`release-notes.md` is the notes attached to the Release; `target/release-stage.log` and the
+surefire reports are uploaded as run artifacts only, because they describe how the release was
+proved, not the release itself.
+
+It does **not** carry `weaver-girl-agent.jar` or any capability jar. The base releases those
+itself; copying them here would read as this repository repackaging the base, which is the rule
+`CLAUDE.md` opens with. The notes say where to get them and which version.
+
+The publish job is the only job with `contents: write`, refuses to replace an existing Release
+(`gh release view` first), and writes the notes from the CHANGELOG section for that tag plus
+install steps — a hand-typed Release would drift from `CHANGELOG.md` on the next edit.
+
+### Trying it locally
+
+```bash
+./scripts/ci/gate-selftest.sh            # both workflows: one pin each, release shape, the red case
+./scripts/ci/deploy-check.sh target/iast-spring-plugins --version 1.2.0 \
+    --agent-jar target/weaver-girl/weaver-girl-agent-v1.2.0.jar --product-version 0.1.0
+```
+
+To exercise the real workflow without publishing, run the **Release** workflow with
+`workflow_dispatch` and an empty `tag`. To publish, push the tag; the workflow refuses if the
+poms and the tag disagree, so the tag is created only after the version is bumped.

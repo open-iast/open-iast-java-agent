@@ -44,7 +44,7 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [ci.md](ci.md) | CI 作业、门禁与通知 |
+| [ci.md](ci.md) | CI 作业、门禁与通知；发布流水线（tag → 自检 → GitHub Release） |
 
 ## 指南
 

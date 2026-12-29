@@ -18,6 +18,7 @@
 - [为什么是 Weaver-Girl](#为什么是-weaver-girl)
 - [能力总览](#能力总览)
 - [快速开始](#快速开始)
+- [安装发布版](#安装发布版)
 - [接入真实应用](#接入真实应用)
 - [一条 finding 长什么样](#一条-finding-长什么样)
 - [文档](#文档)
@@ -105,6 +106,45 @@ cat target/open-iast-findings.jsonl
 
 每条请求产生一条分级 finding。完整的部署与开关见
 [docs/getting-started.md](docs/getting-started.md)。
+
+## 安装发布版
+
+每个 `v0.x` tag 都会成为一个 GitHub Release：三件产品 jar、出厂规则包，发售说明由 CHANGELOG
+自动生成。底座**不在这里重打包**——它来自底座自己的 Release，两边的版本必须对齐：
+
+| 内容 | 来源 | 版本 |
+| --- | --- | --- |
+| `weaver-girl-agent-*.jar` | [底座 Release](https://github.com/weaver-girl/weaver-girl/releases) | 本仓库 `.github/workflows/release.yml` 的 `env` 钉定（`WEAVER_VERSION`，当前 `v1.2.0`） |
+| `weaver-girl-plugin-servlet`、`-plugin-jdbc`、`-runtime-taint`、`-runtime-json-events`、`-runtime-management-api` | 底座 Release 的 `dist.zip` 里的 `plugins/` 目录 | 同一个底座 tag |
+| `open-iast-agent`、`open-iast-collector`、`open-iast-triage` | 本仓库最新 Release | tag 本身（当前 `0.1.0`） |
+
+产品 jar 与底座版本的对齐不在 manifest 里，而在部署自检里：把某版本的产品 jar 与另一版本的
+能力 jar 放在同一目录，`scripts/ci/deploy-check.sh` 会直接报出两个版本号——否则它会在第一次
+织入时变成 `NoSuchMethodError`（见仓库 `CLAUDE.md` 的类加载器铁律）。
+
+1. 下载底座的 `dist.zip` 并解压，得到 agent jar 与装有上述能力 jar 的 `plugins/` 目录。
+2. 下载本 Release 的三件 `open-iast-*.jar` 与 `default-rules.yml`，把三件 jar 放进同一个
+   `plugins/` 目录。
+3. 让 agent 指向目录、配置与规则包，并打开 JDK 传播：
+
+   ```bash
+   java -javaagent:weaver-girl-agent-1.2.0.jar=plugins=/path/to/plugins,config=/path/to/iast.yml,taint=true \
+        -jar your-app.jar
+   ```
+
+   `taint=true` 不可省：没有它底座不织入字符串/进程传播，产品侧的检测会退化为尽力而为。
+
+启动前先跑一遍发布流水线用的同一套检查：
+
+```bash
+./scripts/ci/deploy-check.sh /path/to/plugins \
+    --version 1.2.0 --agent-jar weaver-girl-agent-1.2.0.jar --product-version 0.1.0
+```
+
+它断言目录里恰好是所需 jar（每个版本各一份）、产品 jar 不夹带底座内部类或 ByteBuddy、每个
+产品 jar 的 SPI 三件齐全、agent/能力/产品版本对齐。暂存代码本身是 `run-spring-demo.sh`；
+发布 workflow 驱动它并对它产出的目录跑这套检查，因此用户手工重建的路径就是流水线验证过的
+路径。
 
 ## 接入真实应用
 

@@ -22,6 +22,7 @@ route, the stack and a triage verdict.
 - [Why Weaver-Girl](#why-weaver-girl)
 - [What you get](#what-you-get)
 - [Quick start](#quick-start)
+- [Install a release](#install-a-release)
 - [Deploy into a real application](#deploy-into-a-real-application)
 - [Reading a finding](#reading-a-finding)
 - [Documentation](#documentation)
@@ -116,6 +117,50 @@ cat target/open-iast-findings.jsonl
 
 Each request produces a graded finding. Full deployment instructions:
 [docs/getting-started.md](docs/getting-started.md).
+
+## Install a release
+
+Every `v0.x` tag becomes a GitHub Release with three product jars, the default rule pack, and
+notes written from the CHANGELOG. The base is never re-packaged here — it comes from the
+base's own Release, and the two versions must line up:
+
+| What | Where it comes from | Version |
+| --- | --- | --- |
+| `weaver-girl-agent-*.jar` | [base Release](https://github.com/weaver-girl/weaver-girl/releases) | pinned in this repo's `.github/workflows/release.yml` `env` (`WEAVER_VERSION`, today `v1.2.0`) |
+| `weaver-girl-plugin-servlet`, `-plugin-jdbc`, `-runtime-taint`, `-runtime-json-events`, `-runtime-management-api` | the base Release's `dist.zip`, `plugins/` directory | same base tag |
+| `open-iast-agent`, `open-iast-collector`, `open-iast-triage` | this repo's newest Release | the tag itself (`0.1.0` today) |
+
+The product jars name the base they were built against in their deployment check, not in
+their manifest: staging a product jar beside a capability jar of a different base version
+fails `scripts/ci/deploy-check.sh` with the two versions named, because it would otherwise
+surface as a `NoSuchMethodError` at the first weave (CLAUDE.md's classloader rules).
+
+1. Download the base's `dist.zip` and unzip it. It holds the agent jar and a `plugins/`
+   directory with the capability jars above.
+2. Download this release's three `open-iast-*.jar` and `default-rules.yml`; put the three
+   jars into that same `plugins/` directory.
+3. Point the agent at the directory, the rule pack, and turn on JDK propagation:
+
+   ```bash
+   java -javaagent:weaver-girl-agent-1.2.0.jar=plugins=/path/to/plugins,config=/path/to/iast.yml,taint=true \
+        -jar your-app.jar
+   ```
+
+   `taint=true` is not optional: without it the base does not weave String/process
+   propagation, and the product's findings become best-effort.
+
+Before launching, run the same check the release pipeline runs:
+
+```bash
+./scripts/ci/deploy-check.sh /path/to/plugins \
+    --version 1.2.0 --agent-jar weaver-girl-agent-1.2.0.jar --product-version 0.1.0
+```
+
+It asserts the directory holds exactly the required jars (one version each), no product jar
+carries a base internal or ByteBuddy copy, every product jar's SPI is complete, and the agent,
+capabilities and product versions line up. The staging code itself is `run-spring-demo.sh`;
+the release workflow drives it and then runs the check on the directory it produced, so the
+path a user recreates by hand is the path the pipeline proved.
 
 ## Deploy into a real application
 
