@@ -189,8 +189,20 @@ itself; copying them here would read as this repository repackaging the base, wh
 `CLAUDE.md` opens with. The notes say where to get them and which version.
 
 The publish job is the only job with `contents: write`, refuses to replace an existing Release
-(`gh release view` first), and writes the notes from the CHANGELOG section for that tag plus
-install steps — a hand-typed Release would drift from `CHANGELOG.md` on the next edit.
+(`gh release view` first), and writes the notes through `scripts/ci/release-notes.sh`. The script
+is what keeps four claims in the Release true:
+
+| Claim in the notes | How the script makes it true |
+| --- | --- |
+| the CHANGELOG section for this tag | sliced from `CHANGELOG.md`; a tag with no `## [<version>]` section is a `FAIL` before `gh release create` |
+| the eight jars a `plugins/` directory needs | the three product rows are generated from the jars in `dist/`, each `plugin.name` read out of the jar; a base jar in `dist/` or a missing product plugin is a `FAIL` |
+| the minimum-JVM table | fixed rows (Java 8+, `-Xmx512m`, `taint=true`, `-Dweavergirl.weave.engine=agent` when the native layer SIGSEGVs) |
+| the three 0.1.0 limitations | servlet-thread flows, no MQ/cross-restart taint, rule pack must be authored; each links its KNOWN-ISSUES entry |
+
+`gate-selftest.sh` §5 runs the same script against the staged directory, asserts the eight rows
+(three product + five capability), the JVM table and the three limitations by text, and drives
+the three refusals red (base jar in `dist/`, unknown tag, unset `WEAVER_VERSION`). That makes the
+publish step's behaviour testable without GitHub, which an inline heredoc never was.
 
 ### Trying it locally
 
@@ -198,6 +210,9 @@ install steps — a hand-typed Release would drift from `CHANGELOG.md` on the ne
 ./scripts/ci/gate-selftest.sh            # both workflows: one pin each, release shape, the red cases
 ./scripts/ci/deploy-check.sh target/iast-spring-plugins --version 1.2.0 \
     --agent-jar target/weaver-girl/weaver-girl-agent-v1.2.0.jar --product-version 0.1.0
+# Preview the Release notes exactly as the publish job writes them (needs the staged jars):
+WEAVER_VERSION=v1.2.0 ./scripts/ci/release-notes.sh v0.1.0 --dist target/notes-fixture \
+    --out /tmp/release-notes.md
 ```
 
 To exercise the real workflow without publishing, run the **Release** workflow with

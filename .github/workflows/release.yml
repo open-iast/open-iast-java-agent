@@ -256,30 +256,16 @@ jobs:
           find release -name 'default-rules.yml' -exec cp {} dist/ \;
           ls -l dist
 
-      # Release notes = the CHANGELOG section for this tag + install steps. Writing them from
-      # CHANGELOG (rather than hand-typed) keeps the Release and the file in agreement.
+      # Release notes = the CHANGELOG section for this tag + install steps + the eight-jar
+      # plugin table + the minimum-JVM table + the 0.1.0 known limitations. The script builds the
+      # plugin table from the jars in dist/ (plugin.name read out of each jar), refuses a dist
+      # that holds a base artifact, and refuses a tag with no CHANGELOG section. gate-selftest
+      # runs the same script against the staged directory, so this step is proven without GitHub.
       - name: 写发布说明
         run: |
           set -euo pipefail
           tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
-          {
-            sed -n "/^## \[${tag#v}\]/,/^## \[[0-9]/p" CHANGELOG.md | sed '$d'
-            echo
-            echo "### 安装"
-            echo
-            echo "1. **底座**：从 [weaver-girl $WEAVER_VERSION](https://github.com/weaver-girl/weaver-girl/releases/tag/$WEAVER_VERSION) 下载 \`weaver-girl-agent-$WEAVER_VERSION.jar\`（本仓库不重打包底座）。"
-            echo "2. **插件目录**：本 Release 的三件产品 jar 加底座 dist 包的五个能力 jar（\`weaver-girl-plugin-servlet-$WEAVER_VERSION.jar\`、\`plugin-jdbc\`、\`runtime-taint\`、\`runtime-json-events\`、\`runtime-management-api\`）放进任意一个目录。"
-            echo "3. **启动**：\`java -javaagent:weaver-girl-agent-$WEAVER_VERSION.jar=plugins=<dir>,config=<yml>,taint=true -jar your-app.jar\`。\`taint=true\` 不可省（JDK 字符串/进程传播靠它）。"
-            echo "4. **规则**：本 Release 附 \`default-rules.yml\`，覆盖 Spring MVC 的 \`xss\`/\`ssrf\` 与 \`HtmlUtils.htmlEscape\` 净化器。把它放进配置目录并让 \`plugins.open-iast.rulesPath\` 指向它；覆盖边界见 [docs/rules.md](https://github.com/$GITHUB_REPOSITORY/blob/$tag/docs/rules.md#default-pack-vs-custom-pack)。"
-            echo
-            echo "最低 JVM：Java 8+，\`-Xmx512m\` 起（2 万请求长跑实测）。繁忙机器上原生层启动偶发 SIGSEGV 时加 \`-Dweavergirl.weave.engine=agent\`（[KNOWN-ISSUES.md](https://github.com/$GITHUB_REPOSITORY/blob/$tag/KNOWN-ISSUES.md) #2）。"
-            echo
-            echo "出厂已知限制见 [KNOWN-ISSUES.md](https://github.com/$GITHUB_REPOSITORY/blob/$tag/KNOWN-ISSUES.md)。"
-            echo
-            echo "### 附件"
-            echo
-            for f in dist/*; do echo "- \`$(basename "$f")\`"; done
-          } > release-notes.md
+          bash scripts/ci/release-notes.sh "$tag" --dist dist --out release-notes.md
           cat release-notes.md
 
       - name: 建 Release 并上传附件

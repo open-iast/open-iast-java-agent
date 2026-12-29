@@ -15,6 +15,9 @@
 #      agent: the loader only refuses plugins whose floor is above the running agent, so a wrong
 #      floor loads quietly and breaks inside a woven call. The fixtures below are real jars
 #      rewritten in place, and the positive half uses the real staged directory when it exists.
+#   5. release-notes.sh (the release workflow's notes step) writes the eight-jar table from the
+#      jars it is given, names the minimum JVM and the three 0.1.0 limitations, and refuses a
+#      dist/ that holds a base artifact or a tag with no CHANGELOG section.
 #
 #   ./scripts/ci/gate-selftest.sh
 #
@@ -69,8 +72,10 @@ grep -q 'bash scripts/ci/demo-smoke.sh' "$RELEASE" && ok "release: the artifacts
   || bad "release: no end-to-end smoke before the artifacts are uploaded"
 grep -q -- '--notes-file release-notes.md dist/\*' "$RELEASE" && ok "release: assets attach to the Release" \
   || bad "release: nothing is attached to a GitHub Release"
-grep -q 'README\|KNOWN-ISSUES' "$RELEASE" && ok "release: the notes name the install documents" \
-  || bad "release: the release notes name no install document"
+# The notes are written by release-notes.sh now, which names docs/ci.md, docs/rules.md and
+# KNOWN-ISSUES.md; the workflow must call it rather than inlining a heredoc.
+grep -q 'scripts/ci/release-notes.sh' "$RELEASE" && ok "release: the notes come from the checked script" \
+  || bad "release: the notes are not written by scripts/ci/release-notes.sh"
 # The base agent is the base's to publish. If this workflow copied it into dist/, the Release
 # would read as this repository repackaging the base.
 grep -qE 'cp .*weaver-girl-agent' "$RELEASE" && bad "release: the workflow copies the base agent into the assets" \
@@ -228,6 +233,64 @@ else
   else
     bad "deploy-check: an accepted floor was not reported, or the dir failed (exit $got)"
     printf '%s\n' "$out" | tail -6
+  fi
+fi
+
+# --- 5. release-notes.sh writes the table it is given and refuses the wrong dist ----
+NOTES=scripts/ci/release-notes.sh
+notes_dir="$SCRATCH/release-notes"
+rm -rf "$notes_dir"; mkdir -p "$notes_dir"
+notes_src=${STAGED_DIR:-target/iast-spring-plugins}
+if [ ! -f "$notes_src/open-iast-agent-0.1.0.jar" ]; then
+  ok "release-notes: skipped (no staged product jars yet; ./run-spring-demo.sh seeds them)"
+else
+  # Positive: the product jars plus default-rules.yml, tagged 0.1.0, base v1.2.0 -- the exact
+  # set `组织发布附件` produces (three jars + one yml, no capability jar).
+  cp "$notes_src"/open-iast-*.jar config/default-rules.yml "$notes_dir/"
+  notes_out="$SCRATCH/release-notes-golden.md"
+  if WEAVER_VERSION=v1.2.0 bash "$NOTES" v0.1.0 --dist "$notes_dir" --out "$notes_out" >/dev/null 2>&1; then
+    ok "release-notes: wrote the notes for v0.1.0 from the three product jars"
+  else
+    bad "release-notes: refused the real staged jars"
+  fi
+  # Counts plugin rows only: a row starts with a backticked jar name and has the four cells
+  # `| jar | source | plugin.name | role |`. The table header/separator lines do not match.
+  table_rows=$(grep -cE '^\| `[^`]+\.jar` \|' "$notes_out" 2>/dev/null || true)
+  if [ "${table_rows:-0}" -eq 8 ] \
+     && grep -q 'weaver-girl-runtime-management-api-1.2.0.jar' "$notes_out" \
+     && grep -q '### 最低 JVM' "$notes_out" \
+     && grep -q '流（flow）只记 servlet 线程' "$notes_out" \
+     && grep -q '无 MQ、无跨重启' "$notes_out" \
+     && grep -q '规则包须自备或按默认包边界使用' "$notes_out"; then
+    ok "release-notes: eight plugin rows (3 product + 5 capability), the JVM table and the three limitations"
+  else
+    bad "release-notes: the table/limitations are missing ($table_rows rows)"
+    sed -n '/### 一个 plugins/,/### 最低 JVM/p' "$notes_out" 2>/dev/null | head -12
+  fi
+
+  # Negative: a base jar in dist/. This repository publishes the three product jars only; a
+  # capability jar here would read as repackaging the base, which the install steps deny.
+  cp "$notes_src/weaver-girl-plugin-servlet-v1.2.0.jar" "$notes_dir/" 2>/dev/null || true
+  if [ -f "$notes_dir/weaver-girl-plugin-servlet-v1.2.0.jar" ]; then
+    out=$(WEAVER_VERSION=v1.2.0 bash "$NOTES" v0.1.0 --dist "$notes_dir" --out /dev/null 2>&1)
+    got=$?
+    if [ "$got" -eq 1 ] && grep -q 'is a base artifact' <<<"$out"; then
+      ok "release-notes: a base jar in dist/ is refused before the notes are written"
+    else
+      bad "release-notes: did not refuse a base jar in dist/ (exit $got)"
+    fi
+    rm "$notes_dir/weaver-girl-plugin-servlet-v1.2.0.jar"
+  fi
+
+  # Negative: no CHANGELOG section -- the notes would list install steps with no account of
+  # what changed, so the workflow must go red before `gh release create`.
+  out=$(WEAVER_VERSION=v1.2.0 bash "$NOTES" v9.9.9 --dist "$notes_dir" --out /dev/null 2>&1)
+  got=$?
+  # -F: the bracket in `[9.9.9]` is literal text in the message, not a grep character class.
+  if [ "$got" -eq 1 ] && grep -qF "has no '## [9.9.9]' section" <<<"$out"; then
+    ok "release-notes: a tag with no CHANGELOG section is refused"
+  else
+    bad "release-notes: did not refuse v9.9.9 (exit $got)"
   fi
 fi
 
