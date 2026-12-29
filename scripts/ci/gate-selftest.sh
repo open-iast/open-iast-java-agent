@@ -76,6 +76,10 @@ grep -q -- '--notes-file release-notes.md dist/\*' "$RELEASE" && ok "release: as
 # KNOWN-ISSUES.md; the workflow must call it rather than inlining a heredoc.
 grep -q 'scripts/ci/release-notes.sh' "$RELEASE" && ok "release: the notes come from the checked script" \
   || bad "release: the notes are not written by scripts/ci/release-notes.sh"
+# The build job previews the same notes against the jars it just built, so a dry run (no tag
+# named, nothing published) still prints the exact text the Release would carry.
+grep -q '发布说明预览' "$RELEASE" && ok "release: a dry run previews the notes from the built jars" \
+  || bad "release: the notes are only written in the publish job, so a dry run never shows them"
 # The base agent is the base's to publish. If this workflow copied it into dist/, the Release
 # would read as this repository repackaging the base.
 grep -qE 'cp .*weaver-girl-agent' "$RELEASE" && bad "release: the workflow copies the base agent into the assets" \

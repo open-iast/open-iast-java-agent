@@ -199,6 +199,23 @@ jobs:
           sha256sum "$agent"
           echo "pinned: $WEAVER_GROUP_ID $WEAVER_VERSION (JitPack build of the tag)"
 
+      # The publish job runs the notes script; build runs it too, so a dry run proves the exact
+      # text (eight plugin rows read from the real jars, the JVM table, the three limitations)
+      # without publishing anything. The commit sha is reported because a dispatch is only a
+      # statement about the tree it ran on.
+      - name: 发布说明预览
+        run: |
+          set -euo pipefail
+          mkdir -p target/dist
+          cp "agent/target/open-iast-agent-${{ steps.version.outputs.product_version }}.jar" \
+             "collector/target/open-iast-collector-${{ steps.version.outputs.product_version }}.jar" \
+             "triage/target/open-iast-triage-${{ steps.version.outputs.product_version }}.jar" \
+             config/default-rules.yml target/dist/
+          bash scripts/ci/release-notes.sh "v${{ steps.version.outputs.product_version }}" \
+            --dist target/dist --out target/release-notes.md
+          echo "ok   the notes were written from the jars this run built, on $GITHUB_SHA"
+          cat target/release-notes.md
+
       - name: 保存发布产物
         uses: actions/upload-artifact@v7
         with:
@@ -209,6 +226,14 @@ jobs:
             triage/target/open-iast-triage-${{ steps.version.outputs.product_version }}.jar
             config/default-rules.yml
             target/release-stage.log
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 保存发布说明预览
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-notes-preview
+          path: target/release-notes.md
           if-no-files-found: error
           retention-days: 30
 

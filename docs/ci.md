@@ -160,6 +160,7 @@ so the tag-push run takes the tag it was triggered by and the dispatch run takes
 | 分辨率守门 | no artifact failed to resolve | an unpublished dependency fails here, not in a user's JVM |
 | 记录底座来源 | no source-installed base is in the runner's repository; the agent is the pinned version with a `Premain-Class` | the runner starts empty, so the pin — not a machine's state — decided which base was proved |
 | servlet 靶场端到端 | the artifacts detect the sink classes through real HTTP | a green build is not a working agent |
+| 发布说明预览 | the notes are written from the jars this run built (eight rows read out of the jars), and uploaded as `release-notes-preview` | a dispatch is a dry run that publishes nothing, so the notes have to be provable before a tag exists |
 
 The staging step drives `run-spring-demo.sh`, the launcher a user runs, for its staging half:
 it resolves the base, copies the five capability jars and three product jars into
@@ -203,6 +204,11 @@ is what keeps four claims in the Release true:
 (three product + five capability), the JVM table and the three limitations by text, and drives
 the three refusals red (base jar in `dist/`, unknown tag, unset `WEAVER_VERSION`). That makes the
 publish step's behaviour testable without GitHub, which an inline heredoc never was.
+
+The build job also runs the script (`发布说明预览`) against the jars that run just built and
+uploads the result as the `release-notes-preview` artifact, so a `workflow_dispatch` dry run
+proves the exact text — eight rows, JVM table, limitations — without publishing anything. The
+step echoes `$GITHUB_SHA`, because a dispatch is only a statement about the tree it ran on.
 
 ### Trying it locally
 
