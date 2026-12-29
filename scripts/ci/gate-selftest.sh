@@ -11,6 +11,10 @@
 #   3. The release workflow stages a plugins/ directory and proves it with deploy-check.sh,
 #      publishes only the product's own jars (never the base agent, which the base itself
 #      releases), and refuses to replace an existing Release.
+#   4. deploy-check.sh itself answers red when a product jar demands a newer base than the staged
+#      agent: the loader only refuses plugins whose floor is above the running agent, so a wrong
+#      floor loads quietly and breaks inside a woven call. The fixtures below are real jars
+#      rewritten in place, and the positive half uses the real staged directory when it exists.
 #
 #   ./scripts/ci/gate-selftest.sh
 #
@@ -158,6 +162,74 @@ print('v%d.%d.%d' % (maj, min, pat - 1) if pat else 'v%d.%d.0' % (maj, min - 1))
 PY
 )
 run_case "$PREV_TAG" 1 'inheritedScopeId'
+
+# --- 3. deploy-check reds a plugin whose floor is newer than the agent ------
+# The loader (PluginCompatibilityChecker) refuses a plugin only when its declared floor is newer
+# than the running agent; a floor that is too *low* is accepted and the mismatch surfaces inside a
+# woven call. So the check has to be tested on the side that is easy to get wrong. Fixtures are
+# the real product jars with only the one properties line rewritten, staged exactly as release.yml
+# stages them, so the red is the launch a user would really have made.
+DEPLOY_CHECK=scripts/ci/deploy-check.sh
+check_dir="$SCRATCH/deploy-check"
+rm -rf "$check_dir"; mkdir -p "$check_dir"
+stage_fixture() { # stage_fixture <dir> <jar> <minimumAgentVersion> — rewrite one line of the real jar
+  local stage=$1 jar=$2 min=$3
+  mkdir -p "$stage"
+  python3 - "$jar" "$stage/$(basename "$jar")" "$min" <<'PY'
+import sys, zipfile
+src, dst, minimum = sys.argv[1], sys.argv[2], sys.argv[3]
+with zipfile.ZipFile(src) as zin:
+    entries = [(i, zin.read(i.filename)) for i in zin.infolist()]
+# A fresh archive, not append: the appended properties entry would leave the original first, and
+# Properties.load keeps the first value it sees.
+with zipfile.ZipFile(dst, 'w', zipfile.ZIP_DEFLATED) as out:
+    for info, data in entries:
+        if info.filename == 'META-INF/weaver-girl-plugin.properties':
+            lines = data.decode('utf-8').splitlines()
+            data = '\n'.join(
+                'plugin.minimumAgentVersion=' + minimum if l.startswith('plugin.minimumAgentVersion=') else l
+                for l in lines).encode('utf-8') + b'\n'
+        out.writestr(info, data)
+PY
+}
+
+declare -a A=()
+while IFS= read -r f; do
+  A=("${A[@]}" "$f")
+done < <(ls -1 "${STAGED_DIR:-target/iast-spring-plugins}"/*.jar 2>/dev/null)
+# The real agent jar is the only fixture source: it is the file whose declared floor decides
+# whether a v1.2.0 directory loads on an older base at all. A bare checkout (nothing staged yet)
+# skips these two cases rather than inventing a jar — run ./run-spring-demo.sh once to seed it.
+fixture=${STAGED_DIR:-target/iast-spring-plugins}/open-iast-agent-0.1.0.jar
+if [ ! -f "$fixture" ]; then
+  ok "deploy-check: skipped (no $fixture staged yet; ./run-spring-demo.sh seeds it)"
+else
+  # Copy every other staged jar beside the fixture, so the directory is otherwise complete and
+  # the single FAIL under test is the only one the check can raise.
+  fill_dir() { for f in "${A[@]}"; do [ "$f" = "$fixture" ] || cp "$f" "$1/"; done; }
+
+  stage_fixture "$check_dir/agent-overdeclared" "$fixture" 9.0.0; fill_dir "$check_dir/agent-overdeclared"
+  out=$(bash "$DEPLOY_CHECK" "$check_dir/agent-overdeclared" --version 1.2.0 --product-version 0.1.0 2>&1)
+  got=$?
+  if [ "$got" -eq 1 ] && grep -q 'product plugin agent needs agent >= 9.0.0, but the staged agent is 1.2.0' <<<"$out"; then
+    ok "deploy-check: a plugin whose floor is newer than the agent is a FAIL before launch"
+  else
+    bad "deploy-check: did not red a plugin with minimumAgentVersion 9.0.0 (exit $got)"
+    printf '%s\n' "$out" | tail -6
+  fi
+
+  stage_fixture "$check_dir/agent-understated" "$fixture" 1.0.0; fill_dir "$check_dir/agent-understated"
+  # The too-low floor is accepted by the loader, so staging is the only place it can be seen: the
+  # check must still report the floor it was handed instead of only saying "ok".
+  out=$(bash "$DEPLOY_CHECK" "$check_dir/agent-understated" --version 1.2.0 --product-version 0.1.0 2>&1)
+  got=$?
+  if [ "$got" -eq 0 ] && grep -q 'product plugin agent needs agent >= 1.0.0' <<<"$out"; then
+    ok "deploy-check: the declared floor is reported verbatim (1.0.0 is accepted, but named)"
+  else
+    bad "deploy-check: an accepted floor was not reported, or the dir failed (exit $got)"
+    printf '%s\n' "$out" | tail -6
+  fi
+fi
 
 printf '\n'
 if [ "$fails" -ne 0 ]; then printf 'GATE SELFTEST FAILED: %d\n' "$fails"; exit 1; fi

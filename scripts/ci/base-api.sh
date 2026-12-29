@@ -244,6 +244,15 @@ def check(jar):
 cmd = sys.argv[1] if len(sys.argv) > 1 else ""
 if cmd == "legend" and len(sys.argv) > 2:
     legend(sys.argv[2]); sys.exit(0)
+elif cmd == "required":
+    # The requirement alone, one `C <class>` / `M <class#member>` per line. The floor test reads
+    # this to ask "which published base carries everything the sources use?" without a jar.
+    need_classes, need_members = derive()
+    for c in sorted(need_classes):
+        print("C %s" % c)
+    for c, m in sorted(need_members):
+        print("M %s#%s" % (c, m))
+    sys.exit(0)
 elif cmd == "check" and len(sys.argv) > 2:
     sys.exit(check(sys.argv[2]))
 else:

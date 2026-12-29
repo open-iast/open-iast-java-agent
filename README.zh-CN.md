@@ -118,9 +118,11 @@ cat target/open-iast-findings.jsonl
 | `weaver-girl-plugin-servlet`、`-plugin-jdbc`、`-runtime-taint`、`-runtime-json-events`、`-runtime-management-api` | 底座 Release 的 `dist.zip` 里的 `plugins/` 目录 | 同一个底座 tag |
 | `open-iast-agent`、`open-iast-collector`、`open-iast-triage` | 本仓库最新 Release | tag 本身（当前 `0.1.0`） |
 
-产品 jar 与底座版本的对齐不在 manifest 里，而在部署自检里：把某版本的产品 jar 与另一版本的
-能力 jar 放在同一目录，`scripts/ci/deploy-check.sh` 会直接报出两个版本号——否则它会在第一次
-织入时变成 `NoSuchMethodError`（见仓库 `CLAUDE.md` 的类加载器铁律）。
+产品 jar 用两种方式声明它需要的底座版本。manifest 里没有；每个 jar 的
+`META-INF/weaver-girl-plugin.properties` 里的 `plugin.minimumAgentVersion` 有（0.1.0 为
+`1.2.0`），由 `scripts/ci/deploy-check.sh` 读取：声明的底座新于暂存的 agent 时，自检在两个版本号
+都点名的情况下 FAIL——否则加载器会照常接受，并在第一次织入时变成 `NoSuchMethodError`
+（见仓库 `CLAUDE.md` 的类加载器铁律）。
 
 1. 下载底座的 `dist.zip` 并解压，得到 agent jar 与装有上述能力 jar 的 `plugins/` 目录。
 2. 下载本 Release 的三件 `open-iast-*.jar` 与 `default-rules.yml`，把三件 jar 放进同一个
@@ -142,7 +144,8 @@ cat target/open-iast-findings.jsonl
 ```
 
 它断言目录里恰好是所需 jar（每个版本各一份）、产品 jar 不夹带底座内部类或 ByteBuddy、每个
-产品 jar 的 SPI 三件齐全、agent/能力/产品版本对齐。暂存代码本身是 `run-spring-demo.sh`；
+产品 jar 的 SPI 三件齐全、每个产品 jar 声明的 `plugin.minimumAgentVersion` 不高于暂存的 agent、
+agent/能力/产品版本对齐。暂存代码本身是 `run-spring-demo.sh`；
 发布 workflow 驱动它并对它产出的目录跑这套检查，因此用户手工重建的路径就是流水线验证过的
 路径。
 

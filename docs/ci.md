@@ -42,7 +42,11 @@ test summary is trusted.
 the steps read it, and that a jar missing a symbol really reds the run — it lifts the gate step's
 body out of the workflow verbatim, exports the workflow's own coordinates, substitutes the previous
 release (whose jar lacks `TaintBridge#inheritedScopeId`), and runs it under `bash -eo pipefail`
-(the shell a `run:` step gets) to watch the non-zero status propagate.
+(the shell a `run:` step gets) to watch the non-zero status propagate. It also tests the staging
+check on the other side: a real product jar with only its `plugin.minimumAgentVersion` line
+rewritten to `9.0.0` must FAIL `deploy-check.sh` and name both versions, because the loader
+refuses only a floor that is *newer* than the running agent — the too-low floor (what 0.1.0 shipped
+before) is accepted and would break inside a woven call, so staging is the only place it shows.
 
 `demo-smoke.sh` asserts two sets of routes:
 
@@ -152,7 +156,7 @@ so the tag-push run takes the tag it was triggered by and the dispatch run takes
 | 版本与 tag 一致 | the tag's `v<version>` equals the poms' `<version>` | a Release whose asset names disagree with the jars is a defect the user finds after downloading |
 | mvn clean install | the tree builds and its suite passes against the pinned base | tests are not optional in a release build (CLAUDE.md §4: shade only regenerates on a clean build) |
 | 底座 api 契约守门 | 72 base symbols exist in the *published* api jar | the base is the one dependency this product does not control |
-| 暂存 plugins 目录并部署自检 | the exact directory the notes tell a user to build passes `deploy-check.sh` | the path a user recreates by hand is the path the pipeline proved |
+| 暂存 plugins 目录并部署自检 | the exact directory the notes tell a user to build passes `deploy-check.sh`, including each product jar's declared `plugin.minimumAgentVersion` ≤ the staged base | the path a user recreates by hand is the path the pipeline proved; a floor that is too low loads quietly and breaks inside a woven call |
 | 分辨率守门 | no artifact failed to resolve | an unpublished dependency fails here, not in a user's JVM |
 | 记录底座来源 | no source-installed base is in the runner's repository; the agent is the pinned version with a `Premain-Class` | the runner starts empty, so the pin — not a machine's state — decided which base was proved |
 | servlet 靶场端到端 | the artifacts detect the sink classes through real HTTP | a green build is not a working agent |
@@ -191,7 +195,7 @@ install steps — a hand-typed Release would drift from `CHANGELOG.md` on the ne
 ### Trying it locally
 
 ```bash
-./scripts/ci/gate-selftest.sh            # both workflows: one pin each, release shape, the red case
+./scripts/ci/gate-selftest.sh            # both workflows: one pin each, release shape, the red cases
 ./scripts/ci/deploy-check.sh target/iast-spring-plugins --version 1.2.0 \
     --agent-jar target/weaver-girl/weaver-girl-agent-v1.2.0.jar --product-version 0.1.0
 ```

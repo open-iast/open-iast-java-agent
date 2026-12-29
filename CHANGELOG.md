@@ -13,9 +13,9 @@ carries the reporting channel and is meant to be installed next to the base's `v
 
 First version published as an installable product rather than an internal demo build: the jar
 names, the three product plugins and their `META-INF/weaver-girl-plugin.properties` all read
-`0.1.0`, and the deploy check defaults to it. The `plugin.apiVersion` / `plugin.minimumAgentVersion`
-values stay at `1.0.0` — they are the plugin contract, not the jar version
-(`docs/release-readiness.md` §6.4 #4).
+`0.1.0`, and the deploy check defaults to it. The `plugin.apiVersion` stays at `1.0.0` — it is the
+plugin contract (`WeaverPlugin.API_VERSION`), not the jar version — while
+`plugin.minimumAgentVersion` now reads `1.2.0` (`docs/release-readiness.md` §6.4 #4).
 
 ### Changed
 
@@ -39,6 +39,14 @@ values stay at `1.0.0` — they are the plugin contract, not the jar version
 
 ### Fixed
 
+- **The three product jars now declare `plugin.minimumAgentVersion=1.2.0`, not `1.0.0`.** The
+  loader (`PluginCompatibilityChecker`) refuses a plugin only when its declared floor is *newer*
+  than the running agent, so a `1.0.0` declaration loaded 0.1.0 happily beside a v1.1.0 agent and
+  the mismatch surfaced as a `NoSuchMethodError` at the first woven call (0.1.0's sources use
+  `ThreadStacks`, the propagation-observer seam, the caller resolver and
+  `TaintBridge#inheritedScopeId`, all first published in `v1.2.0`). `deploy-check.sh` now reads
+  each product jar's floor and FAILs when it is newer than `--version`, and `gate-selftest.sh`
+  proves both the red and the verbatim report on rewritten copies of the real jars.
 - **store: a shared leaf now takes one root reference per value.** The mid-tier leaf index hands
   one cell to every value of the same `(length, source)`, but `bindLeaf` only called `retainRoot`
   when the cell was not already rooted. A tag benchmark measured a 3.6× cliff at 17 characters

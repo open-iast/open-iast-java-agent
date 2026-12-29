@@ -18,7 +18,10 @@
 #   2. No product jar carries base internals: `weaver-girl-core` or `weaver-girl-api` classes
 #      (the api must be provided by the agent; a private copy would drift) and no ByteBuddy.
 #   3. Every product jar declares its SPI three ways (services file, weaver-girl-plugin.properties,
-#      weavergirl-capabilities) — a jar without those is silently "unloaded".
+#      weavergirl-capabilities) — a jar without those is silently "unloaded". Its
+#      plugin.minimumAgentVersion must not demand a newer base than --version: the loader refuses
+#      only plugins that need a *newer* agent, so an under-declared floor loads next to an older
+#      base and breaks later, inside a woven call.
 #   4. When --agent-jar is given, its Implementation-Version must equal --version, and every
 #      staged capability jar's pom.properties must name the same version: the product plugin
 #      speaks the api of the agent it is staged next to, so a mixed pair is the same classloader
@@ -56,6 +59,14 @@ fail() { printf 'FAIL %s\n' "$*"; fails=$((fails + 1)); }
 
 # jar_entries <jar> — the archive's member names, or nothing when the file is not a zip.
 jar_entries() { unzip -Z1 "$1" 2>/dev/null; }
+
+# version_gt A B — true when A is a strictly newer dot-separated number than B. Both sides come
+# from build metadata, never user input; a malformed value compares as "not newer", which leaves
+# the explicit emptiness check above as the guard against a missing declaration.
+version_gt() {
+  [ "$1" = "$2" ] && return 1
+  printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n -k3,3n | tail -1 | grep -qx "$1"
+}
 
 # The jars actually present, one per line.
 present=$(ls -1 "$DIR" 2>/dev/null | sed -n 's/\.jar$/&/p')
@@ -148,7 +159,21 @@ for product in $PRODUCTS; do
     fail "product plugin $product has no META-INF/weavergirl-capabilities"
   fi
 
-  # 3. The staged file name must be the version it was built at, else the next staging picks a
+  # 3. The base this plugin declares it needs must not be newer than the agent it is staged
+  #    beside. PluginCompatibilityChecker reads plugin.minimumAgentVersion only to refuse a plugin
+  #    that needs a *newer* agent than the one running — so a 0.1.0 jar claiming 1.0.0 next to a
+  #    v1.1.0 agent is loaded happily and breaks on the first woven call, minutes later. The
+  #    declared floor is therefore a staging-time fact and this is where it is checked.
+  min=$(unzip -p "$jar" META-INF/weaver-girl-plugin.properties 2>/dev/null | sed -n 's/^plugin\.minimumAgentVersion=//p' | head -1)
+  if [ -z "$min" ]; then
+    fail "product plugin $product declares no plugin.minimumAgentVersion; alignment cannot be proven"
+  elif version_gt "$min" "$VERSION"; then
+    fail "product plugin $product needs agent >= $min, but the staged agent is $VERSION (the base would load it and fail later, inside a woven call)"
+  else
+    ok "product plugin $product needs agent >= $min"
+  fi
+
+  # 4. The staged file name must be the version it was built at, else the next staging picks a
   #    stale jar from target/ and the two versions silently co-exist.
   if ! grep -qx "open-iast-$product-$PRODUCT_VERSION.jar" <<<"$matches"; then
     fail "product plugin $product is staged as $matches, expected open-iast-$product-$PRODUCT_VERSION.jar"

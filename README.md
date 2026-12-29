@@ -130,10 +130,12 @@ base's own Release, and the two versions must line up:
 | `weaver-girl-plugin-servlet`, `-plugin-jdbc`, `-runtime-taint`, `-runtime-json-events`, `-runtime-management-api` | the base Release's `dist.zip`, `plugins/` directory | same base tag |
 | `open-iast-agent`, `open-iast-collector`, `open-iast-triage` | this repo's newest Release | the tag itself (`0.1.0` today) |
 
-The product jars name the base they were built against in their deployment check, not in
-their manifest: staging a product jar beside a capability jar of a different base version
-fails `scripts/ci/deploy-check.sh` with the two versions named, because it would otherwise
-surface as a `NoSuchMethodError` at the first weave (CLAUDE.md's classloader rules).
+The product jars state the base they need two ways. Their manifest does not carry it; the
+`plugin.minimumAgentVersion` line in each jar's `META-INF/weaver-girl-plugin.properties` does
+(`1.2.0` for 0.1.0), and `scripts/ci/deploy-check.sh` reads it: a jar whose declared base is
+newer than the staged agent FAILs staging with both versions named, because the loader would
+otherwise accept it and the pair would surface as a `NoSuchMethodError` at the first weave
+(CLAUDE.md's classloader rules).
 
 1. Download the base's `dist.zip` and unzip it. It holds the agent jar and a `plugins/`
    directory with the capability jars above.
@@ -157,7 +159,8 @@ Before launching, run the same check the release pipeline runs:
 ```
 
 It asserts the directory holds exactly the required jars (one version each), no product jar
-carries a base internal or ByteBuddy copy, every product jar's SPI is complete, and the agent,
+carries a base internal or ByteBuddy copy, every product jar's SPI is complete, each product
+jar's declared `plugin.minimumAgentVersion` is not newer than the staged agent, and the agent,
 capabilities and product versions line up. The staging code itself is `run-spring-demo.sh`;
 the release workflow drives it and then runs the check on the directory it produced, so the
 path a user recreates by hand is the path the pipeline proved.

@@ -1197,9 +1197,12 @@ triage classes=74 base=0 bytebuddy=0
    | `open-iast-collector-<version>.jar` | `com.github.java.sec.openiast.collector.CollectorPlugin` | `open-iast-collector` | `open-iast-collector` |
    | `open-iast-triage-<version>.jar` | `com.github.java.sec.openiast.triage.TriagePlugin` | `open-iast-triage` | `open-iast-triage` |
 
-   三个 `plugin.properties` 的内容一致（`plugin.version=1.0.0`、`plugin.apiVersion=1.0.0`、
-   `plugin.minimumAgentVersion=1.0.0`）——这是**插件模型自己的版本**，与 jar 文件名上的
-   `<version>`（本轮为 `0.1.0`）是两套编号，不要混读。
+   三个 `plugin.properties` 的 `plugin.version` 一致（`0.1.0`）；`plugin.apiVersion` 是插件契约
+   （`WeaverPlugin.API_VERSION`），三件都保持 `1.0.0`；`plugin.minimumAgentVersion` 声明产品真正
+   依赖的底座版本，三件都已是 `1.2.0`（2026-12-30 修正：原先误写 `1.0.0`，而源码用到
+   `v1.2.0` 才有的 `ThreadStacks`/传播观察口/caller resolver/`TaintBridge#inheritedScopeId`，
+   底座只拒绝「要求更新底座」的插件，过低的声明会被照常加载并在第一次织入时报
+   `NoSuchMethodError`）。jar 文件名上的 `<version>` 仍是 `0.1.0`，与插件版本是两套编号。
 6. **产物尺寸**（同一轮 `du -h`）：`agent` 632K、`collector` 168K、`triage` 120K，五个能力
    jar 各 80–84K，合计约 1.2 MB。部署面很小，可以直接内嵌进镜像层。
 
@@ -1336,8 +1339,10 @@ PASS: /tmp/dc-realjitpack is a deployable plugin directory (8 jars, version 1.1.
 3. **两种文件名拼写都可，但不得并存**：本地 `./mvnw install` 产出 `weaver-girl-*-1.1.0.jar`，
    JitPack 按 tag 产出 `weaver-girl-*-v1.1.0.jar`；launcher 两种都认（`run-demo.sh` 会把
    `1.1.0` 归一化成 tag），但同一能力两份同时进目录就会注册两次。
-4. **`plugin.properties` 里的 `plugin.apiVersion`/`minimumAgentVersion`（现为 `1.0.0`）不是 jar
-   版本**：它是插件模型的契约版本，和上表的三套数字都不是一回事，报告与运维文档里不要混用。
+4. **`plugin.properties` 里的 `plugin.apiVersion`（现为 `1.0.0`）不是 jar
+   版本**：它是插件模型契约（`WeaverPlugin.API_VERSION`），和上表的三套数字都不是一回事，
+   报告与运维文档里不要混用。`plugin.minimumAgentVersion` 则是**产品真正依赖的底座版本**
+   （现为 `1.2.0`），`deploy-check.sh` 断言它不高于暂存的 agent。
 
 > **这一节与第二、七节的关系（必须一起读）**：以上校验保证的是「**目录内部自洽、且与它旁边
 > 那个 agent 同源**」。它**不能**证明「旁边那个 agent 与产品编译时用的 api 是同一版」——
@@ -1779,7 +1784,8 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
       `README.zh-CN.md` 坐标段同步。（产品 `e2f10e6`）
 - [x] 版本号：首次对外定 `0.1.0`（`0.0.1` 是内部演示号），三件产品 jar（agent /
       collector / triage）同版，`plugin.version` 同步为 `0.1.0`；`plugin.properties` 的
-      `apiVersion`/`minimumAgentVersion` 是插件契约版本，保持 `1.0.0`（§6.4 #4）。
+      `apiVersion` 是插件契约版本，保持 `1.0.0`；`minimumAgentVersion` 声明真实底座依赖，
+      三件均为 `1.2.0`（§6.4 #4）。
 - [x] 规则包（A1）：`config/default-rules.yml` 已随 `0.1.0` 发出——真实 Spring MVC 验证过的
       默认包（Spring 消息转换器 xss 汇 + `RestTemplate` ssrf 汇 + `HtmlUtils.htmlEscape` 净化器，
       全部为普通 `sinks:` 形态以走值级检查）。端到端证据见 §7.7 第 6 行：
