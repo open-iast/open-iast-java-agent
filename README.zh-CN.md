@@ -130,7 +130,10 @@ cat target/open-iast-findings.jsonl
    ```
 
 `taint=true` 是必须的：没有它，JDK 字符串/进程的污点传播不会生效。不提供规则包时，
-产品仍会对底座内置的 SQL、命令执行等汇做默认分级。
+产品仍会对底座内置的 SQL、命令执行等汇做默认分级。仓库自带一份面向真实 Spring MVC 应用的
+规则包 [`config/default-rules.yml`](config/default-rules.yml)：Spring 消息转换器上的 `xss` 汇、
+`RestTemplate` 上的 `ssrf` 汇，以及 `HtmlUtils.htmlEscape` 净化器；把 `rulesPath` 指向它或你
+自己的包即可。覆盖范围与边界见 [docs/rules.md](docs/rules.md)。
 
 ## 一条 finding 长什么样
 
@@ -170,6 +173,7 @@ cat target/open-iast-findings.jsonl
 | 模块图、finding 路径、传感器注册表与请求路由 | [docs/architecture.md](docs/architecture.md) |
 | 部署、运行、开关、如何读一条 finding | [docs/getting-started.md](docs/getting-started.md) |
 | 规则包格式（源、汇、净化器、传播器、标签、分级） | [docs/rules.md](docs/rules.md) |
+| 面向 Spring MVC 的默认规则包（覆盖范围、边界、如何验证） | [`config/default-rules.yml`](config/default-rules.yml)、[docs/rules.md § Default pack vs custom pack](docs/rules.md#default-pack-vs-custom-pack) |
 | 逐项切点能力审计（每个钩子落在 Weaver-Girl 的哪） + DongTai 差距分析 | [docs/capability-audit.md](docs/capability-audit.md) |
 | 污点传播引擎：分层、覆盖度、剩余缺口 | [docs/taint-engine.md](docs/taint-engine.md) |
 | 深潜：两大硬问题（区间放大、数据变形/断链） | [docs/taint-problems/](docs/taint-problems/README.md) |

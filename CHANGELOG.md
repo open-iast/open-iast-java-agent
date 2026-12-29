@@ -121,6 +121,18 @@ values stay at `1.0.0` — they are the plugin contract, not the jar version
   `FEISHU_WEBHOOK_SECRET`) — this repository is public and contains neither. A run without
   secrets (a fork PR) skips the notification instead of failing; the script never fails the
   job it reports on.
+- **A shipped default rule pack** (`config/default-rules.yml`), closing the release-readiness
+  §7.5 A1 gap: out of the box a real Spring MVC application now gets an `xss` sink on Spring's
+  body writer (`AbstractMessageConverterMethodProcessor#writeWithMessageConverters`) and `ssrf`
+  sinks on the ten String-URL `RestTemplate` methods, plus an `HtmlUtils.htmlEscape`
+  sanitiser. Every entry is a plain `sinks:` rule rather than `sensor`/`callSite`, because only
+  the interceptor form runs the product's value-level checks (`hasMarkupInTaint`,
+  `hasAttackerHost`) and its tag table — the sensor form reports encoded responses and
+  whitelisted URLs. `path-traversal`, `redirect` and `template` are left to custom packs,
+  with the reasons written in the pack and in `docs/rules.md` § "Default pack vs custom pack".
+  `scripts/ci/default-rules-smoke.sh` proves the pack end to end against the Spring fixture
+  (12 interceptors, xss and ssrf findings, four silent safe routes, the base's SQL sink intact);
+  both demo launchers gained a `RULES_PATH` override so the pack can be run against them.
 
 ## [0.0.1] — 2026-12-16
 

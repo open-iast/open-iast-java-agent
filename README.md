@@ -141,7 +141,11 @@ Each request produces a graded finding. Full deployment instructions:
    ```
 
 `taint=true` is required: without it, JDK String/process taint propagation is not woven. With no
-rule pack, the product still grades the base's built-in SQL, command and other sinks.
+rule pack, the product still grades the base's built-in SQL, command and other sinks. The
+repository ships one pack for real Spring MVC applications — [`config/default-rules.yml`](config/default-rules.yml)
+adds an `xss` sink on Spring's body writer, `ssrf` sinks on `RestTemplate`, and an
+`HtmlUtils.htmlEscape` sanitiser; point `rulesPath` at it or at your own pack. Its coverage and
+boundaries are in [docs/rules.md](docs/rules.md#default-pack-vs-custom-pack).
 
 ## Reading a finding
 
@@ -183,6 +187,7 @@ rule pack, the product still grades the base's built-in SQL, command and other s
 | Plugin-open taint store, console-edited cut-points, agent pull + hot reload | [docs/plugin-hooks.md](docs/plugin-hooks.md) |
 | Deploy, run, switches, how to read a finding | [docs/getting-started.md](docs/getting-started.md) |
 | Rule pack format (sources, sinks, sanitisers, propagators, tags, grading) | [docs/rules.md](docs/rules.md) |
+| The shipped default pack for Spring MVC (coverage, boundaries, how to verify) | [`config/default-rules.yml`](config/default-rules.yml), [docs/rules.md § Default pack vs custom pack](docs/rules.md#default-pack-vs-custom-pack) |
 | Per-cut capability audit (every hook on Weaver-Girl) + DongTai gap analysis | [docs/capability-audit.md](docs/capability-audit.md) |
 | Taint propagation engine: layers, coverage, remaining gaps | [docs/taint-engine.md](docs/taint-engine.md) |
 | Deep dive: the two hard taint problems — amplification & deformation/breaks | [docs/taint-problems/](docs/taint-problems/README.md) |

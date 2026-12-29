@@ -34,6 +34,62 @@ grader:       # how to grade the base's own sinks (SQL, command execution)
 A malformed entry is skipped and reported in the plugin log; one bad rule does not stop the
 pack from loading.
 
+## Default pack vs custom pack
+
+The plugin ships one rule pack: [`config/default-rules.yml`](../config/default-rules.yml). When
+`plugins.open-iast.rulesPath` names no file — or names one that cannot be read — the plugin logs
+a warning and runs on the built-in catalogue alone, which is the base's SQL and command-execution
+sinks plus their grading. The shipped pack adds what the built-in catalogue cannot express today:
+the two framework families below. A *custom* pack is a different file that the application names;
+it is merged over the built-in catalogue, not replacing it.
+
+### What the default pack covers
+
+| family | rule shape | why this call site | what keeps it silent |
+| --- | --- | --- | --- |
+| `xss` | `AbstractMessageConverterMethodProcessor#writeWithMessageConverters` (plain `sinks:` entry) | the single body writer behind every `@ResponseBody` and `ResponseEntity` in Spring MVC; the value written is `P0` | `SinkChecker`'s markup check (`hasMarkupInTaint`) plus the pack's own `html-encoded` sanitiser (`HtmlUtils.htmlEscape`), so an encoded response is not reported |
+| `ssrf` | the ten String-URL `RestTemplate` methods (`getForObject`, `getForEntity`, `postForObject`, `postForEntity`, `put`, `delete`, `headForHeaders`, `optionsForAllow`, `exchange`, `execute`), each with the URL as `P0` | the outbound HTTP client nearly every Spring service calls; whichever verb the call uses, an attacker-chosen URL is the vulnerability | `SinkChecker.hasAttackerHost`: the URL's host must be inside a tainted slice, so a route that composes the URL against a constant host stays silent |
+
+Both families are **plain `sinks:` rules** — neither `sensor: true` nor `callSite: true`. That is
+not stylistic: the base's sensor and call-site emit paths bypass the product's value-level
+`SinkChecker` and tag table, so a sensor-form pack would report every encoded response and every
+whitelisted URL. The interceptor form (`SinkInterceptor`, an after-the-call check) is the one that
+can consult those checks. A custom pack that needs "check the argument before the body runs"
+semantics still uses `sensor: true` — it just cannot also have the value-level checks.
+
+It ships no `grader:` block on purpose: the base's SQL and command-execution sinks are graded by
+the built-in catalogue already, and re-grading them here would mean two places to change.
+
+### Known boundaries (what it deliberately does not cover)
+
+- **`path-traversal` / `file-write`** — a rule for the JDK's own path constructors fires on
+  benign names like `hello.txt`, and the `hasTraversalInTaint` check (`file-write` only) is not
+  enough to make the rule useful without the application's real file entry point. A custom pack
+  names the entry point it actually has.
+- **`redirect`** — the target of every `sendRedirect` that an application builds from a request
+  value is attacker data; routes that validate it first are the exception, and they are the
+  application's to name (as a sanitiser) in a custom pack.
+- **`template`** — an output-encoding propagation family, not a single sink; the base's SQL and
+  command sinks already cover evaluation. A rule for a template engine's render call fires on any
+  request string.
+- **Sources beyond the request envelope** (JSON binders, decoders) and **application-specific
+  sinks** are custom-pack territory by definition: the pack cannot know the application's classes.
+
+### Verifying the pack against a real Spring MVC app
+
+`scripts/ci/default-rules-smoke.sh` launches the Spring fixture with
+`RULES_PATH=config/default-rules.yml` and asserts the pack end to end: twelve interceptors
+register with no malformed entry, `/orders/direct` reports `xss` from the framework writer,
+`/orders/fetch` reports `ssrf` from `RestTemplate`, the three safe neighbours
+(`/orders/direct-safe`, `/orders/fetch-safe`, `/orders/safe`) and `/orders/ping` stay silent, and
+the base's SQL sink still fires on `/orders/search`. Run it after editing the pack.
+
+To try the pack against the fixture by hand:
+
+```bash
+RULES_PATH=config/default-rules.yml ./run-spring-demo.sh
+```
+
 ## Sources
 
 The base already captures the request envelope (parameters, headers, cookies, URI/path/query).

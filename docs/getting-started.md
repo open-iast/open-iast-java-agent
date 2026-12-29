@@ -47,13 +47,19 @@ triage/target/open-iast-triage-0.1.0.jar        # the optional decision layer
    ```
 
 3. Point the product at a rule pack (optional — without one it still grades the base's SQL
-   and command sinks):
+   and command sinks). The repository ships a ready-made pack for real Spring MVC applications,
+   [`config/default-rules.yml`](../config/default-rules.yml) — it adds an `xss` sink on Spring's
+   body writer and `ssrf` sinks on `RestTemplate`, with an `HtmlUtils.htmlEscape` sanitiser.
+   Point `rulesPath` at it, or at a custom pack of your own:
 
    ```bash
    java -javaagent:weaver-girl-agent.jar=plugins=/path/to/plugins,taint=true \
-        -Dweavergirl.plugin.open-iast.rulesPath=/path/to/rules.yml \
+        -Dweavergirl.plugin.open-iast.rulesPath=/path/to/config/default-rules.yml \
         -jar your-app.jar
    ```
+
+   What it covers and what it deliberately leaves to a custom pack is in
+   [Rules § Default pack vs custom pack](rules.md#default-pack-vs-custom-pack).
 
 4. Findings land in `open-iast-findings.jsonl` (one JSON object per line), or override:
 
@@ -77,10 +83,20 @@ and it uses that checkout's `weaver-girl-agent/target`. There is no default path
 `WEAVER_ROOT` it resolves the agent and the capability jars from Maven at the coordinates in
 the root pom, so a fresh clone runs with nothing else set up.
 
+The same fixture exists in a Spring MVC shape (`run-spring-demo.sh`, port 18081); it runs the
+fixture's own pack by default, and `RULES_PATH` swaps in the shipped default pack. The shipped
+pack's own end-to-end check does that and asserts both the fires and the silences:
+
+```bash
+RULES_PATH=config/default-rules.yml ./run-spring-demo.sh
+./scripts/ci/default-rules-smoke.sh
+```
+
 Then:
 
 ```bash
 curl "http://127.0.0.1:18080/greet?name=<script>alert(1)</script>"     # XSS
+
 curl "http://127.0.0.1:18080/search?q=1' UNION SELECT * FROM users"    # SQL injection
 curl "http://127.0.0.1:18080/exec?cmd=whoami"                          # command injection
 curl "http://127.0.0.1:18080/order?id=7"                               # IDOR (un-sanitised id)

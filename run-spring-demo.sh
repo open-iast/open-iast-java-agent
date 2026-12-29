@@ -97,6 +97,43 @@ CONFIG="spring-demo/target/iast-spring.yml"
 mkdir -p "$(dirname "$CONFIG")"
 sed -e "s#DEMO_ROOT#$PWD#g" spring-demo/src/main/resources/weaver-spring-demo.yml > "$CONFIG"
 
+# RULES_PATH points the fixture at a different rule pack (the default pack's own verification
+# runs it against config/default-rules.yml). It rewrites only the rulesPath line of the generated
+# config, so the finding-file path and the other plugin settings stay exactly as the fixture ships
+# them — and an empty RULES_PATH leaves the config byte-identical to before.
+if [ -n "${RULES_PATH:-}" ]; then
+  rules_abs="$RULES_PATH"
+  case "$rules_abs" in
+    /*) ;;
+    *) rules_abs="$PWD/$rules_abs" ;;
+  esac
+  if [ ! -f "$rules_abs" ]; then
+    echo "ERROR: RULES_PATH=$RULES_PATH does not name a file (resolved to $rules_abs)" >&2
+    exit 1
+  fi
+  # The rule path is substituted into YAML unquoted, so it must not contain a newline (the only
+  # realistic hazard is a Windows path; this script is POSIX-only) and must not contain `#`, which
+  # YAML would start a comment with. Refuse both rather than silently rewriting a truncated or
+  # commented-out rule path.
+  case "$rules_abs" in
+    *"#"*)
+      echo "ERROR: RULES_PATH=$rules_abs contains '#'; YAML would cut the value there" >&2
+      exit 1
+      ;;
+    *'
+'*)
+      echo "ERROR: RULES_PATH must not contain a newline" >&2
+      exit 1
+      ;;
+  esac
+  awk -v rules="$rules_abs" '
+    /rulesPath:/ { sub(/rulesPath:.*/, "rulesPath: " rules); }
+    { print }
+  ' "$CONFIG" > "$CONFIG.rules"
+  mv "$CONFIG.rules" "$CONFIG"
+  echo "Rule pack overridden: rulesPath: $rules_abs"
+fi
+
 if [ "${DEPLOY_CHECK:-1}" != "0" ]; then
   ./scripts/ci/deploy-check.sh "$PLUGIN_DIR" --version "$WEAVER_NUMBER" \
     --agent-jar "$AGENT_JAR" --product-version "$PRODUCT_VERSION" \

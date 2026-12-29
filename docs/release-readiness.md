@@ -1780,8 +1780,11 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
 - [x] 版本号：首次对外定 `0.1.0`（`0.0.1` 是内部演示号），三件产品 jar（agent /
       collector / triage）同版，`plugin.version` 同步为 `0.1.0`；`plugin.properties` 的
       `apiVersion`/`minimumAgentVersion` 是插件契约版本，保持 `1.0.0`（§6.4 #4）。
-- [ ] 规则包（A1）：附一份**真实 Spring MVC 验证过**的默认包，或明写「用户须自备规则包」。
-      `spring-demo/src/main/resources/spring-demo-rules.yml` 已证明形态可复用。（由 T2 闭环）
+- [x] 规则包（A1）：`config/default-rules.yml` 已随 `0.1.0` 发出——真实 Spring MVC 验证过的
+      默认包（Spring 消息转换器 xss 汇 + `RestTemplate` ssrf 汇 + `HtmlUtils.htmlEscape` 净化器，
+      全部为普通 `sinks:` 形态以走值级检查）。端到端证据见 §7.7 第 6 行：
+      `scripts/ci/default-rules-smoke.sh` 全绿（12 个 interceptor、两族 finding、四条安全路由静默、
+      底座 SQL 汇不受影响）。覆盖范围与已知边界写在 `docs/rules.md` §"Default pack vs custom pack"。
 - [x] 按最终读数重写 `docs/release-readiness.md` §7（本节）；`KNOWN-ISSUES` #6/#9 按 §3.10
       口径与 `v1.2.0` 底座形态更新。
 - [x] tag 前四份证据：`mvn -o clean install` 全绿、`demo-smoke.sh`、`spring-demo-smoke.sh`、
@@ -1834,6 +1837,7 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
 | 3 | servlet 靶场（端口 19291） | `PORT=19291 bash scripts/ci/demo-smoke.sh` | `[demo-smoke] findings: 19`；14 条 `ok` 断言（11 `expect_rule` + 3 必须沉默）；`all assertions passed`，`EXIT=0` |
 | 4 | Spring MVC 靶场（端口 18181） | `PORT=18181 bash scripts/ci/spring-demo-smoke.sh` | `[spring-smoke] findings: 5`；`all assertions passed`，`EXIT=0`（`sql-injection @ /orders/search`、`xss @ /orders/greet`） |
 | 5 | 生产可用性压测（三种模式配对 + 2 万攻击长跑） | `N=20000 C=32 REP=3 WEAVER_GROUP_ID=com.github.weaver-girl.weaver-girl ./scripts/ci/bench-load.sh` | `EXIT=0`。配对中位数（req/s off→base→on）：`ping 11075.5→2241.8→2666.0`、`safe 6803.2→2606.6→2246.3`、`search 7936.0→2598.3→2381.3`；base→on 产品层每请求开销 `ping -2.27 ms（噪声内）`、`safe +1.97 ms`、`search +1.12 ms`；长跑 `20000 findings / 20000 requests`、`Failed 0/20000`、`-Xmx512m`、`RSS 1091120 kB`、`errors=0`、进程存活 |
+| 6 | 默认规则包端到端（T2，闭掉 §7.2 A1） | `PORT=18198 ./scripts/ci/default-rules-smoke.sh`（`RULES_PATH=config/default-rules.yml`） | `EXIT=0`：`12 interceptor definition(s) registered from config/default-rules.yml`；`/orders/direct -> xss`（`AbstractMessageConverterMethodProcessor.writeWithMessageConverters`）、`/orders/fetch -> ssrf`（`RestTemplate.execute`）；`/orders/direct-safe`、`/orders/fetch-safe`（两种 URL 形态）、`/orders/safe`、`/orders/ping` 全静默；`/orders/search -> sql-injection`（底座汇不被规则包破坏）；`findings: 3`、`all assertions passed` |
 
 压测时的宿主读数：32 核，`loadavg before 68.15 75.42 73.18 / after 78.10 78.82 75.01`
 （ 55→48 个登录用户），磁盘低水位 `4 103 272 KB`。与 §5.1 的口径相同：读数只能当“共享

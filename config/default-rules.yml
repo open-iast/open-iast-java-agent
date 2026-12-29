@@ -1,0 +1,158 @@
+# Open IAST default rule pack: what a real application gets when it does not write its own rules.
+#
+# Two families ship today, both reaching a sink through a method a Spring application really calls:
+#
+#   xss  — attacker text handed to Spring MVC's message-converter body writer.
+#   ssrf — attacker text used as the outbound URL of a Spring RestTemplate call.
+#
+# Why the plain `sinks:` form (neither `sensor: true` nor `callSite: true`):
+#
+#   * A plain sink rule becomes the product's `SinkInterceptor` (an after-the-call check), which
+#     runs the product's value-level `SinkChecker` and its tag table. Those checks are what keep
+#     the pack from reporting every request that carries a request value:
+#       - `xss` requires markup still present (`hasMarkupInTaint`), so a value the application
+#         encoded — `HtmlUtils.htmlEscape` is named as a sanitiser below — stays silent;
+#       - `ssrf` requires the URL's host inside a tainted slice (`hasAttackerHost`), so a route
+#         that resolves the caller's input against a constant host stays silent.
+#     `sensor: true` weaves `Taint.sink` into the method body through the base, and the base's
+#     emit path has no value-level check: a tainted-but-encoded value would still be reported.
+#     `callSite: true` goes through the same base emit from the caller's hook. Neither can consult
+#     the product's checks, so the honest form for a default pack is the interceptor form.
+#   * The methods named below are framework classes. The base's class filter does not exclude
+#     `org.springframework` (only java.lang, java.util.regex, sun., jdk.internal., com.sun. and the
+#     base's own packages), so a rule naming one of them is woven — verified end to end by
+#     `scripts/ci/default-rules-smoke.sh` against the Spring fixture.
+#
+# Known boundaries (also stated in "Default pack vs custom pack" in docs/rules.md):
+#
+#   * path-traversal is not shipped: a rule for the JDK's own path constructors would fire on
+#     `hello.txt`-shaped values that no one exploits, and the product's `hasTraversalInTaint`
+#     check needs the application's real file entry point named. A custom pack can add it.
+#   * redirect is not shipped for the same reason: the target of `sendRedirect` is attacker data
+#     in every caller who builds it from a request value, and a route that validates it first is
+#     the exception a custom pack would name as a sanitiser.
+#   * template is an output-encoding family: the base's SQL/command sinks already cover evaluation
+#     sinks; a rule for a template engine's render call would fire on any request string.
+#
+# Every rule is additive to the base's own catalogue: the base's SQL/command sinks are active with
+# or without this pack (their grading lives in the default catalogue, so no `grader:` block is
+# needed here). What a custom pack adds is grading overrides and application-specific sinks; see
+# `config/demo-rules.yml` for that shape.
+#
+# How to use: point the plugin's `rulesPath` at this file, e.g.
+#   plugins.open-iast.rulesPath: config/default-rules.yml
+# Both demo launchers accept an override (`RULES_PATH=config/default-rules.yml`).
+
+sinks:
+  # ---- xss ----
+  # Spring MVC's body writer. P0 is the value being written (the handler's returned body).
+  # `RequestResponseBodyMethodProcessor` (the `@ResponseBody` shape) and every other
+  # `AbstractMessageConverterMethodProcessor` subclass share this implementation, so one rule
+  # covers plain String bodies and `ResponseEntity` JSON bodies alike.
+  - id: default-xss-response-body
+    className: org.springframework.web.servlet.mvc.method.annotation.AbstractMessageConverterMethodProcessor
+    methodName: writeWithMessageConverters
+    sinkKind: xss
+    severity: HIGH
+    positions: [P0]
+    description: "Attacker text written to a Spring MVC response body without encoding."
+
+  # ---- ssrf ----
+  # RestTemplate's String-URL entry points. Every one of them names the URL as its first parameter;
+  # the attacker choosing that URL is the vulnerability, whatever method the call uses. The
+  # checks in `SinkChecker.hasAttackerHost` read the host of the value, so a route that builds the
+  # URL against a constant host stays silent.
+  - id: default-ssrf-get
+    className: org.springframework.web.client.RestTemplate
+    methodName: getForObject
+    sinkKind: ssrf
+    severity: HIGH
+    positions: [P0]
+    description: "Attacker text used as an outbound GET URL (SSRF)."
+
+  - id: default-ssrf-get-entity
+    className: org.springframework.web.client.RestTemplate
+    methodName: getForEntity
+    sinkKind: ssrf
+    severity: HIGH
+    positions: [P0]
+    description: "Attacker text used as an outbound GET URL (SSRF)."
+
+  - id: default-ssrf-post
+    className: org.springframework.web.client.RestTemplate
+    methodName: postForObject
+    sinkKind: ssrf
+    severity: HIGH
+    positions: [P0]
+    description: "Attacker text used as an outbound POST URL (SSRF)."
+
+  - id: default-ssrf-post-entity
+    className: org.springframework.web.client.RestTemplate
+    methodName: postForEntity
+    sinkKind: ssrf
+    severity: HIGH
+    positions: [P0]
+    description: "Attacker text used as an outbound POST URL (SSRF)."
+
+  - id: default-ssrf-put
+    className: org.springframework.web.client.RestTemplate
+    methodName: put
+    sinkKind: ssrf
+    severity: HIGH
+    positions: [P0]
+    description: "Attacker text used as an outbound PUT URL (SSRF)."
+
+  - id: default-ssrf-delete
+    className: org.springframework.web.client.RestTemplate
+    methodName: delete
+    sinkKind: ssrf
+    severity: HIGH
+    positions: [P0]
+    description: "Attacker text used as an outbound DELETE URL (SSRF)."
+
+  - id: default-ssrf-head
+    className: org.springframework.web.client.RestTemplate
+    methodName: headForHeaders
+    sinkKind: ssrf
+    severity: HIGH
+    positions: [P0]
+    description: "Attacker text used as an outbound HEAD URL (SSRF)."
+
+  - id: default-ssrf-options
+    className: org.springframework.web.client.RestTemplate
+    methodName: optionsForAllow
+    sinkKind: ssrf
+    severity: HIGH
+    positions: [P0]
+    description: "Attacker text used as an outbound OPTIONS URL (SSRF)."
+
+  - id: default-ssrf-exchange
+    className: org.springframework.web.client.RestTemplate
+    methodName: exchange
+    sinkKind: ssrf
+    severity: HIGH
+    positions: [P0]
+    description: "Attacker text used as an outbound URL (SSRF)."
+
+  - id: default-ssrf-execute
+    className: org.springframework.web.client.RestTemplate
+    methodName: execute
+    sinkKind: ssrf
+    severity: HIGH
+    positions: [P0]
+    description: "Attacker text used as an outbound URL (SSRF)."
+
+sanitizers:
+  # Spring's own HTML encoder. Encoding the finished text with it (and returning that value) proves
+  # the response is not a reflected-XSS sink: the tag the sanitiser stamps is in the xss sink's
+  # disallowed set, so the sink stays silent. It does not silence the ssrf family: HTML encoding
+  # leaves a URL's authority intact, and the tag table reflects that.
+  #
+  # The tag is stamped on the value the method returns, so the safe shape is
+  # `return HtmlUtils.htmlEscape("hello, " + name + "!")` — encoding a fragment and then
+  # concatenating produces a fresh string the sanitiser never saw.
+  - id: default-html-escape
+    className: org.springframework.web.util.HtmlUtils
+    methodName: htmlEscape
+    tag: html-encoded
+    description: "Spring's HTML encoder proves the response is not a reflected-XSS sink."
