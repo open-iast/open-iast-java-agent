@@ -1771,20 +1771,21 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
 
 **② 产品（本仓库）**
 
-- [ ] 工作区改动合入 `main`（`taint-persistence`、`CollectorRemote` 已在 `fc7da22`）：
+- [x] 工作区改动合入 `main`（`taint-persistence`、`CollectorRemote` 已在 `fc7da22`）：
       `core/hooks/`、`CallSiteTracker`、`MemoryBudget`、`ConsoleRuleFactory`、`StoreEngine` 的
       flow path、`store/Op*`、`collector` 的 spool 测试、`store/TierBoundaryTest` 等。
+      （2026-12-29 `git status` 干净，`mvn -o clean install` 368 测试全绿）
 - [x] 根 pom `weaver-girl.version` 改 `v1.2.0`；`run-demo.sh` 默认坐标同步；`README.md` /
       `README.zh-CN.md` 坐标段同步。（产品 `e2f10e6`）
 - [x] 版本号：首次对外定 `0.1.0`（`0.0.1` 是内部演示号），三件产品 jar（agent /
       collector / triage）同版，`plugin.version` 同步为 `0.1.0`；`plugin.properties` 的
       `apiVersion`/`minimumAgentVersion` 是插件契约版本，保持 `1.0.0`（§6.4 #4）。
 - [ ] 规则包（A1）：附一份**真实 Spring MVC 验证过**的默认包，或明写「用户须自备规则包」。
-      `spring-demo/src/main/resources/spring-demo-rules.yml` 已证明形态可复用。
+      `spring-demo/src/main/resources/spring-demo-rules.yml` 已证明形态可复用。（由 T2 闭环）
 - [x] 按最终读数重写 `docs/release-readiness.md` §7（本节）；`KNOWN-ISSUES` #6/#9 按 §3.10
       口径与 `v1.2.0` 底座形态更新。
-- [ ] tag 前四份证据：`mvn -o clean install` 全绿、`demo-smoke.sh`、`spring-demo-smoke.sh`、
-      `N=20000 ./scripts/ci/bench-load.sh`；日志附发布页。
+- [x] tag 前四份证据：`mvn -o clean install` 全绿、`demo-smoke.sh`、`spring-demo-smoke.sh`、
+      `N=20000 ./scripts/ci/bench-load.sh`；日志附发布页。（2026-12-29 重跑，读数见 §7.7）
 
 **③ 发布物与部署**
 
@@ -1819,3 +1820,55 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
 | ② 阻断项每条可复现、与 `KNOWN-ISSUES` 去重/交叉引用 | 7.2：B1–B5 + A1–A4 + K1/K2，每条给命令与实际输出；末尾一段做 #1–#15 去重 | `base-api.sh check` / `git grep HEAD` / `mvn -o clean compile` / `git clone` 的原文都在各条里；B5 的「污染 jar sha1」可复核 |
 | ③ 明确结论 + 发布 checklist（版本、tag、坐标、规则包、插件清单） | 7.3「现在不能发」+ 7.5 四段 checklist | 7.5 给出 `v1.2.0`、`com.github.weaver-girl.weaver-girl:*:v1.2.0`、产品 `0.1.0`、8 件插件表、`deploy-check --version 1.2.0` |
 | ④ `mvn -o clean install` 全绿 | 7.4 第 5 行（工作区 + 环境内底座 732/0/0/0）与第 2 行（`fc7da22` 干净克隆 + 环境内底座 306/0/0/0） | 同一命令的两种代码范围；红线在 7.4 第 1/4/6/7 行，按 B1–B3、B5 解释 |
+
+### 7.7 最终复核（2026-12-29，HEAD `184affc`）
+
+§7.6 之后 code 已全部落到 `main`（`184affc release: the product moves to 0.1.0`，
+发版动作就是最后一次内容提交）。本节是**发 tag 前的最后一次实测**，命令、输出与宿主读数
+原样记录，不复述 §7.4/§7.2 的旧结论。四项证据的日志同时随 Release 附出。
+
+| # | 证据 | 命令 | 真实输出 |
+| --- | --- | --- | --- |
+| 1 | 全量构建 + 测试（默认 JitPack 坐标 `com.github.weaver-girl.weaver-girl:*:v1.2.0`，离线 `mvn -o`） | `mvn -o clean install -Djacoco.skip=true -Dspotbugs.skip=true -Dcheckstyle.skip=true` | `BUILD SUCCESS`，`EXIT=0`，三件产品 jar 同版 `0.1.0`（agent 647274 B / collector 171699 B / triage 119942 B）；81 份 surefire 报告，**tests=368 failures=0 errors=0 skipped=0** |
+| 2 | 底座 API 门禁 | `./scripts/ci/base-api.sh check ~/.m2/…/weaver-girl-api-v1.2.0.jar` | `[base-api] OK: all 72 symbols this product uses are present in weaver-girl-api-v1.2.0.jar`，`EXIT=0`；jar sha1 `b1f31a15…`、509067 B（与 §7.4 同一份构件） |
+| 3 | servlet 靶场（端口 19291） | `PORT=19291 bash scripts/ci/demo-smoke.sh` | `[demo-smoke] findings: 19`；14 条 `ok` 断言（11 `expect_rule` + 3 必须沉默）；`all assertions passed`，`EXIT=0` |
+| 4 | Spring MVC 靶场（端口 18181） | `PORT=18181 bash scripts/ci/spring-demo-smoke.sh` | `[spring-smoke] findings: 5`；`all assertions passed`，`EXIT=0`（`sql-injection @ /orders/search`、`xss @ /orders/greet`） |
+| 5 | 生产可用性压测（三种模式配对 + 2 万攻击长跑） | `N=20000 C=32 REP=3 WEAVER_GROUP_ID=com.github.weaver-girl.weaver-girl ./scripts/ci/bench-load.sh` | `EXIT=0`。配对中位数（req/s off→base→on）：`ping 11075.5→2241.8→2666.0`、`safe 6803.2→2606.6→2246.3`、`search 7936.0→2598.3→2381.3`；base→on 产品层每请求开销 `ping -2.27 ms（噪声内）`、`safe +1.97 ms`、`search +1.12 ms`；长跑 `20000 findings / 20000 requests`、`Failed 0/20000`、`-Xmx512m`、`RSS 1091120 kB`、`errors=0`、进程存活 |
+
+压测时的宿主读数：32 核，`loadavg before 68.15 75.42 73.18 / after 78.10 78.82 75.01`
+（ 55→48 个登录用户），磁盘低水位 `4 103 272 KB`。与 §5.1 的口径相同：读数只能当“共享
+负载下的相对差”读，三个模式同起、两次刷一遍、取中位数就是为这个噪声设计的。
+
+**本次复核顺手做掉的仓库卫生项**：仓库根在多次 `run-demo.sh` 后残留 **148 个
+`tomcat.<port>/work/Tomcat/...` 空目录骨架**（底座原生层按 `java.io.tmpdir` 解压，根目录
+被当作 tmp 时就会落在这）。这些目录全是空的（`find tomcat.* -type f` = 0 个文件），既不
+在 `.gitignore` 里也不是发布物的一部分，但会让 `git status` 看起来不干净、也让目录归档多出
+零碎。已加 `.gitignore` 规则 `tomcat.*/` 并自底向上删除（`find tomcat.* -type f` 为 0，
+`git status --short` 现在只剩预期改动）。**这一类问题不会再出现**，因为规则已经覆盖。
+
+**本次复核发现的、需要写进发版说明的边界（不是阻断项）**：
+
+1. **call-site 汇在本轮没有被端到端验证**。规则层 `callSite: true` 的解析、映射
+   （`SinkSensors.callSiteSensors` → `PluginContext.registerCallSiteSensor`）都在，底座
+   `CallSiteSensor` API 也在 `v1.2.0`（§7.4 的 72 符号里）。但两条 **真实**汇——JDK 的
+   `Runtime.exec`（命令注入的另一路）和 `URL.openConnection`（SSRF 的另一路）——只在 demo
+   里被注释掉（`weaver-girl-requirements.md`「⛔ 阻塞于 R2」），demo 用的是自己的 helper
+   类走 `callSite` 形态。首发的出厂说明因此写成：**命令执行与 SSRF 靠底座自带的
+   `CommandExecutionSink` / JDK 原生汇**（demo-smoke 的 `command-injection`、`ssrf` 即是
+   证据）；`callSite` 规则用于“库类汇”的自定义扩展，已验证织入正确、行为可控，但**厂商
+   JDK 汇的覆盖不是本轮证据的一部分**。KNOWN-ISSUES 与 README 不需要改（它们没宣称覆盖
+   JDK call-site），只有 Release Notes 的措辞要说清。
+
+2. **console 测试栈上的 `agent.service_name` 为 NULL**，而 finding 行带 `serviceName`。
+   collector 的 `agentJson` 明明送了 `serviceName`（`CollectorPlugin.java:634`），console 的
+   `IngestPipeline` 也把它当 `ticket.serviceName()` 传给 writer（`IngestPipeline.java:150`），
+   并顺带把 agent 的 `appName`/`host` 写进服务层级（`IngestWriter.java:97-99`）。但
+   `IngestWriter.describeAgent()` 的 SQL 只更新 `host_name / app_name / app_version /
+   product_version`（`IngestWriter.java:175-180`）——**`service_name` 列没有任何写入**。
+   这是 console 仓库（独立仓库、当次不允许改）的一个 bug，不是本仓库缺陷；本仓库的报送
+   字段是对的。T3 会以可复现的 DB 读数把这条交给 console 侧修，并在本仓库的链路文档里
+   写清“哪些列是 agent 送、哪些列是 console 派生”。
+
+3. `wire protocol` 一个细节：`dropped` 只在“过载丢 oldest”才 >0；T3 会构造真实过载验证
+   console 的 `dropped_total` 与 agent 的 `CollectorRemote.droppedSinceLastReport()` 对得上，
+   以及 spool 回放不重复计数。

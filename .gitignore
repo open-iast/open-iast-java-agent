@@ -3,6 +3,11 @@ target/
 __pycache__/
 *.class
 
+# The base agent's native layer extracts itself into a per-JVM tmpdir; on hosts that point
+# java.io.tmpdir at the working directory (or when the demo is launched from the repo root),
+# every run leaves an empty `tomcat.<port>/work/...` skeleton here. Ignore and clean them.
+tomcat.*/
+
 # The demo stages/launches produce these under target/, but guard the root too.
 open-iast-findings.jsonl
 open-iast-triage.jsonl
