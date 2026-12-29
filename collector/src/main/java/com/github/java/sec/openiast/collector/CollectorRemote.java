@@ -296,8 +296,9 @@ final class CollectorRemote {
   /**
    * Spill the buffered findings and routes to the spool file. Called at shutdown: an application
    * redeploy in the middle of a console outage would otherwise lose the window the in-memory
-   * buffer was holding. One entry per line — {@code F <json>} or {@code R <json>} — is a format
-   * a crash cannot half-write into something unparseable: a truncated last line is skipped.
+   * buffer was holding. One entry per tab-separated line — {@code D\t<dropped>},
+   * {@code F\t<json>} or {@code R\t<json>} — is a format a crash cannot half-write into
+   * something unparseable: a truncated last line is skipped on reload.
    */
   void spill() {
     if (spoolFile == null) {

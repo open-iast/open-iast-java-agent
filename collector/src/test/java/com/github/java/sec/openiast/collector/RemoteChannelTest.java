@@ -132,6 +132,50 @@ class RemoteChannelTest {
   }
 
   @Test
+  void theWireCarriesTheDroppedCounterOnlyWhenThereWasLoss() throws Exception {
+    // The console reads one set of field names; this pins the two optional keys. A body with no
+    // loss must not carry a "dropped" key (the console's null/0 handling is the same, but a
+    // always-present 0 would make "absent" untestable), and a body with loss must carry the count
+    // as a JSON number, or the console's Long field would fail to deserialise.
+    List<String> bodies = new CopyOnWriteArrayList<>();
+    com.sun.net.httpserver.HttpServer server =
+        com.sun.net.httpserver.HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+    server.createContext(
+        "/ingest",
+        exchange -> {
+          bodies.add(readBody(exchange.getRequestBody()));
+          exchange.sendResponseHeaders(200, 0);
+          exchange.getResponseBody().close();
+        });
+    server.start();
+    try {
+      CollectorRemote clean = new CollectorRemote(
+          "http://127.0.0.1:" + server.getAddress().getPort() + "/ingest", "oiak_test");
+      clean.add("{\"ruleId\":\"a\"}");
+      clean.addRoute("{\"path\":\"/orders/{id}\"}");
+      clean.flush();
+      String happy = bodies.get(0);
+      assertFalse(happy.contains("\"dropped\""), "no loss, no dropped key: " + happy);
+      assertTrue(happy.contains("\"routes\":["), "a collected route travels with the batch");
+
+      // Past the bound the oldest are dropped; the next POST reports the count once.
+      CollectorRemote overloaded = new CollectorRemote(
+          "http://127.0.0.1:" + server.getAddress().getPort() + "/ingest", "oiak_test");
+      for (int i = 0; i < CollectorRemote.MAX_PENDING + 3; i++) {
+        overloaded.add("{\"ruleId\":\"r" + i + "\"}");
+      }
+      overloaded.flush();
+      String firstAfterLoss = bodies.get(1);
+      assertTrue(
+          firstAfterLoss.contains("\"dropped\":" + 3 + ",")
+              || firstAfterLoss.contains("\"dropped\":" + 3 + "}"),
+          "the loss is reported as a number: " + firstAfterLoss);
+    } finally {
+      server.stop(0);
+    }
+  }
+
+  @Test
   void theBufferDropsTheOldestPastItsBoundAndCountsIt() {
     CollectorRemote remote = new CollectorRemote("http://127.0.0.1:1/ingest", "oiak_test");
     for (int i = 0; i < CollectorRemote.MAX_PENDING + 25; i++) {
