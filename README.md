@@ -196,6 +196,8 @@ boundaries are in [docs/rules.md](docs/rules.md#default-pack-vs-custom-pack).
 | `ai`: the generic AI foundation (LLM client + JEV-style decision engine) | [docs/ai.md](docs/ai.md) |
 | The base requirements this product raised (and their re-verification) | [docs/weaver-girl-requirements.md](docs/weaver-girl-requirements.md) |
 | CI jobs, demo assertions and the Feishu card (secrets stay in Actions) | [docs/ci.md](docs/ci.md) |
+| Agent → Console reporting chain: wire contract, measured readings, three calls | [docs/guides/2026-12-29-agent-to-console-chain.md](docs/guides/2026-12-29-agent-to-console-chain.md) |
+| Full documentation index | [docs/README.md](docs/README.md) |
 | Release history | [CHANGELOG.md](CHANGELOG.md) |
 | What is known broken in this version, and why | [KNOWN-ISSUES.md](KNOWN-ISSUES.md) |
 | The companion web console (ingest API + UI findings) | a separate repository, not yet public |

@@ -1863,16 +1863,26 @@ scope），后者是靶场「未纳入基线」而非「漏测」。首发出厂
    JDK 汇的覆盖不是本轮证据的一部分**。KNOWN-ISSUES 与 README 不需要改（它们没宣称覆盖
    JDK call-site），只有 Release Notes 的措辞要说清。
 
-2. **console 测试栈上的 `agent.service_name` 为 NULL**，而 finding 行带 `serviceName`。
-   collector 的 `agentJson` 明明送了 `serviceName`（`CollectorPlugin.java:634`），console 的
-   `IngestPipeline` 也把它当 `ticket.serviceName()` 传给 writer（`IngestPipeline.java:150`），
-   并顺带把 agent 的 `appName`/`host` 写进服务层级（`IngestWriter.java:97-99`）。但
-   `IngestWriter.describeAgent()` 的 SQL 只更新 `host_name / app_name / app_version /
-   product_version`（`IngestWriter.java:175-180`）——**`service_name` 列没有任何写入**。
-   这是 console 仓库（独立仓库、当次不允许改）的一个 bug，不是本仓库缺陷；本仓库的报送
-   字段是对的。T3 会以可复现的 DB 读数把这条交给 console 侧修，并在本仓库的链路文档里
-   写清“哪些列是 agent 送、哪些列是 console 派生”。
+2. **console 测试栈上的 `agent.service_name` 为 NULL**（T3 复跑后定性，读数见
+   [guides/2026-12-29-agent-to-console-chain.md](guides/2026-12-29-agent-to-console-chain.md) §4.1）。
+   collector 的 `agentJson` 确实送了 `serviceName`（`CollectorPlugin.java:634`，实抓报文
+   `target/t3-wire/captured.jsonl` 里 `"serviceName":"t3-wire-svc"` 在 `agent` 块）；console 的
+   `IngestPipeline.java:150` 也把它用来 `resolveService`，实测建出了 `service` 表行
+   （id=1 `chain-demo-svc`，host `local-server-001`）。但 `IngestWriter.describeAgent()`
+   （`IngestWriter.java:169-185`）的 UPDATE 只写 `host_name / app_name / app_version /
+   product_version`，**从不写 `agent.service_name`**（列在，实测 `select … from agent` 为 NULL）。
+   这是 console 仓库（独立仓库、当次只读）的冗余列未回填，不是本仓库缺陷；agent 送报字段
+   是对的，服务层级由 `service` 表 + finding `service_id` 正确表达。回归测试：
+   `RemoteExportTest.theWireCarriesTheServiceNameInTheAgentBlockTheConsoleDerivesServiceFrom`。
 
-3. `wire protocol` 一个细节：`dropped` 只在“过载丢 oldest”才 >0；T3 会构造真实过载验证
-   console 的 `dropped_total` 与 agent 的 `CollectorRemote.droppedSinceLastReport()` 对得上，
-   以及 spool 回放不重复计数。
+3. `dropped` 语义与 spool 回放已在**真实过载**下验证（读数见链路文档 §5）：`T3OverloadDriver`
+   12000 条对不可达 console → agent stdout `droppedSinceLastReport=2000`、spool
+   `D\t2000`+10000 行/3 182 007 B；`T3ReloadCheck` 回放 live console →
+   `agent.ingested_total 10055→20055`、`dropped_total 2000→4000`，**agent 丢 2000 与
+   console 记 2000 对得上，spool 回放不重复计数**。同一回放暴露 console 同批折叠丢计数
+   （目标行 `seen_count=20`，应 10000），属 console 侧缺陷，见链路文档 §4.2。
+
+4. 另有一处 console 侧缺陷在 T3 新暴露：共用汇点的两个路由因指纹不含路由而折叠进同一行，
+   upsert 更新 `payload` 但不同步 `uri`/`api_id`，于是 `/search-by-name` 行显示 `/format`
+   的 SQL（链路文档 §4.3，含 sha256 指纹复现）。本仓库为发版无改动；修复建议在链路文档
+   §8。

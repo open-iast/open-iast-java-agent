@@ -1,0 +1,53 @@
+# 文档索引
+
+本目录是 `open-iast-java-agent` 的长期文档。新增文档放入对应类别子目录
+（`plans/` `audits/` `design/` `ops/` `guides/` `notes/` `archive/`），
+文件名 `YYYY-MM-DD-<slug>.md`，并在这里补一行索引。`docs/` 根目录只保留本索引
+与历史遗留的单篇文档（迁移随下一次大改逐步收敛）。
+
+## 入门与总览
+
+| 文档 | 内容 |
+| --- | --- |
+| [getting-started.md](getting-started.md) | 安装、启动、第一条 finding |
+| [architecture.md](architecture.md) | 模块划分与数据流（插件的切点、污点、上报、研判） |
+| [weaver-girl-integration.md](weaver-girl-integration.md) | 与切面底座 weaver-girl 的分工与接入约定 |
+| [weaver-girl-requirements.md](weaver-girl-requirements.md) | 对底座 API 的需求清单与阻塞项 |
+
+## 规则与引擎
+
+| 文档 | 内容 |
+| --- | --- |
+| [rules.md](rules.md) | 规则 YAML 全字段、sink 目录、分级 |
+| [taint-engine.md](taint-engine.md) | 污点引擎的使用面：scope、切片、传播、汇 |
+| [taint-weaving-gaps.md](taint-weaving-gaps.md) | 织入覆盖缺口与已知边界 |
+| [taint-problems/](taint-problems/) | 按问题归档的污点传播缺陷记录 |
+
+## 能力与审计
+
+| 文档 | 内容 |
+| --- | --- |
+| [capability-audit.md](capability-audit.md) | 与 DongTai 等参考实现的能力对照与本方缺口 |
+| [open-source-audit.md](open-source-audit.md) | 开源发布前的审计记录 |
+| [release-readiness.md](release-readiness.md) | 发版标准、证据与边界说明（v0.1.0） |
+
+## 功能模块
+
+| 文档 | 内容 |
+| --- | --- |
+| [idor.md](idor.md) | IDOR 检测模型（身份-资源绑定、跨请求比对） |
+| [triage.md](triage.md) | 研判层（可利用性、误报、修复建议） |
+| [ai.md](ai.md) | AI 判定引擎的通用底座 |
+| [plugin-hooks.md](plugin-hooks.md) | TaintStore SPI 与 hook 规则热更新 |
+
+## 工程
+
+| 文档 | 内容 |
+| --- | --- |
+| [ci.md](ci.md) | CI 作业、门禁与通知 |
+
+## 指南
+
+| 文档 | 内容 |
+| --- | --- |
+| [guides/2026-12-29-agent-to-console-chain.md](guides/2026-12-29-agent-to-console-chain.md) | Agent → Console 上报链路：报文契约、实测读数、三处异常定性 |

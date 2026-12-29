@@ -182,6 +182,8 @@ cat target/open-iast-findings.jsonl
 | `ai`：通用 AI 底座（LLM 客户端 + JEV 式判定引擎） | [docs/ai.md](docs/ai.md) |
 | 底座需求单（本产品对 Weaver-Girl 提出的问题与复验） | [docs/weaver-girl-requirements.md](docs/weaver-girl-requirements.md) |
 | CI 作业、靶场断言与飞书通知（密钥只放 Actions Secrets） | [docs/ci.md](docs/ci.md) |
+| Agent → Console 上报链路：报文契约、实测读数、三处异常定性 | [docs/guides/2026-12-29-agent-to-console-chain.md](docs/guides/2026-12-29-agent-to-console-chain.md) |
+| 全部文档索引 | [docs/README.md](docs/README.md) |
 | 版本变更记录 | [CHANGELOG.md](CHANGELOG.md) |
 | 本版已知问题与原因 | [KNOWN-ISSUES.md](KNOWN-ISSUES.md) |
 
