@@ -51,7 +51,25 @@ console 侧编辑器只是把表达式当字符串存取，**不解析语法**�
 consoleUrl: ""            # 例如 http://console:8080
 consoleAgentKey: ""       # agent 的 bearer key
 hookSyncPeriodMs: 30000   # 0 = 只启动时拉一次
+# 以下两键不写 = 数万台机器现在跑的那个 30s 固定周期，行为逐字节不变：
+hookSyncBackoffMaxMs: 300000  # 失败时指数退避的上限；默认 = hookSyncPeriodMs（即不退避）
+hookSyncJitterRatio: 0.1      # 0..1，最多在延迟上再加这个比例的随机量；默认 0，只加不减
 ```
+
+**连接复用**：`ConsoleHookClient` **不自建连接池**——JDK 的 `HttpURLConnection` 自带按 host 的
+keep-alive 池，正常路径（200/304）本来就复用同一个 TCP（JDK 11/21 实测：3 次拉取 = 1 条 TCP）。
+真正会掉连接的是**错误应答不读 body 就 disconnect**（3 次 503 = 3 条 TCP）；现在失败路径先把
+error body 有界 drain（≤64KB）再 `disconnect()`，于是失败也复用连接（3 次 503 = 1 条 TCP）。
+单测 `ConsoleHookConnectionTest` 用手写 HTTP/1.1 服务器数 `accept()` 断言这一点——JDK 自带的
+`com.sun.net.httpserver` 在 JDK 19+ 不解析它写出的 keep-alive，用它数连接会得出相反的结论。
+
+**退避与抖动**：定时器从 `scheduleWithFixedDelay` 换成自链式调度（`tick()` 里
+`scheduler.schedule(tick, delay)`），`delay` 由 `HookPullPacing` 给出：连续失败 n 次延迟翻倍至
+`hookSyncBackoffMaxMs`，任何一次成功的拉取（200 或 304）立即回到 `hookSyncPeriodMs`；
+`hookSyncJitterRatio > 0` 时每个 tick 额外加 `delay × ratio × draw(0..1)` 的随机量（只加不减，
+所以周期本身永不被缩短），让数万台机器不会在同一秒打 console。观测口径：`consecutiveErrors()` /
+`lastDelayMs()` / `pacing()` 暴露实际武装的延迟；`hookSyncPeriodMs <= 0` 时 `hookPacingOf` 返回
+null，仍然只做启动时那一次拉取。
 
 **日志口径**：启动那一次拉取记一行 `console hooks: first pull …`；之后的 tick **只在真的改变了
 什么时**记一行 `console hooks: pull applied …`，304 的 tick 一行都不记（数万台机器上一个 tick
@@ -67,6 +85,6 @@ hookSyncPeriodMs: 30000   # 0 = 只启动时拉一次
 撤下后 `/search` 仍报 SQL 是**底座 JDBC 插件**的汇（与 console 规则无关），这是预期的两条
 独立检测路径。
 
-**失败策略**：console 不可达 → tick 记 error 计数、保留已装规则、下个 tick 重试；JSON 畸形 →
+**失败策略**：console 不可达 → tick 记 error 计数、保留已装规则、按退避（见上）重试；JSON 畸形 →
 整份拒绝（不应用半份）；pointcut 解析失败或未知 adviceMode → 该条规则跳过并记录
 `lastRejection`，其余照常应用。

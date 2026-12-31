@@ -60,3 +60,4 @@
 | 文档 | 内容 |
 | --- | --- |
 | [design/2027-01-01-hooks-sync-contract-tests.md](design/2027-01-01-hooks-sync-contract-tests.md) | hooks 同步器与客户端的单测契约：27 个用例的矩阵、三个真实缺陷（陈旧拒绝/无互斥/stop 不等在飞） |
+| [design/2027-01-01-hook-pull-pacing.md](design/2027-01-01-hook-pull-pacing.md) | 切点拉取热路径降载：keep-alive 实测纠偏（真正掉连接的是错误 body）、有界 drain、自链式退避+抖动、默认向后兼容与变异验证 |

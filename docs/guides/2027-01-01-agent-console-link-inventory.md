@@ -21,7 +21,7 @@
 | 1 | findings 上报 | `POST /api/v1/agent/ingest`（agent → console） | flusher 线程每 1s 一次，有货才发，500 条切批 | 无客户端限流；console 侧 `max-batch-size: 500`、`max-holding-per-agent: 5000`；失败回队头 + spool 落盘 | **已实测（两端）** |
 | 2 | 心跳 ping | `GET /api/v1/agent/ping`（agent → console） | `scheduleWithFixedDelay(ping, 10, 20, SECONDS)`：10s 后首跑，之后 20s 一次 | agent 侧无退避、无抖动；console 侧 `AgentAuthService` 进程内 5s key 缓存 + `AgentLivenessWriter` 限频 touch | **已实测（两端）**（`last_seen_at` 前进断言） |
 | 3 | 路由上报 | 搭在 #1 的批里（`routes: [...]`） | 类加载时被动收集，随下一批 findings 一起发 | 同上 | **已实测（两端）**（两跑 routes 一致断言） |
-| 4 | 切点拉取 | `GET /api/v1/agent/hooks`（agent 拉，反向） | 启动时拉一次，之后 `hookSyncPeriodMs`（默认 30000，`<=0` 只拉一次） | `If-None-Match: hooks-v<version>` → 304 短路；console 侧**无缓存**（每次 sync 全表算 version、查 enabled 列表） | **已实测（两端 e2e）**，见下节 #4 |
+| 4 | 切点拉取 | `GET /api/v1/agent/hooks`（agent 拉，反向） | 启动时拉一次，之后 `hookSyncPeriodMs`（默认 30000，`<=0` 只拉一次） | `If-None-Match: hooks-v<version>` → 304 短路；同 host keep-alive 复用（错误应答也 drain 后再断，失败也复用）；失败按 `hookSyncBackoffMaxMs` 指数退避、成功后回落周期；`hookSyncJitterRatio` 可选抖动（默认 0）；console 侧**无缓存**（每次 sync 全表算 version、查 enabled 列表） | **已实测（两端 e2e）**，见下节 #4；节流单元见 `docs/design/2027-01-01-hook-pull-pacing.md` |
 | 5 | 切点热更新（应用 / 撤回） | 同上，#4 的 apply 阶段 | 每次拉取后按 id+version diff | 见 #4 | **已实测（两端 e2e）**，见下节 #5 |
 | 6 | projectKey 绑定 | 首次 ingest 时由 console 侧 `IngestPipeline.resolveProject` 落 `agent.project_id` | 首次带 `projectKey` 的批 | console 侧无缓存（每次批量查项目） | **已实测（两端）**（首跑即以 projectKey 绑定成功入库） |
 | 7 | agent key 认证 / 撤销 | 每个 agent 请求的 `Authorization: Bearer oiak_…` | 每请求 | console 侧 5s 进程内缓存；REVOKED → 403 `AGENT_REVOKED` | **已实测（单端）**（`AgentAuthService` 单测），**未实测（两端撤销后 agent 的真实反应）** |

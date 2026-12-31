@@ -15,6 +15,7 @@ import com.github.java.sec.openiast.common.RuleKind;
 import com.github.java.sec.openiast.common.RulePackLoader;
 import com.github.java.sec.openiast.core.hooks.ConsoleHookClient;
 import com.github.java.sec.openiast.core.hooks.ConsoleHookSync;
+import com.github.java.sec.openiast.core.hooks.HookPullPacing;
 import com.github.java.sec.openiast.core.hooks.HookRule;
 import com.github.java.sec.openiast.common.RuleSet;
 import com.github.java.sec.openiast.common.SinkCatalog;
@@ -258,12 +259,41 @@ public final class OpenIastPlugin extends AbstractPlugin {
       context.getLogger().warn("console hooks: first pull failed (" + unreachable
           + "); the agent starts with its rule pack and retries on the timer");
     }
-    sync.start(context.getConfigInt("hookSyncPeriodMs", 30_000), outcome -> {
+    sync.start(hookPacingOf(context), outcome -> {
       if (outcome.notModified) {
         return;
       }
       context.getLogger().info("console hooks: pull " + outcome);
     });
+  }
+
+  /**
+   * The timer's pacing from configuration, defaulting to the behaviour a fleet had before pacing
+   * existed: the same delay every 30s, no growth, no jitter. An agent that sets nothing behaves
+   * exactly as it always did, which is what makes this safe to ship into thousands of hosts.
+   *
+   * <p>The keys:
+   *
+   * <ul>
+   *   <li>{@code hookSyncPeriodMs} — the delay after a good pull (default 30000; 0 or less
+   *       disables the timer, leaving only the startup pull, as before)
+   *   <li>{@code hookSyncBackoffMaxMs} — the ceiling a run of failures may reach, doubling each
+   *       failure (default: the period, i.e. no backoff)
+   *   <li>{@code hookSyncJitterRatio} — extra delay per pull, as a fraction of the base delay in
+   *       0..1 (default 0, i.e. no jitter)
+   * </ul>
+   *
+   * <p>A jittered fleet spreads over {@code period * (1 + jitter)} but never pulls faster than the
+   * period, so no host pays for another host's spread.
+   */
+  public static HookPullPacing hookPacingOf(PluginContext context) {
+    long periodMs = context.getConfigLong("hookSyncPeriodMs", 30_000);
+    if (periodMs <= 0) {
+      return null; // the timer is off; the startup pull already happened
+    }
+    long backoffMaxMs = context.getConfigLong("hookSyncBackoffMaxMs", periodMs);
+    double jitterRatio = fractionOf(context, "hookSyncJitterRatio", 0.0);
+    return new HookPullPacing(periodMs, backoffMaxMs, jitterRatio);
   }
 
   /**

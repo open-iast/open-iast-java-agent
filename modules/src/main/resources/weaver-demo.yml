@@ -25,6 +25,12 @@ plugins:
     consoleUrl: ""
     consoleAgentKey: ""
     hookSyncPeriodMs: 30000
+    # A console that is failing is retried ever more slowly, up to this ceiling, and the first good
+    # pull puts the timer back on its period. Omitted means "no backoff" — the fixed 30s timer a
+    # fleet already runs on. `hookSyncJitterRatio` (0..1, default 0) adds up to that fraction of the
+    # delay so a fleet does not tick in lockstep; it only ever adds delay, never shortens the period.
+    # hookSyncBackoffMaxMs: 300000
+    # hookSyncJitterRatio: 0.1
     # The demo identifies a caller by a "uid" cookie (used only for the optional cross-identity
     # signal; the primary IDOR judgement is the taint one — a request id reaching an object access
     # without an authorizer having sanitised it).

@@ -406,6 +406,76 @@ class ConsoleHookSyncTest {
   }
 
   // ---------------------------------------------------------------------------------------------
+  // Pacing: the timer slows down while the console is failing and speeds back up when it recovers
+
+  @Test
+  void aFailingConsoleIsRetriedEverMoreSlowly() throws Exception {
+    Fixture f = new Fixture();
+    f.source.failure = new IOException("console unreachable");
+    f.source.failureSticky = true; // a console that stays down, not one bad pull
+    f.sync.start(new HookPullPacing(20, 400, 0.0));
+    try {
+      awaitAtLeastMillis(() -> f.sync.consecutiveErrors() >= 3, 5000);
+      assertTrue(f.sync.lastDelayMs() >= 80,
+          "three failures in a row earned a real wait, not the period: " + f.sync.lastDelayMs());
+      assertEquals(0, f.registry.size(), "and nothing was applied from a console that never answered");
+    } finally {
+      f.sync.stop();
+    }
+  }
+
+  @Test
+  void aRecoveredConsoleIsPulledOnItsNormalPeriodAgain() throws Exception {
+    Fixture f = new Fixture();
+    f.source.failure = new IOException("console unreachable");
+    f.source.failureSticky = true; // a console that is down, not one bad pull
+    // A slow-growing ceiling: the peak delay a test waits through is ~160ms, not 400ms.
+    f.sync.start(new HookPullPacing(20, 160, 0.0));
+    try {
+      awaitAtLeastMillis(() -> f.sync.consecutiveErrors() >= 2, 5000);
+      assertTrue(f.sync.lastDelayMs() >= 40, "slowed while failing: " + f.sync.lastDelayMs());
+      f.source.failure = null;
+      f.source.failureSticky = false;
+      f.answer(fetch(1, rule(1, FIND_USER, 1)));
+      // The recovered pull is the one that clears the run: wait for it, not for two pulls that
+      // would already have been scheduled by the failed one's delay.
+      awaitAtLeastMillis(() -> f.sync.consecutiveErrors() == 0, 5000);
+      assertEquals(20, f.sync.lastDelayMs(), "and the pace went straight back to the period");
+      assertEquals(1, f.registry.size(), "the recovered pull applied the rule");
+    } finally {
+      f.sync.stop();
+    }
+  }
+
+  @Test
+  void theTimerReportsTheDelayItActuallyArmedWith() throws Exception {
+    // The number an operator needs when a fleet is quiet: not call counts, the wait itself.
+    Fixture f = new Fixture();
+    f.sync.start(new HookPullPacing(30, 240, 0.0));
+    try {
+      awaitAtLeastMillis(() -> f.sync.lastDelayMs() >= 30, 5000);
+      assertEquals(30, f.sync.lastDelayMs(), "a successful pull keeps the period");
+    } finally {
+      f.sync.stop();
+    }
+  }
+
+  @Test
+  void aJitterInsideTheTimerSpreadsTheDelayWithoutBreakingTheCeiling() throws Exception {
+    Fixture f = new Fixture();
+    f.answer(fetch(1, rule(1, FIND_USER, 1)));
+    // A generous spread so the assertion is not a race: 30ms period, up to 60ms with the jitter.
+    f.sync.start(new HookPullPacing(30, 30, 1.0));
+    try {
+      awaitAtLeast(f.source::calls, 3, 5000);
+      assertTrue(f.sync.lastDelayMs() >= 30, "never faster than the period");
+      assertTrue(f.sync.lastDelayMs() <= 60, "and never past one period of spread: " + f.sync.lastDelayMs());
+    } finally {
+      f.sync.stop();
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------------
   // Harness: a scripted console, a registry that records, and rules built from real pointcuts
 
   static final class Fixture {
@@ -493,6 +563,8 @@ class ConsoleHookSyncTest {
     volatile long delayMs;
     /** True: hand every caller the same answer, so an overlap is visible. */
     volatile boolean sticky;
+    /** True: keep raising {@link #failure} on every call, standing in for a console that is down. */
+    volatile boolean failureSticky;
     /** True: a sleep here ignores interruption, standing in for a read that already reached the
      * console (an interrupt cannot cancel a blocking socket read). */
     volatile boolean refuseInterruption;
@@ -522,9 +594,11 @@ class ConsoleHookSyncTest {
             }
           }
         }
-        if (failure != null) {
-          IOException raised = failure;
-          failure = null;
+        IOException raised = failure; // read once: the test may clear it mid-flight
+        if (raised != null) {
+          if (!failureSticky) {
+            failure = null; // one bad pull, then the console is back
+          }
           throw raised;
         }
         ConsoleHookClient.Fetch answer = next;

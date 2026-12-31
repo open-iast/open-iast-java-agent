@@ -101,6 +101,11 @@ public final class ConsoleHookSync {
   private final Map<Long, Applied> applied = new LinkedHashMap<Long, Applied>();
   /** Serialises pulls; separate from {@code this} so stop() does not deadlock with a tick. */
   private final Object pullGuard = new Object();
+  /** Owned by the timer thread only; read here so a failed tick can report why. */
+  private volatile long consecutiveErrors;
+  private volatile HookPullPacing pacing;
+  /** The delay the timer last armed with (operator diagnostics; 0 before the first tick). */
+  private volatile long lastDelayMs;
   private volatile String etag;
   private volatile ScheduledExecutorService scheduler;
   private volatile int version;
@@ -177,6 +182,11 @@ public final class ConsoleHookSync {
     start(periodMs, null);
   }
 
+  /** Start the timed pull with pacing and no callback. */
+  public synchronized void start(HookPullPacing pacing) {
+    start(pacing, (java.util.function.Consumer<PullOutcome>) null);
+  }
+
   /**
    * Start the timed pull and hand every pull that was not a 304 to {@code onTouched}, on the
    * timer thread, so a caller can record the hot reload without the sync depending on a logger.
@@ -185,9 +195,29 @@ public final class ConsoleHookSync {
    * @param onTouched what to do with a pull that changed something, or null for silence
    */
   public synchronized void start(long periodMs, java.util.function.Consumer<PullOutcome> onTouched) {
-    if (periodMs <= 0 || scheduler != null) {
+    if (periodMs <= 0) {
       return;
     }
+    start(HookPullPacing.fixed(periodMs), onTouched);
+  }
+
+  /**
+   * Start the timed pull with pacing: the delay after each pull is {@link
+   * HookPullPacing#delayAfter(long) the pacing's}, so a failing console is retried ever more
+   * slowly and a recovered one is pulled on its normal period again.
+   *
+   * <p>The first pull happens immediately, as before; the timer then re-arms itself one delay at a
+   * time rather than using a fixed schedule, because a fixed schedule cannot grow or shrink.
+   *
+   * @param pacing the periods and jitter; its period must be positive
+   * @param onTouched what to do with a pull that changed something, or null for silence
+   */
+  public synchronized void start(
+      HookPullPacing pacing, java.util.function.Consumer<PullOutcome> onTouched) {
+    if (pacing == null || pacing.periodMs() <= 0 || scheduler != null) {
+      return;
+    }
+    this.pacing = pacing;
     scheduler =
         Executors.newSingleThreadScheduledExecutor(
             runnable -> {
@@ -195,22 +225,40 @@ public final class ConsoleHookSync {
               thread.setDaemon(true);
               return thread;
             });
-    scheduler.scheduleWithFixedDelay(
-        () -> {
-          try {
-            PullOutcome outcome = syncNow();
-            if (!outcome.notModified && onTouched != null) {
-              onTouched.accept(outcome);
-            }
-          } catch (Throwable failed) {
-            // A console that is unreachable is not a reason to stop the timer: the next tick
-            // tries again. The agent keeps serving the rules it already has.
-            errors++;
-          }
-        },
-        0,
-        periodMs,
-        TimeUnit.MILLISECONDS);
+    scheduler.execute(() -> tick(pacing, onTouched));
+  }
+
+  /**
+   * One timed pull, then re-arm with the pacing's next delay.
+   *
+   * <p>A console that is unreachable is not a reason to stop the timer: the next tick tries again,
+   * after a longer wait. The agent keeps serving the rules it already has, and close() stops the
+   * chain by nulling the scheduler — a tick that finds it null does not re-arm.
+   */
+  private void tick(HookPullPacing pacing, java.util.function.Consumer<PullOutcome> onTouched) {
+    boolean reachedConsole;
+    try {
+      PullOutcome outcome = syncNow();
+      reachedConsole = true;
+      if (!outcome.notModified && onTouched != null) {
+        onTouched.accept(outcome);
+      }
+    } catch (Throwable failed) {
+      reachedConsole = false;
+      errors++;
+    }
+    consecutiveErrors = reachedConsole ? 0 : consecutiveErrors + 1;
+    ScheduledExecutorService going = scheduler;
+    if (going == null) {
+      return; // stop() ran while this tick was in flight
+    }
+    long delay = pacing.delayAfter(consecutiveErrors);
+    lastDelayMs = delay;
+    try {
+      going.schedule(() -> tick(pacing, onTouched), delay, TimeUnit.MILLISECONDS);
+    } catch (java.util.concurrent.RejectedExecutionException stopping) {
+      // shutdown() between the null check and the schedule; the timer is going away.
+    }
   }
 
   /**
@@ -353,5 +401,32 @@ public final class ConsoleHookSync {
   /** The last rule applied, or null before the first successful pull. */
   public String lastApplied() {
     return lastApplied;
+  }
+
+  /**
+   * How many pulls have failed in a row since the last one that reached the console.
+   *
+   * @return the run length; 0 after a good pull, and while the timer is not running
+   */
+  public long consecutiveErrors() {
+    return consecutiveErrors;
+  }
+
+  /**
+   * The delay the timer last armed with, after backoff and jitter.
+   *
+   * <p>Both halves are invisible from outside otherwise: a fleet slowed to a fifteen-minute retry
+   * because a console has been down for an hour must be able to say so, and a jittered fleet must
+   * be able to prove the spread rather than having it inferred from call counts.
+   *
+   * @return the delay in milliseconds, or 0 before the first tick
+   */
+  public long lastDelayMs() {
+    return lastDelayMs;
+  }
+
+  /** The pacing this sync's timer was started with, or null when it is not running. */
+  public HookPullPacing pacing() {
+    return pacing;
   }
 }
