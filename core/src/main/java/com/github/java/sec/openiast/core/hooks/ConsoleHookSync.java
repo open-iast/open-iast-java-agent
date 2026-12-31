@@ -70,6 +70,19 @@ public final class ConsoleHookSync {
     }
   }
 
+  /**
+   * Where a pull's answer comes from: the console client in production, a scripted answer in a
+   * test. Kept as a seam so the apply/compare/withdraw rules can be exercised without a socket,
+   * including the answers a real console only produces on a bad day (a 500, a timeout).
+   */
+  public interface Source {
+    /**
+     * @param knownVersionTag what the agent holds, or null on the first pull
+     * @return the answer, or null for 304
+     */
+    ConsoleHookClient.Fetch fetch(String knownVersionTag) throws java.io.IOException;
+  }
+
   /** How the agent turns one console rule into a base interceptor. */
   public interface AdviceFactory {
     /**
@@ -79,13 +92,15 @@ public final class ConsoleHookSync {
     Interceptor advice(HookRule rule);
   }
 
-  private final ConsoleHookClient client;
+  private final Source client;
   private final InterceptorRegistry registry;
   private final AdviceFactory adviceFactory;
   private final String ruleNamePrefix;
 
   /** Rules currently applied, by console id: the applied version and the definition name. */
   private final Map<Long, Applied> applied = new LinkedHashMap<Long, Applied>();
+  /** Serialises pulls; separate from {@code this} so stop() does not deadlock with a tick. */
+  private final Object pullGuard = new Object();
   private volatile String etag;
   private volatile ScheduledExecutorService scheduler;
   private volatile int version;
@@ -112,6 +127,23 @@ public final class ConsoleHookSync {
       InterceptorRegistry registry,
       AdviceFactory adviceFactory,
       String ruleNamePrefix) {
+    this(client::fetch, registry, adviceFactory, ruleNamePrefix);
+  }
+
+  /**
+   * The same sync over any source — used by tests to script the answers a real console only gives
+   * on a bad day (a 503, a timeout, a body that is not JSON).
+   *
+   * @param client where the answers come from
+   * @param registry the base's registry this agent registers into
+   * @param adviceFactory turns a rule's advice into the interceptor
+   * @param ruleNamePrefix a namespace for this agent's console rules
+   */
+  public ConsoleHookSync(
+      Source client,
+      InterceptorRegistry registry,
+      AdviceFactory adviceFactory,
+      String ruleNamePrefix) {
     this.client = client;
     this.registry = registry;
     this.adviceFactory = adviceFactory;
@@ -124,14 +156,20 @@ public final class ConsoleHookSync {
    * @return what this pull did, for the caller's log line
    */
   public PullOutcome syncNow() throws java.io.IOException {
-    ConsoleHookClient.Fetch fetch = client.fetch(etag);
-    if (fetch == null) {
-      return new PullOutcome(true, version, 0, applied.size(), lastRejection); // 304
+    // One pull at a time: the timer and a caller (the startup pull) can overlap on the first
+    // tick, and two applies racing on `applied` would register a definition twice. This is a
+    // separate guard from `this` so stop() can wait for an in-flight tick without deadlocking
+    // against it.
+    synchronized (pullGuard) {
+      ConsoleHookClient.Fetch fetch = client.fetch(etag);
+      if (fetch == null) {
+        return new PullOutcome(true, version, 0, applied.size(), lastRejection); // 304
+      }
+      int changes = apply(fetch);
+      etag = fetch.etag();
+      version = fetch.version();
+      return new PullOutcome(false, version, changes, applied.size(), lastRejection);
     }
-    int changes = apply(fetch);
-    etag = fetch.etag();
-    version = fetch.version();
-    return new PullOutcome(false, version, changes, applied.size(), lastRejection);
   }
 
   /** Start the timed pull; {@code periodMs} of 0 disables it. */
@@ -175,28 +213,50 @@ public final class ConsoleHookSync {
         TimeUnit.MILLISECONDS);
   }
 
-  /** Stop the timer (the plugin is going away). */
+  /**
+   * Stop the timer (the plugin is going away).
+   *
+   * <p>Graceful rather than abrupt: a tick already in flight is allowed to finish, so once this
+   * returns no pull can register a definition behind the caller's back — the plugin's close()
+   * calls stop() and then withdrawAll(), and an interrupted apply would defeat that order.
+   * shutdownNow() is only the fallback, after the grace period.
+   */
   public synchronized void stop() {
-    if (scheduler != null) {
-      scheduler.shutdownNow();
-      scheduler = null;
+    if (scheduler == null) {
+      return;
+    }
+    ScheduledExecutorService going = scheduler;
+    scheduler = null; // a concurrent tick sees this and does not resurrect the timer
+    going.shutdown();
+    try {
+      if (!going.awaitTermination(5, TimeUnit.SECONDS)) {
+        going.shutdownNow();
+      }
+    } catch (InterruptedException interrupted) {
+      going.shutdownNow();
+      Thread.currentThread().interrupt();
     }
   }
 
   /** Withdraw every rule this sync applied. */
-  public void withdrawAll() {
-    for (Applied a : applied.values()) {
-      try {
-        registry.unregister(ruleNamePrefix + a.definitionName);
-      } catch (Throwable ignored) {
-        // A registry that already dropped the definition is fine.
+  public synchronized void withdrawAll() {
+    synchronized (pullGuard) {
+      for (Applied a : applied.values()) {
+        try {
+          registry.unregister(ruleNamePrefix + a.definitionName);
+        } catch (Throwable ignored) {
+          // A registry that already dropped the definition is fine.
+        }
       }
+      applied.clear();
     }
-    applied.clear();
   }
 
   private int apply(ConsoleHookClient.Fetch fetch) {
     int changes = 0;
+    // The refusal is per answer: an operator reading "applied 1 change(s); last refusal: X" must
+    // not be told about a rule X the console stopped sending days ago.
+    lastRejection = null;
     Map<Long, HookRule> incoming = new LinkedHashMap<Long, HookRule>();
     for (HookRule rule : fetch.rules()) {
       if (rule.enabled() && rule.pointcut() != null && !rule.pointcut().isEmpty()) {

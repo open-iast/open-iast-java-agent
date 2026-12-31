@@ -29,6 +29,13 @@ public final class ConsoleHookClient {
   private final String agentKey;
 
   /**
+   * The largest hook answer this client will read. A cut-point list is kilobytes; anything at
+   * this order means the console is broken or the caller is being fed a web page, and reading it
+   * whole would let one bad answer turn into an agent-side OOM.
+   */
+  static final int MAX_ANSWER_BYTES = 4 * 1024 * 1024;
+
+  /**
    * @param baseUrl the console origin, e.g. {@code http://console.internal:8080}
    * @param agentKey the agent's bearer key (the same one ingest uses)
    */
@@ -93,6 +100,9 @@ public final class ConsoleHookClient {
       byte[] buf = new byte[4096];
       int n;
       while ((n = stream.read(buf)) > 0) {
+        if (out.size() + n > MAX_ANSWER_BYTES) {
+          throw new IOException("hook answer exceeds " + MAX_ANSWER_BYTES + " bytes; refused");
+        }
         out.write(buf, 0, n);
       }
       return new String(out.toByteArray(), StandardCharsets.UTF_8);

@@ -54,3 +54,9 @@
 | [guides/2026-12-30-reporting-channel.md](guides/2026-12-30-reporting-channel.md) | 上报链路协议（字段级）：wire shape、批量/重试/spool/心跳、两端差异清单、本地联调步骤 |
 | [guides/2027-01-01-agent-console-link-inventory.md](guides/2027-01-01-agent-console-link-inventory.md) | Agent ↔ Console 全链路实测台账：每条链路（上报/心跳/切点/热更新/缓存）的实测状态与证据 |
 | [guides/2027-01-01-hooks-hot-reload-e2e.md](guides/2027-01-01-hooks-hot-reload-e2e.md) | 切点拉取与热更新端到端实测：一条命令跑通 console 改规则 → agent 注册 → 产出 finding → 304 → 撤下 |
+
+## 设计
+
+| 文档 | 内容 |
+| --- | --- |
+| [design/2027-01-01-hooks-sync-contract-tests.md](design/2027-01-01-hooks-sync-contract-tests.md) | hooks 同步器与客户端的单测契约：27 个用例的矩阵、三个真实缺陷（陈旧拒绝/无互斥/stop 不等在飞） |
