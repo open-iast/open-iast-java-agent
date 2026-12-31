@@ -247,16 +247,23 @@ public final class OpenIastPlugin extends AbstractPlugin {
         },
         NAME + "-console-");
     this.hookSync = sync;
+    // A pull is narrated only when it changed something or failed. Ticks on the timer are
+    // mostly 304s — one line per tick per agent is noise in a fleet whose logs are read by
+    // people, and it would bury the one line that matters, the tick that applied an edit.
+    // The outcome object keeps the 304 case distinguishable from "0 changes applied" at a
+    // stale version, which used to read alike.
     try {
-      int changes = sync.syncNow();
-      context.getLogger().info("console hooks: applied " + changes + " change(s), "
-          + sync.appliedRules() + " rule(s) active at version " + sync.version()
-          + (sync.lastRejection() == null ? "" : "; last refusal: " + sync.lastRejection()));
+      context.getLogger().info("console hooks: first pull " + sync.syncNow());
     } catch (Throwable unreachable) {
       context.getLogger().warn("console hooks: first pull failed (" + unreachable
           + "); the agent starts with its rule pack and retries on the timer");
     }
-    sync.start(context.getConfigInt("hookSyncPeriodMs", 30_000));
+    sync.start(context.getConfigInt("hookSyncPeriodMs", 30_000), outcome -> {
+      if (outcome.notModified) {
+        return;
+      }
+      context.getLogger().info("console hooks: pull " + outcome);
+    });
   }
 
   /**

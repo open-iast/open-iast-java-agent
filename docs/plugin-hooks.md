@@ -53,12 +53,19 @@ consoleAgentKey: ""       # agent 的 bearer key
 hookSyncPeriodMs: 30000   # 0 = 只启动时拉一次
 ```
 
-**实测（demo + 本地启动的 console，2026-12-18）**：
-- 首次拉取：`console hooks: applied 2 change(s), 2 rule(s) active at version 1`；
-- 控制台把一条规则 `enabled=false` 后，下一 tick（30s）日志：`received=1 changes=1 active=1`，
-  即规则被撤下（注册表 unregister，热更新生效）；
-- 撤下后 `/search` 仍报 SQL 是**底座 JDBC 插件**的汇（与 console 规则无关），这是预期的两条
-  独立检测路径。
+**日志口径**：启动那一次拉取记一行 `console hooks: first pull …`；之后的 tick **只在真的改变了
+什么时**记一行 `console hooks: pull applied …`，304 的 tick 一行都不记（数万台机器上一个 tick
+一行会把真正应用了编辑的那一行埋掉）。「304」与「应用了 0 条但版本很旧」是两种完全不同的
+状态，所以 304 走的是另一个句子（`… 304, unchanged at version N`），不再共用
+`applied 0 change(s)` 的写法。
+
+**实测（真实 console + 真实 agent，一条命令，2027-01-01）**：见
+[`guides/2027-01-01-hooks-hot-reload-e2e.md`](guides/2027-01-01-hooks-hot-reload-e2e.md)，
+脚本 `scripts/ci/console-e2e-hooks.sh`。它覆盖：启动拉取 → 启用规则后下一个 tick 注册 →
+新切点产出 finding 并入库 → 304 短路（不重复注册）→ 禁用后撤下、finding 停止 → 删除（墓碑）
+后不再回来 → console 侧计数不丢不溢写。更早的一条手工记录（2026-12-18，日志格式已改）：
+撤下后 `/search` 仍报 SQL 是**底座 JDBC 插件**的汇（与 console 规则无关），这是预期的两条
+独立检测路径。
 
 **失败策略**：console 不可达 → tick 记 error 计数、保留已装规则、下个 tick 重试；JSON 畸形 →
 整份拒绝（不应用半份）；pointcut 解析失败或未知 adviceMode → 该条规则跳过并记录

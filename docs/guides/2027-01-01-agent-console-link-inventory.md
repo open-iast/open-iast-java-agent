@@ -21,8 +21,8 @@
 | 1 | findings 上报 | `POST /api/v1/agent/ingest`（agent → console） | flusher 线程每 1s 一次，有货才发，500 条切批 | 无客户端限流；console 侧 `max-batch-size: 500`、`max-holding-per-agent: 5000`；失败回队头 + spool 落盘 | **已实测（两端）** |
 | 2 | 心跳 ping | `GET /api/v1/agent/ping`（agent → console） | `scheduleWithFixedDelay(ping, 10, 20, SECONDS)`：10s 后首跑，之后 20s 一次 | agent 侧无退避、无抖动；console 侧 `AgentAuthService` 进程内 5s key 缓存 + `AgentLivenessWriter` 限频 touch | **已实测（两端）**（`last_seen_at` 前进断言） |
 | 3 | 路由上报 | 搭在 #1 的批里（`routes: [...]`） | 类加载时被动收集，随下一批 findings 一起发 | 同上 | **已实测（两端）**（两跑 routes 一致断言） |
-| 4 | 切点拉取 | `GET /api/v1/agent/hooks`（agent 拉，反向） | 启动时拉一次，之后 `hookSyncPeriodMs`（默认 30000，`<=0` 只拉一次） | `If-None-Match: hooks-v<version>` → 304 短路；console 侧**无缓存**（每次 sync 全表算 version、查 enabled 列表） | **已实测（单测解析）**，见下节 #4 |
-| 5 | 切点热更新（应用 / 撤回） | 同上，#4 的 apply 阶段 | 每次拉取后按 id+version diff | 见 #4 | **未测**（`apply()` 与定时器零覆盖） |
+| 4 | 切点拉取 | `GET /api/v1/agent/hooks`（agent 拉，反向） | 启动时拉一次，之后 `hookSyncPeriodMs`（默认 30000，`<=0` 只拉一次） | `If-None-Match: hooks-v<version>` → 304 短路；console 侧**无缓存**（每次 sync 全表算 version、查 enabled 列表） | **已实测（两端 e2e）**，见下节 #4 |
+| 5 | 切点热更新（应用 / 撤回） | 同上，#4 的 apply 阶段 | 每次拉取后按 id+version diff | 见 #4 | **已实测（两端 e2e）**，见下节 #5 |
 | 6 | projectKey 绑定 | 首次 ingest 时由 console 侧 `IngestPipeline.resolveProject` 落 `agent.project_id` | 首次带 `projectKey` 的批 | console 侧无缓存（每次批量查项目） | **已实测（两端）**（首跑即以 projectKey 绑定成功入库） |
 | 7 | agent key 认证 / 撤销 | 每个 agent 请求的 `Authorization: Bearer oiak_…` | 每请求 | console 侧 5s 进程内缓存；REVOKED → 403 `AGENT_REVOKED` | **已实测（单端）**（`AgentAuthService` 单测），**未实测（两端撤销后 agent 的真实反应）** |
 | 8 | 污点 flow 链上报 | **不存在**（agent 只写本地 `store.flowFile`） | 每 finding 落一行 JSONL | — | **未测（根本没有这条链路）**，见第三节 |
@@ -60,28 +60,29 @@ ok   agent last_seen_at moved: <null> -> 2026-12-29 20:39:59.566366+00
 
 单测锚点：`RemoteChannelTest.theHeartbeatHitsTheSiblingPingEndpoint`（从 `/ingest` 推出 `/ping` 并真的打过去）。
 
-### #4 切点拉取 — 已实测（单测解析），端到端未测
+### #4 切点拉取 — 已实测（两端 e2e，2027-01-01）
 
 代码：`core/.../hooks/ConsoleHookClient.java`（HTTP + `If-None-Match` + 手写 JSON）、
 `ConsoleHookSync.java`（diff 与注册）、`OpenIastPlugin.startConsoleHookSync`（接线 + 定时器）。
 
-已覆盖：`ConsoleHookSyncTest.parsesTheConsoleAnswer`、`malformedAnswersAreRefusedNotApplied`、
-`theAttributesJsonIsReadableByTheFactory` —— 只有「console 的回答能被解析」这一层。
+两端证据：`scripts/ci/console-e2e-hooks.sh`（真 postgres + 真 console + 真 agent，
+一条命令，退出码 0 才算过），复现说明见
+[`2027-01-01-hooks-hot-reload-e2e.md`](2027-01-01-hooks-hot-reload-e2e.md)。它断言了：
+启动那次拉取真的走了网络；`If-None-Match: hooks-v<N>` 命中时 console 回 304 且 body 为空、
+agent 不再 apply（多个 tick 过去注册日志仍只有 1 条）；换成旧版本仍回 200 全量。
 
-**没覆盖**：304 短路、非 2xx、连不上、超大响应、`If-None-Match` 真的发出。
+单测那一层仍只有 `ConsoleHookSyncTest` 三个用例（解析 / 畸形整份拒绝 / attributes 可读）；
+非 2xx、连不上、超大响应仍只有 T3 的单测矩阵覆盖。
 
-### #5 切点热更新 — 未测
+### #5 切点热更新 — 已实测（两端 e2e，2027-01-01）
 
-`ConsoleHookSync.apply()` 的语义（新增注册、version 递增时先撤旧再注册、消失的规则撤回、
-未知 `adviceMode` 跳过、非法 pointcut 跳过、`withdrawAll` 不清掉规则包）**没有任何测试**，
-也没有任何 e2e 让真 console 改一条规则、看真 agent 的下一条 finding 是否跟着变。
+同一个脚本：console 里把一条规则从 `enabled=false` 改为启用 → 下一个 tick（5s 周期）agent
+注册新切点 → `/search` 的 finding 以规则包不可能产出的 sink kind（`custom-hook-probe`）
+入库 console；再禁用 → 下一个 tick 撤下（`Unregistered interceptor`），此后同一请求不再产生
+该 finding；删除（墓碑）后也没有被后续 tick 重新注册。
 
-历史上 2026-12-18 有过一次手工 demo 观察（`docs/plugin-hooks.md` §3 记的
-`console hooks: applied 2 change(s)` 与撤下日志），但那是人工观察、不可重放、没有断言。
-本台账不把手工观察算作「已实测」。
-
-**补齐计划**：T2（真两端 e2e：下发 → 新切点产出 finding → 改/禁 → 撤回 → 304）与
-T3（apply/客户端/定时器的单测矩阵）。
+`apply()` 的边界语义（未知 `adviceMode`、非法 pointcut、`withdrawAll` 不动规则包）仍只有
+代码，没有测试，归 T3 的矩阵。
 
 ### #6 projectKey 绑定 — 已实测（两端）
 

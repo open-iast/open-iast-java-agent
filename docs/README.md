@@ -53,3 +53,4 @@
 | [guides/2026-12-29-agent-to-console-chain.md](guides/2026-12-29-agent-to-console-chain.md) | Agent → Console 上报链路：报文契约、实测读数、三处异常定性 |
 | [guides/2026-12-30-reporting-channel.md](guides/2026-12-30-reporting-channel.md) | 上报链路协议（字段级）：wire shape、批量/重试/spool/心跳、两端差异清单、本地联调步骤 |
 | [guides/2027-01-01-agent-console-link-inventory.md](guides/2027-01-01-agent-console-link-inventory.md) | Agent ↔ Console 全链路实测台账：每条链路（上报/心跳/切点/热更新/缓存）的实测状态与证据 |
+| [guides/2027-01-01-hooks-hot-reload-e2e.md](guides/2027-01-01-hooks-hot-reload-e2e.md) | 切点拉取与热更新端到端实测：一条命令跑通 console 改规则 → agent 注册 → 产出 finding → 304 → 撤下 |

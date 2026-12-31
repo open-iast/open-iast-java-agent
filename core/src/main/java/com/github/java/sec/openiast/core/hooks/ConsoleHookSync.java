@@ -33,6 +33,43 @@ import java.util.concurrent.TimeUnit;
  */
 public final class ConsoleHookSync {
 
+  /**
+   * How one pull went, so the caller can narrate it. A pull that finds nothing new is not a
+   * change and must not be told as "0 change(s) at version N", where N is the version the agent
+   * already answered 304 for — that line reads as "the edit was delivered and did nothing",
+   * which is exactly the wrong diagnosis when a rule really did go missing.
+   *
+   * <p>Fields, all after the pull: {@code notModified} is the console's 304 (nothing applied, the
+   * version unchanged); {@code version} is what the agent holds now (meaningless for a 304);
+   * {@code changes} counts definitions registered, re-registered or withdrawn; {@code active}
+   * counts the console rules this agent holds applied; {@code lastRejection} is the rule last
+   * refused for a bad pointcut or an unknown advice, or null.
+   */
+  public static final class PullOutcome {
+    public final boolean notModified;
+    public final int version;
+    public final int changes;
+    public final int active;
+    public final String lastRejection;
+
+    PullOutcome(boolean notModified, int version, int changes, int active, String lastRejection) {
+      this.notModified = notModified;
+      this.version = version;
+      this.changes = changes;
+      this.active = active;
+      this.lastRejection = lastRejection;
+    }
+
+    @Override
+    public String toString() {
+      if (notModified) {
+        return "304, unchanged at version " + version + ", " + active + " rule(s) active";
+      }
+      return "applied " + changes + " change(s), " + active + " rule(s) active at version "
+          + version + (lastRejection == null ? "" : "; last refusal: " + lastRejection);
+    }
+  }
+
   /** How the agent turns one console rule into a base interceptor. */
   public interface AdviceFactory {
     /**
@@ -84,21 +121,32 @@ public final class ConsoleHookSync {
   /**
    * One pull now, applied as a hot reload.
    *
-   * @return how many rules were registered, changed or withdrawn
+   * @return what this pull did, for the caller's log line
    */
-  public int syncNow() throws java.io.IOException {
+  public PullOutcome syncNow() throws java.io.IOException {
     ConsoleHookClient.Fetch fetch = client.fetch(etag);
     if (fetch == null) {
-      return 0; // 304: nothing changed
+      return new PullOutcome(true, version, 0, applied.size(), lastRejection); // 304
     }
     int changes = apply(fetch);
     etag = fetch.etag();
     version = fetch.version();
-    return changes;
+    return new PullOutcome(false, version, changes, applied.size(), lastRejection);
   }
 
   /** Start the timed pull; {@code periodMs} of 0 disables it. */
   public synchronized void start(long periodMs) {
+    start(periodMs, null);
+  }
+
+  /**
+   * Start the timed pull and hand every pull that was not a 304 to {@code onTouched}, on the
+   * timer thread, so a caller can record the hot reload without the sync depending on a logger.
+   *
+   * @param periodMs the pull period; 0 disables the timer
+   * @param onTouched what to do with a pull that changed something, or null for silence
+   */
+  public synchronized void start(long periodMs, java.util.function.Consumer<PullOutcome> onTouched) {
     if (periodMs <= 0 || scheduler != null) {
       return;
     }
@@ -112,7 +160,10 @@ public final class ConsoleHookSync {
     scheduler.scheduleWithFixedDelay(
         () -> {
           try {
-            syncNow();
+            PullOutcome outcome = syncNow();
+            if (!outcome.notModified && onTouched != null) {
+              onTouched.accept(outcome);
+            }
           } catch (Throwable failed) {
             // A console that is unreachable is not a reason to stop the timer: the next tick
             // tries again. The agent keeps serving the rules it already has.
