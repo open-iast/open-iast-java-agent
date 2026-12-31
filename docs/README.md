@@ -46,6 +46,12 @@
 | --- | --- |
 | [ci.md](ci.md) | CI 作业、门禁与通知；发布流水线（tag → 自检 → GitHub Release） |
 
+## 运维与容量
+
+| 文档 | 内容 |
+| --- | --- |
+| [ops/2027-01-01-agent-scale-api-capacity.md](ops/2027-01-01-agent-scale-api-capacity.md) | 数万台 agent 下 console API 的实测容量（三端点 QPS / 每请求 DB 事务）、热点代码定位、Redis 接入与失效设计、限流/背压/验收指标 |
+
 ## 指南
 
 | 文档 | 内容 |

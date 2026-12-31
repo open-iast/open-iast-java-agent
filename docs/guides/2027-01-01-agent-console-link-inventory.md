@@ -26,7 +26,7 @@
 | 6 | projectKey 绑定 | 首次 ingest 时由 console 侧 `IngestPipeline.resolveProject` 落 `agent.project_id` | 首次带 `projectKey` 的批 | console 侧无缓存（每次批量查项目） | **已实测（两端）**（首跑即以 projectKey 绑定成功入库） |
 | 7 | agent key 认证 / 撤销 | 每个 agent 请求的 `Authorization: Bearer oiak_…` | 每请求 | console 侧 5s 进程内缓存；REVOKED → 403 `AGENT_REVOKED` | **已实测（单端）**（`AgentAuthService` 单测），**未实测（两端撤销后 agent 的真实反应）** |
 | 8 | 污点 flow 链上报 | **不存在**（agent 只写本地 `store.flowFile`） | 每 finding 落一行 JSONL | — | **未测（根本没有这条链路）**，见第三节 |
-| 9 | 数万台规模的缓存 / 限流 | Redis / 共享缓存 | — | **console 无 Redis、无 Caffeine、无 Spring Cache；ingest 与 hooks 无限流** | **未实现**，见 T5 的容量文档 |
+| 9 | 数万台规模的缓存 / 限流 | Redis / 共享缓存 | — | **console 无 Redis、无 Caffeine、无 Spring Cache；ingest 与 hooks 无限流**；过载时 ingest 侧静默丢弃（`dropped_total` 只有 console 自己知道），agents 看到的仍是 200 | **未实现**；实测容量与 Redis 落点见 [ops/2027-01-01-agent-scale-api-capacity.md](../ops/2027-01-01-agent-scale-api-capacity.md) |
 
 ## 二、逐条证据
 
