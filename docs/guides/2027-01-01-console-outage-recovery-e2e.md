@@ -71,6 +71,37 @@ act G: distinct 10 = 10; tuples identical; dropped_total=0; ingested_total=55
 "切点拉取正在失败"的连续日志，能看见的只有 collector 的 `upload failed` 行。
 这是为了让万台机器不刷屏的有意取舍，但意味着排障时不能靠 agent 日志判断 hooks 是否在重试。
 
+## 四·五、"恢复了"这件事，日志不是唯一证据
+
+act F 的三条日志（`Self-designed weave engine installed (22 …)` → `Registered interceptor:
+open-iast-console-hook-1` → `console hooks: pull applied 1 change(s) …`）是恢复的**叙述**，不是
+恢复的**判据**。实跑里出现过两种日志形态，两者都对应"切点确实恢复且生效"：
+
+| 形态 | 日志 | 说明 |
+| --- | --- | --- |
+| 完整 | 三条全有，同一 tick、同一 `[open-iast-hook-sync]` 线程，顺序固定 | 最常见（见下面的实测摘录） |
+| 只余 1 条 | 只有 `weave engine installed (22 …)`，`Registered`/`pull` 两条缺失 | 少见；**同一轮里**切点在恢复后被打中、console 的 `seen_count` 前进（7 → 13），即恢复本身成功 |
+
+第二种形态不是脚本等待不够：`Registered interceptor` 打在同一次 `apply()` 的
+`registry.register(...)` 返回之后、`pull applied` 紧接其后；三条行同 tick、同线程、相邻。
+断言因此接受两类证据：叙述路径（日志三条）**或** 旁证（自织入行 + console 侧计数器为恢复后的
+请求前进）。后者是端到端最硬的那一个——只有切点真的回到注册表并织进 `Database.findUser`，
+console 的 `seen_count` 才会动。
+
+实测摘录（run10，三条齐全）：
+
+```
+[open-iast-hook-sync] … Self-designed weave engine installed (22 interceptor definitions)
+[open-iast-hook-sync] … Registered interceptor: open-iast-console-hook-1
+[open-iast-hook-sync] … console hooks: pull applied 1 change(s), 1 rule(s) active at version 1
+```
+
+脚本对"缺失"的判定也记在 `assertions.txt` 里（`act F: recovery journal — pull-line=… registered-line=…
+reinstall-line=…`），因此下一次出现第二种形态时，断言日志本身就带着形态，不必回头翻 agent 日志。
+本轮仍未定位"同一 tick 的相邻两行缺席"的根因（已排除：注册被 SecurityPolicy 拒、`initialize()`
+失败、reload hook 抛异常、`registerAll` 批量路径、自织入跳过、等待时间不足），把它记为底座日志侧
+的已知未知（见第五节最后一条）。
+
 ## 五、已知边界
 
 - **spool 是"优雅停机"的产物**：SIGKILL / OOM / 断电不触发 shutdown hook，那条路径的数据会丢。
@@ -84,3 +115,7 @@ act G: distinct 10 = 10; tuples identical; dropped_total=0; ingested_total=55
   根因在底座插件并行加载期间，**未定位**，需要单独立项跟。
 - **未覆盖**：console 侧的 Redis/Caffeine 缓存与万台规模（T5）、退避/jitter（T4）、
   `apply()` 拒绝分支的矩阵测试（T3）。本文只回答"断了会怎样、恢复能不能自愈"。
+- **恢复叙述可能缺行（未定位）**：偶有一轮恢复 tick 只留下自织入那一行，`Registered`/`pull`
+  两条缺席而同轮切点确实生效（见第四节·五）。已排除的假设列在那里；再出现时先看
+  `assertions.txt` 里的形态行，再查底座 `DefaultInterceptorRegistry.register` 到
+  `ConsoleHookSync` 回调之间是否有第三处会丢弃 INFO 的日志实现。
