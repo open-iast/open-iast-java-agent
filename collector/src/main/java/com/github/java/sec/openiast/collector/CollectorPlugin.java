@@ -358,9 +358,21 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
       return;
     }
 
+    String propagationPath = null;
+    try {
+      // Same emit, same thread: the core's observer runs first because this plugin declares
+      // plugin.depends=open-iast, which the loader honours by wiring and initialising the core
+      // before this plugin's observer is added. Null means no core recorded a chain for this hit.
+      propagationPath =
+          com.github.java.sec.openiast.api.PropagationChain.pathFor(
+              sinkKind, sourceLabel, start, end);
+    } catch (Throwable ignored) {
+      // A missing api package drops the chain, never the finding.
+    }
+
     String json =
         json(ruleId, severity, sinkKind, sourceLabel, argument, start, end,
-            callerClass, callerMethod, line, traceId, spanId, stackTrace(frames));
+            callerClass, callerMethod, line, traceId, spanId, stackTrace(frames), propagationPath);
     if (findingUrl != null && !findingUrl.trim().isEmpty()) {
       enqueueRemote(json);
       return;
@@ -507,7 +519,7 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
   private static String json(
       String ruleId, String severity, String sink, String source, String argument,
       int start, int end, String callerClass, String callerMethod, int line,
-      String traceId, String spanId, String stackTrace) {
+      String traceId, String spanId, String stackTrace, String propagationPath) {
     StringBuilder out = new StringBuilder(256);
     out.append('{');
     field(out, "ruleId", ruleId).append(',');
@@ -525,6 +537,10 @@ public final class CollectorPlugin implements WeaverPlugin, TaintBridge.SinkObse
     field(out, "entryRoute", currentEntryRoute()).append(',');
     field(out, "clientIp", currentClientIp()).append(',');
     field(out, "stackTrace", stackTrace).append(',');
+    // Sits next to the stack it complements, so narrative detail stays together and "timestamp"
+    // stays last. Null travels as JSON null: that is what a finding shipped without the core
+    // present to record a chain looks like, and readers must treat it as "no chain known".
+    field(out, "propagationPath", propagationPath).append(',');
     out.append("\"timestamp\":").append(System.currentTimeMillis());
     out.append('}');
     return out.toString();

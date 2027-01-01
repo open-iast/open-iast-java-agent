@@ -24,6 +24,18 @@
             <groupId>${weaver-girl.groupId}</groupId>
             <artifactId>weaver-girl-api</artifactId>
         </dependency>
+        <!--
+          The product contract (OpenIAST facade, PropagationChain hand-off). Compile-only and
+          never shaded: at run time the class comes from the core plugin's exported package, so
+          this jar and the core share one Class. Bundling a copy here would give the collector a
+          second PropagationChain whose ThreadLocal the core never writes.
+        -->
+        <dependency>
+            <groupId>com.github.java.sec</groupId>
+            <artifactId>open-iast-api</artifactId>
+            <version>${project.version}</version>
+            <scope>provided</scope>
+        </dependency>
         <!-- Bytecode reading for the Spring route collector. Shaded into this jar below. -->
         <dependency>
             <groupId>org.ow2.asm</groupId>

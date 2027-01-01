@@ -124,6 +124,58 @@ class CollectorPluginTest {
    * rendered stack). They now come from one bounded capture, so a 400-frame request pays a flat
    * window instead of every frame twice.
    */
+  /**
+   * The chain hand-off, end to end on one thread: the core publishes the chain for this hit, the
+   * collector reads it in the same emit, and the line on disk carries it. Without a core (this
+   * test's second case) the field is present and null — a reader can tell "no chain known" from
+   * "field forgotten".
+   */
+  @Test
+  void aFindingCarriesTheChainTheCorePublishedForTheSameHit() throws Exception {
+    File output = new File(tempDir, "chain.jsonl");
+    CollectorPlugin plugin = new CollectorPlugin();
+    plugin.init(new FakeContext(output.getAbsolutePath()));
+    Taint.openScope();
+    try {
+      String value = new String("evil");
+      Taint.tag(value, "http.parameter:q");
+      // The core's listener runs first in the base's emit loop with the very slice the collector's
+      // observer receives; a whole-value tag is reported as 0..4 (the first test pins that), so the
+      // simulated record uses the same tuple. Here it is simulated by recording on this thread.
+      com.github.java.sec.openiast.api.PropagationChain.record(
+          "xss", "http.parameter:q", 0, 4, "KEEP -> TRIM");
+      Taint.sink("xss", value);
+    } finally {
+      Taint.closeScope();
+      plugin.destroy();
+      com.github.java.sec.openiast.api.PropagationChain.reset();
+    }
+    List<String> lines = Files.readAllLines(output.toPath(), StandardCharsets.UTF_8);
+    assertEquals(1, lines.size(), "one line for one finding");
+    assertTrue(
+        lines.get(0).contains("\"propagationPath\":\"KEEP -> TRIM\""),
+        "the verified line carries the chain verbatim: " + lines.get(0));
+  }
+
+  @Test
+  void aFindingWithNoPublishedChainSaysSoWithANullField() throws Exception {
+    File output = new File(tempDir, "nochain.jsonl");
+    CollectorPlugin plugin = new CollectorPlugin();
+    plugin.init(new FakeContext(output.getAbsolutePath()));
+    Taint.openScope();
+    try {
+      String value = new String("evil");
+      Taint.tag(value, "http.parameter:q");
+      Taint.sink("xss", value);
+    } finally {
+      Taint.closeScope();
+      plugin.destroy();
+    }
+    List<String> lines = Files.readAllLines(output.toPath(), StandardCharsets.UTF_8);
+    assertEquals(1, lines.size());
+    assertTrue(lines.get(0).contains("\"propagationPath\":null"), lines.get(0));
+  }
+
   @Test
   void theFramesAnEmitReadsAreOneBoundedCapture() {
     StackTraceElement[] frames = captureAtDepth(400);

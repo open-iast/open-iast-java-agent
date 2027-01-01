@@ -4,6 +4,7 @@ import com.github.java.sec.openiast.store.Cell;
 import com.github.java.sec.openiast.store.Flow;
 import com.github.java.sec.openiast.store.GraphStats;
 import com.github.java.sec.openiast.store.Op;
+import com.github.java.sec.openiast.store.Provenance;
 import com.github.java.sec.openiast.store.Store;
 import com.github.java.sec.openiast.store.Trace;
 import java.io.BufferedWriter;
@@ -362,6 +363,8 @@ final class StoreEngine {
   }
 
   static void uninstall() {
+    // The chain slot is per-thread state of this engine; it dies with the engine.
+    com.github.java.sec.openiast.api.PropagationChain.reset();
     if (seamRegistered) {
       try {
         com.github.cc11001100.weavergirl.api.taint.TaintBridge.removePropagationObserver(OBSERVER);
@@ -565,6 +568,9 @@ final class StoreEngine {
       Trace opened = Store.beginTrace("request");
       state.get().trace = opened;
       state.get().traceScope = Long.valueOf(scopeId);
+      // This thread now serves a request of its own; a chain slot left by the previous request
+      // on this pooled thread must not answer for the next one.
+      com.github.java.sec.openiast.api.PropagationChain.reset();
       if (!state.get().borrowed) {
         handOff(scopeId, opened);
         state.get().handedOff = Long.valueOf(scopeId);
@@ -601,6 +607,7 @@ final class StoreEngine {
   private void rollUpStaleTrace() {
     ThreadState ts = state.get();
     Trace stale = ts.trace;
+    com.github.java.sec.openiast.api.PropagationChain.reset();
     ts.trace = null;
     Long staleScope = ts.traceScope;
     ts.traceScope = null;
@@ -842,7 +849,19 @@ final class StoreEngine {
       if (Store.cellOf(argument) == null) {
         Store.tag(argument, sourceLabel);
       }
-      current.sink(sinkKind, argument);
+      Flow flow = current.sink(sinkKind, argument);
+      // Publish the chain the flow just captured, keyed by the very tuple the base hands every
+      // observer. The collector plugin runs next in this same emit and reads it, so the URL it
+      // ships carries the same path the flow file wrote — one computation, two consumers. A hit
+      // the trace already knew (the product's own sink reported it first through onSink) publishes
+      // too: same provenance, and the collector still needs it. A hit with no flow at all clears
+      // the slot, so an earlier emit's chain cannot answer for this one.
+      com.github.java.sec.openiast.api.PropagationChain.record(
+          sinkKind,
+          sourceLabel,
+          start,
+          end,
+          flow == null ? null : Provenance.format(flow.provenance()));
       // The base's own sinks (jdbc SQL, command execution) reach this point on the request thread;
       // flush here too so a request whose only sinks are the base's still writes its flows.
       flushRequest();
@@ -934,6 +953,9 @@ final class StoreEngine {
     // The per-thread state stays with its engine instance (it holds no store data — only the
     // trace references just cleared and an empty deque), so it is not removed here: a later
     // request on this thread reuses the same record rather than allocating a new one.
+    // The chain slot belongs to the request that just closed: the next request on this thread
+    // must not read it.
+    com.github.java.sec.openiast.api.PropagationChain.reset();
     try {
       Store.releaseScopeRoots();
       Store.closeScope();
@@ -948,10 +970,32 @@ final class StoreEngine {
     if (flowFile == null || flows.isEmpty()) {
       return;
     }
+    // The request's identity, so a reader can join this line to the finding the collector wrote
+    // for the same hit. Best effort: a worker or a request outside a span has neither id, and the
+    // line still carries sink/source/path.
+    String traceId = null;
+    String spanId = null;
+    try {
+      com.github.cc11001100.weavergirl.api.tracing.SpanContext span =
+          com.github.cc11001100.weavergirl.api.tracing.Tracer.getCurrentSpan();
+      if (span != null) {
+        traceId = span.getTraceId();
+        spanId = span.getSpanId();
+      }
+    } catch (Throwable ignored) {
+      // an older base without tracing: the flow line stays trace-id-free
+    }
     try (Writer w = new BufferedWriter(new OutputStreamWriter(
         new FileOutputStream(flowFile, true), "UTF-8"))) {
       StringBuilder line = new StringBuilder();
-      line.append("{\"trace\":\"").append(esc(trace.name())).append("\",\"flows\":[");
+      line.append("{\"trace\":\"").append(esc(trace.name())).append("\",");
+      if (traceId != null) {
+        line.append("\"traceId\":\"").append(esc(traceId)).append("\",");
+      }
+      if (spanId != null) {
+        line.append("\"spanId\":\"").append(esc(spanId)).append("\",");
+      }
+      line.append("\"flows\":[");
       for (int i = 0; i < flows.size(); i++) {
         Flow f = flows.get(i);
         if (i > 0) {
@@ -965,7 +1009,7 @@ final class StoreEngine {
           }
           line.append('"').append(esc(src.get(j))).append('"');
         }
-        line.append("],\"path\":\"").append(esc(com.github.java.sec.openiast.store.Provenance.format(f.provenance()))).append("\"}");
+        line.append("],\"path\":\"").append(esc(Provenance.format(f.provenance()))).append("\"}");
       }
       line.append("]}");
       w.write(line.toString());

@@ -307,16 +307,19 @@ with open(findings_path, "w", encoding="utf-8") as out:
         out.write(json.dumps(f, ensure_ascii=False) + "\n")
 top_keys = sorted(body.keys())
 union = sorted(set().union(*(set(f.keys()) for f in frames)) if frames else set())
-missing = [k for k in ("path", "flows", "taintPath", "propagation", "chain", "deformation") if k in union]
+# Until T3 the chain was absent and this asserted its absence. The collector now ships the chain
+# the core recorded for the very hit, so the absence is the regression and the presence is the
+# check; t3 finds the path itself and compares it with the local flow file below.
+present = "propagationPath" in union
 with open(shape_path, "w", encoding="utf-8") as out:
     out.write("envelope keys: %s\n" % ",".join(top_keys))
     out.write("finding frames: %d\n" % len(frames))
     out.write("frame field union (%d): %s\n" % (len(union), ",".join(union)))
-    out.write("chain-shaped keys on the wire: %s\n" % (",".join(missing) if missing else "NONE"))
+    out.write("chain field on the wire: %s\n" % ("propagationPath" if present else "NONE"))
 PY
   cat "$OUT/wire-shape.txt" | tee -a "$OUT/readings.txt"
-  grep -q "chain-shaped keys on the wire: NONE" "$OUT/wire-shape.txt" \
-    || fail "a chain-shaped field is on the wire — re-read this and T3"
+  grep -q "chain field on the wire: propagationPath" "$OUT/wire-shape.txt" \
+    || fail "no propagationPath on the wire — the chain did not reach the console's door"
 fi
 
 # ---------------------------------------------------------------------------------------------
@@ -333,13 +336,54 @@ else
 fi
 
 # ---------------------------------------------------------------------------------------------
+# The join the whole seam exists for: the chain on the wire must be the chain the flow file wrote
+# for the same hit. (traceId, spanId, sink) is the key — both sides carry all three now.
+if [ -s "$OUT/wire-findings.jsonl" ] && [ -s "$OUT/flows.jsonl" ]; then
+  python3 - "$OUT/wire-findings.jsonl" "$OUT/flows.jsonl" "$OUT/chain-join.txt" <<'PY'
+import json, sys
+findings_path, flows_path, join_path = sys.argv[1:4]
+findings = [json.loads(l) for l in open(findings_path, encoding="utf-8") if l.strip()]
+flows = [json.loads(l) for l in open(flows_path, encoding="utf-8") if l.strip()]
+
+on_wire = [f for f in findings if f.get("propagationPath") is not None]
+matched = mismatched = unmatched = 0
+lines = []
+for f in on_wire:
+    key = (f.get("traceId"), f.get("spanId"))
+    hits = [fl for line in flows
+            if (line.get("traceId"), line.get("spanId")) == key
+            for fl in line.get("flows", [])
+            if fl.get("sink") == f.get("sink")]
+    if not hits:
+        unmatched += 1
+        lines.append("UNMATCHED sink=%s traceId=%s spanId=%s" % (f.get("sink"), key[0], key[1]))
+        continue
+    if any(h.get("path") == f["propagationPath"] for h in hits):
+        matched += 1
+        lines.append("MATCH sink=%s path=%r" % (f.get("sink"), f["propagationPath"]))
+    else:
+        mismatched += 1
+        lines.append("MISMATCH sink=%s wire=%r flow=%r" % (
+            f.get("sink"), f["propagationPath"], [h.get("path") for h in hits]))
+lines.append("summary: findings=%d withChain=%d matched=%d mismatched=%d unmatched=%d"
+             % (len(findings), len(on_wire), matched, mismatched, unmatched))
+open(join_path, "w").write("\n".join(lines) + "\n")
+PY
+  cat "$OUT/chain-join.txt" | tee -a "$OUT/readings.txt"
+  WIRE_PATHS=$(grep -c "MATCH " "$OUT/chain-join.txt" 2>/dev/null || true)
+  BAD=$(grep -cE "MISMATCH|UNMATCHED" "$OUT/chain-join.txt" 2>/dev/null || true)
+  [ "${WIRE_PATHS:-0}" -ge 1 ] || fail "no finding carried a chain that matches the flow file"
+  [ "${BAD:-0}" -eq 0 ] || fail "the wire chain and the flow file disagree (see chain-join.txt)"
+fi
+
+# ---------------------------------------------------------------------------------------------
 log "--- what the console stored for the same finding ---"
 ROWS=$(sql "select count(*) from finding where project_id=$PROJECT_ID;")
 record "console finding rows for this project: $ROWS"
 FID=$(sql "select id from finding where project_id=$PROJECT_ID order by id limit 1;")
 if [ -n "$FID" ]; then
   sql "select 'ruleId=' || rule_id || ' sink=' || sink || ' class=' || class_name
-               || ' method=' || method_name || ' line=' || coalesce(line::text,'')
+               || ' method=' || method_name || ' line=' || coalesce(line_number::text,'')
                || ' source=' || source || ' trace=' || coalesce(trace_id,'') || ' span=' || coalesce(span_id,'')
        from finding where id=$FID;" | sed 's/^/  DB /' >>"$OUT/readings.txt"
   sql "select left(payload, 400) from finding where id=$FID;" | sed 's/^/  PAYLOAD /' >>"$OUT/readings.txt"
@@ -354,6 +398,12 @@ print(",".join(c for c in cols if "flow" in c or "path" in c or "chain" in c) or
 PY
 )
   record "chain-named columns in finding: $CHAIN"
+  # The console accepted the field (the witness saw 2xx) and then stored none of it: no chain
+  # column exists, and the payload it keeps is the record it rebuilt from its own fields.
+  PAYLOAD_CHAIN=$(sql "select count(*) from finding where id=$FID and payload like '%propagationPath%';")
+  record "rows whose payload mentions propagationPath: ${PAYLOAD_CHAIN:-0}"
+  [ "${PAYLOAD_CHAIN:-0}" = 0 ] || fail "the console payload kept the chain — eligibility changed, re-read T3"
+  [ "$CHAIN" = "NONE" ] || fail "the console grew a chain column ($CHAIN) — the drop is no longer the behaviour"
 
   PROPDUMP=$(python3 - "$BASE" "$TOKEN" "$FID" <<'PY'
 import json, sys, urllib.request

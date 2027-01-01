@@ -106,6 +106,32 @@ class StoreEngineTest {
   }
 
   @Test
+  void theFlowFileCarriesTheSameChainTheSeamPublishes() throws Exception {
+    java.io.File f = java.io.File.createTempFile("chain", ".jsonl");
+    f.deleteOnExit();
+    StoreEngine e = new StoreEngine(true, 0, f);
+    e.install();
+    e.begin("GET /greet");
+    String name = "<script>";
+    e.onSource(name, "http.parameter:name");
+    String head = "<h1>";
+    String page = head + name + "</h1>";
+    // Record the real deformation the collector will ship: `name` was appended into `page` at the
+    // head's offset, so the flow's chain is KEEP -> APPEND rather than a bare KEEP.
+    Store.append(name, page, name, head.length());
+    e.onSink("xss", page);
+    // The base's emit hands every observer one tuple per tainted slice; drive the same entry.
+    e.onBaseFinding("http.parameter:name", "xss", page, head.length(), head.length() + name.length());
+    String seamed = com.github.java.sec.openiast.api.PropagationChain.pathFor(
+        "xss", "http.parameter:name", head.length(), head.length() + name.length());
+    e.end();
+    String content = new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8");
+    // The flow file's "path" and the seam must be one string: they come from one computation.
+    assertNotNull(seamed, content);
+    assertTrue(content.contains("\"path\":\"" + seamed + "\""), content);
+  }
+
+  @Test
   void aBaseSinkJoinsTheSubgraph() {
     engine.begin("GET /search");
     // The base jdbc sink: only the rendered argument and its source label reach this point.
@@ -114,6 +140,36 @@ class StoreEngineTest {
     assertEquals(1, flows.size());
     assertEquals("sql", flows.get(0).sinkKind());
     assertTrue(flows.get(0).sources().contains("http.parameter:q"));
+  }
+
+  @Test
+  void theRecordedFlowAlsoPublishesItsChain() {
+    engine.begin("GET /search");
+    String argument = "SELECT * FROM t WHERE id = '1'";
+    engine.onBaseFinding("http.parameter:q", "sql", argument, 0, argument.length());
+    // The collector plugin reads the chain off this exact slice in the same emit; the value it gets
+    // must be the one the flow file writes, or the console would show a path the local report
+    // contradicts. Read before end(): the slot belongs to this request and is dropped when it closes.
+    String seamed = com.github.java.sec.openiast.api.PropagationChain.pathFor(
+        "sql", "http.parameter:q", 0, argument.length());
+    List<Flow> flows = engine.end();
+    assertEquals(1, flows.size());
+    assertEquals(
+        com.github.java.sec.openiast.store.Provenance.format(flows.get(0).provenance()), seamed);
+    assertEquals("KEEP", seamed);
+  }
+
+  @Test
+  void aChainDoesNotOutliveTheRequestThatRecordedIt() {
+    engine.begin("one");
+    String argument = "SELECT * FROM t WHERE id = '1'";
+    engine.onBaseFinding("http.parameter:q", "sql", argument, 0, argument.length());
+    engine.end();
+    // Same pooled thread, next request: a chain left in the slot would name a source this request
+    // never had.
+    org.junit.jupiter.api.Assertions.assertNull(
+        com.github.java.sec.openiast.api.PropagationChain.pathFor(
+            "sql", "http.parameter:q", 0, argument.length()));
   }
 
   @Test
