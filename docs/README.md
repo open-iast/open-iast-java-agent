@@ -61,6 +61,7 @@
 | [guides/2027-01-01-agent-console-link-inventory.md](guides/2027-01-01-agent-console-link-inventory.md) | Agent ↔ Console 全链路实测台账：每条链路（上报/心跳/切点/热更新/缓存）的实测状态与证据 |
 | [guides/2027-01-01-hooks-hot-reload-e2e.md](guides/2027-01-01-hooks-hot-reload-e2e.md) | 切点拉取与热更新端到端实测：一条命令跑通 console 改规则 → agent 注册 → 产出 finding → 304 → 撤下 |
 | [guides/2027-01-01-console-outage-recovery-e2e.md](guides/2027-01-01-console-outage-recovery-e2e.md) | Console 断线 → 恢复端到端实测：断网期 finding 落 spool 不丢、切点不被撤、恢复后重拉生效、两端指纹一致 |
+| [guides/2027-01-02-taint-chain-under-outage.md](guides/2027-01-02-taint-chain-under-outage.md) | 断网期 finding 与污点链路的去向：内存双队列/spool 三个读数，以及链路只落本地 flowFile、trace 字段无 traceId 因而关不到 finding 上 |
 
 ## 设计
 
