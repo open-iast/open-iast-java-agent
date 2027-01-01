@@ -96,7 +96,8 @@ counters     : agent.ingested_total=15，dropped_total=0，spool 空
 
 属于后续任务，别把本文当成"全通"：
 
-- console 不可达期间 agent 的行为（保留既有切点、下个 tick 重试、findings 进 spool）→ T6；
+- console 不可达期间 agent 的行为（保留既有切点、下个 tick 重试、findings 进 spool）→ 已在
+  [2027-01-01-console-outage-recovery-e2e.md](2027-01-01-console-outage-recovery-e2e.md) 实测；
 - 数万台规模下的拉取 RPS、console 侧缓存（目前**没有 Redis/Caffeine**，只有
   `AgentAuthService.KEY_CACHE_MS=5s` 的进程内 `ConcurrentHashMap`，hooks 端点每次都要
   `hookService.sync()` 走库）→ T5；

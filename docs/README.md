@@ -60,6 +60,7 @@
 | [guides/2026-12-30-reporting-channel.md](guides/2026-12-30-reporting-channel.md) | 上报链路协议（字段级）：wire shape、批量/重试/spool/心跳、两端差异清单、本地联调步骤 |
 | [guides/2027-01-01-agent-console-link-inventory.md](guides/2027-01-01-agent-console-link-inventory.md) | Agent ↔ Console 全链路实测台账：每条链路（上报/心跳/切点/热更新/缓存）的实测状态与证据 |
 | [guides/2027-01-01-hooks-hot-reload-e2e.md](guides/2027-01-01-hooks-hot-reload-e2e.md) | 切点拉取与热更新端到端实测：一条命令跑通 console 改规则 → agent 注册 → 产出 finding → 304 → 撤下 |
+| [guides/2027-01-01-console-outage-recovery-e2e.md](guides/2027-01-01-console-outage-recovery-e2e.md) | Console 断线 → 恢复端到端实测：断网期 finding 落 spool 不丢、切点不被撤、恢复后重拉生效、两端指纹一致 |
 
 ## 设计
 
