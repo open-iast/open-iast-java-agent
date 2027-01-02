@@ -71,3 +71,4 @@
 | [design/2027-01-01-hooks-sync-contract-tests.md](design/2027-01-01-hooks-sync-contract-tests.md) | hooks 同步器与客户端的单测契约：27 个用例的矩阵、三个真实缺陷（陈旧拒绝/无互斥/stop 不等在飞） |
 | [design/2027-01-01-hook-pull-pacing.md](design/2027-01-01-hook-pull-pacing.md) | 切点拉取热路径降载：keep-alive 实测纠偏（真正掉连接的是错误 body）、有界 drain、自链式退避+抖动、默认向后兼容与变异验证 |
 | [design/2027-01-02-propagation-path-on-wire.md](design/2027-01-02-propagation-path-on-wire.md) | 变形链挂到 finding：跨插件 seam 选 plugin.exports（对比 PluginServices/ThreadContext）、单槽 ThreadLocal 按 observer 参数对齐、wire 新字段；附 console 实测（接收 200 但三处丢弃）与最小补丁建议（FindingReport/IngestWriter/V5 迁移/PropagationMapper） |
+| [design/2027-01-02-findings-and-chains-across-outages.md](design/2027-01-02-findings-and-chains-across-outages.md) | 两个问题的最终答案：console 挂掉时 finding+链路四段处理（内存/spool/reload/重放）与实测；console 正常时链路上线 51/55 对账、console 接收 200 但不入库；哪些断言守住结论、遗留风险 |
