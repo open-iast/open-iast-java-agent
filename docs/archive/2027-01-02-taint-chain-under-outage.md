@@ -1,5 +1,7 @@
 # Console 断网期：finding 靠什么保住，污点链路去了哪儿
 
+> **已被取代（2027-01-02）。** 本文写于 T3 之前，结论「链路只落本地 flowFile、进不了 spool」已经过时：`propagationPath` 现在是 finding 的字段，跟着 finding 一起进 spool、一起重放。保留作现场记录，当前结论见 [design/2027-01-02-findings-and-chains-across-outages.md](../design/2027-01-02-findings-and-chains-across-outages.md)。
+
 **一句话结论：** finding 有完整的持有与重放路径——内存双队列（条数 10 000 / 字节 32 MB 双上限）
 → SIGTERM 优雅停机 `spill()` 落 `D`/`F`/`R` 三行 → 下次启动 `reload()` 读回并删文件 → console
 回来后按正常批次重放，两轮实测 `dropped_total=0`、`ingested_total=55`。**污点变形链走的是另一条
@@ -9,7 +11,7 @@
 traceId 与任何一条 finding 对上**。也就是说：断网期「finding 不丢」成立，「链路随 finding 一起
 保住」**不成立**——链路在断网期根本没进过上报队列。
 
-- 断网恢复的完整七幕实测见 [2027-01-01-console-outage-recovery-e2e.md](2027-01-01-console-outage-recovery-e2e.md)；
+- 断网恢复的完整七幕实测见 [2027-01-01-console-outage-recovery-e2e.md](../guides/2027-01-01-console-outage-recovery-e2e.md)；
   本文只补它没有覆盖的一半：**链路**。
 - 全部读数来自本机实跑：`target/console-e2e-offline/t1/`（e2e 全量）+ 该目录下的独立探针。
 

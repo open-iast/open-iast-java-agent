@@ -9,8 +9,8 @@
 不是链路的回放。console 不落链路这件事，脚本已经做成「缺口反证」：console 一旦开始存，这条断言就该红，
 提醒把断言翻过来。
 
-- 断网这一半：[guides/2027-01-02-taint-chain-under-outage.md](../guides/2027-01-02-taint-chain-under-outage.md)
-- 在线这一半：[guides/2027-01-02-wire-findings-vs-console-propagation.md](../guides/2027-01-02-wire-findings-vs-console-propagation.md)
+- 断网这一半（T3 之前的现场记录，其中「链路进不了 spool」已被本文 §一 推翻）：[archive/2027-01-02-taint-chain-under-outage.md](../archive/2027-01-02-taint-chain-under-outage.md)
+- 在线这一半（T3 之前的现场记录，其中「wire 16 字段没有链路」已被本文 §二 推翻）：[archive/2027-01-02-wire-findings-vs-console-propagation.md](../archive/2027-01-02-wire-findings-vs-console-propagation.md)
 - 端到端七幕与全部断言：[guides/2027-01-01-console-outage-recovery-e2e.md](../guides/2027-01-01-console-outage-recovery-e2e.md)
 - seam 与 console 侧最小补丁：[design/2027-01-02-propagation-path-on-wire.md](2027-01-02-propagation-path-on-wire.md)
 

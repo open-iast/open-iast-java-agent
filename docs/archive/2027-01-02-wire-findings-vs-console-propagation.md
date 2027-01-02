@@ -1,5 +1,7 @@
 # 在线期：finding 真的进了 console，但污点变形链从头到尾没上过线
 
+> **已被取代（2027-01-02）。** 本文写于 T3 之前，结论「wire 上 16 个 finding 字段没有变形链」已经过时：`propagationPath` 已上 wire（实测 55 帧带链）。保留作现场记录，当前结论见 [design/2027-01-02-findings-and-chains-across-outages.md](../design/2027-01-02-findings-and-chains-across-outages.md)。
+
 **一句话结论：** 解析一下运行中的 POST body，再读 console 的库行与它的做法：agent 一次上报只发 16 个字段，**其中没有任何一个承载变形链**（log 上「chain-shaped keys on the wire: NONE」），而 console 展示给前端的那条"链路"是 `PropagationMapper` 从已存的 `full_stack` 等列**逐帧重构**出来的，前端节点数与真实变形链（`KEEP -> TRIM -> CONCAT -> KEEP`）毫无关系。finding 本身已确认完整入库（规则 id、方法、切片、traceId/spanId 全部一致）。
 想验证「链路真的上传成功过」，答案是**没有**，不是格式不符、也不是被 console 丢弃：这一路从 agent 的造包函数开始，是两段互不相干的输出，没有字段把它们连起来。
 

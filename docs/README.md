@@ -61,8 +61,13 @@
 | [guides/2027-01-01-agent-console-link-inventory.md](guides/2027-01-01-agent-console-link-inventory.md) | Agent ↔ Console 全链路实测台账：每条链路（上报/心跳/切点/热更新/缓存）的实测状态与证据 |
 | [guides/2027-01-01-hooks-hot-reload-e2e.md](guides/2027-01-01-hooks-hot-reload-e2e.md) | 切点拉取与热更新端到端实测：一条命令跑通 console 改规则 → agent 注册 → 产出 finding → 304 → 撤下 |
 | [guides/2027-01-01-console-outage-recovery-e2e.md](guides/2027-01-01-console-outage-recovery-e2e.md) | Console 断线 → 恢复端到端实测：断网期 finding 与污点链路落 spool 不丢、切点不被撤、恢复后重拉生效、两端指纹一致、wire 链路逐条对账 + console 不存链路的反证 |
-| [guides/2027-01-02-taint-chain-under-outage.md](guides/2027-01-02-taint-chain-under-outage.md) | 断网期 finding 与污点链路的去向：内存双队列/spool 三个读数，以及链路只落本地 flowFile、trace 字段无 traceId 因而关不到 finding 上 |
-| [guides/2027-01-02-wire-findings-vs-console-propagation.md](guides/2027-01-02-wire-findings-vs-console-propagation.md) | 在线期逐字段对照：wire 上 16 个 finding 字段没有变形链，console 的 propagation 视图是从 full_stack 重构、不是回放 |
+
+## 历史归档
+
+| 文档 | 内容 |
+| --- | --- |
+| [archive/2027-01-02-taint-chain-under-outage.md](archive/2027-01-02-taint-chain-under-outage.md) | 已被取代：写于 T3 之前，「链路进不了 spool」的现场记录（当前结论见 [design/2027-01-02-findings-and-chains-across-outages.md](design/2027-01-02-findings-and-chains-across-outages.md)） |
+| [archive/2027-01-02-wire-findings-vs-console-propagation.md](archive/2027-01-02-wire-findings-vs-console-propagation.md) | 已被取代：写于 T3 之前，「wire 16 字段没有链路」的现场记录（当前结论同上） |
 
 ## 设计
 
